@@ -1,30 +1,52 @@
-// Assemble one cross-platform release from the per-OS build artifacts and publish it to the public
-// releases repo, with the in-app updater's latest.json. Run by .github/workflows/release.yml after
-// every OS has built; does all platforms in one pass so latest.json never races.
+
+// Assemble one cross-platform release from the per-OS build artifacts and publish to the public
+// releases repo, with the in-app updater's latest.json.
 //
-// Expects, in ./artifacts/<bundle-NAME>/, the installers and signed updater artifacts each OS build
-// uploaded. Env: GH_TOKEN (push rights to the releases repo), RELEASES_REPO, TAG (vX.Y.Z).
+// Run by .github/workflows/release.yml after every OS has built.
+//
+// Expects:
+//   ./artifacts/<bundle-NAME>/
+//
+// Env:
+//   GH_TOKEN
+//   RELEASES_REPO
+//   TAG
+
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  readFileSync,
+  writeFileSync,
+  readdirSync,
+  existsSync,
+  mkdirSync,
+  copyFileSync,
+  rmSync,
+} from 'node:fs';
+import { join, basename } from 'node:path';
 
 const repo = process.env.RELEASES_REPO || 'sigmarift/pitwall-releases';
 const tag = process.env.TAG;
-if (!tag) throw new Error('TAG is required (e.g. v0.2.0)');
+
+if (!tag) {
+  throw new Error('TAG is required (e.g. v0.2.0)');
+}
+
 const version = tag.replace(/^v/, '');
 const notes = process.env.NOTES || `Pitwall ${version}`;
 
-const gh = (...a) => execFileSync('gh', a, { encoding: 'utf8' }).trim();
-const ghOk = (...a) => {
+const gh = (...args) =>
+  execFileSync('gh', args, { encoding: 'utf8' }).trim();
+
+const ghOk = (...args) => {
   try {
-    execFileSync('gh', a, { stdio: 'ignore' });
+    execFileSync('gh', args, { stdio: 'ignore' });
     return true;
   } catch {
     return false;
   }
 };
 
-// Which updater platform key each build artifact directory maps to.
+// Updater platform keys.
 const PLAT = {
   'bundle-linux': 'linux-x86_64',
   'bundle-windows': 'windows-x86_64',
@@ -32,73 +54,204 @@ const PLAT = {
   'bundle-macos-intel': 'darwin-x86_64',
 };
 
-// 1. The releases repo must exist, be public (no-auth updater downloads), and have a commit.
-if (!ghOk('repo', 'view', repo)) gh('repo', 'create', repo, '--public', '-d', 'Pitwall release downloads and auto-update manifest');
+// Architecture-specific updater archive names.
+// The original Tauri signatures remain valid because file contents are unchanged.
+const UPDATER_NAMES = {
+  'bundle-macos-arm': 'Pitwall-macos-arm.app.tar.gz',
+  'bundle-macos-intel': 'Pitwall-macos-intel.app.tar.gz',
+};
+
+// 1. Ensure the releases repository exists and is public.
+if (!ghOk('repo', 'view', repo)) {
+  gh(
+    'repo',
+    'create',
+    repo,
+    '--public',
+    '-d',
+    'Pitwall release downloads and auto-update manifest',
+  );
+}
+
 try {
   if (gh('api', `repos/${repo}`, '--jq', '.private') === 'true') {
-    gh('repo', 'edit', repo, '--visibility', 'public', '--accept-visibility-change-consequences');
+    gh(
+      'repo',
+      'edit',
+      repo,
+      '--visibility',
+      'public',
+      '--accept-visibility-change-consequences',
+    );
   }
 } catch {
-  /* best effort */
+  // Best effort.
 }
+
 if (!ghOk('api', `repos/${repo}/commits`)) {
   const readme = readFileSync('scripts/releases-README.md', 'utf8');
   const b64 = Buffer.from(readme, 'utf8').toString('base64');
-  gh('api', '-X', 'PUT', `repos/${repo}/contents/README.md`, '-f', 'message=Initialize releases repo', '-f', `content=${b64}`);
+
+  gh(
+    'api',
+    '-X',
+    'PUT',
+    `repos/${repo}/contents/README.md`,
+    '-f',
+    'message=Initialize releases repo',
+    '-f',
+    `content=${b64}`,
+  );
 }
 
-// 2. The release.
+// 2. Create the release if it does not exist.
 if (!ghOk('release', 'view', tag, '--repo', repo)) {
-  gh('release', 'create', tag, '--repo', repo, '--title', `Pitwall ${version}`, '--notes', notes);
+  gh(
+    'release',
+    'create',
+    tag,
+    '--repo',
+    repo,
+    '--title',
+    `Pitwall ${version}`,
+    '--notes',
+    notes,
+  );
 }
 
-// 3. Walk the downloaded artifacts: collect installers to upload, and the one signed updater
-//    artifact per platform for latest.json.
+// 3. Prepare a clean upload directory.
+const uploadDir = '.release-upload';
+
+rmSync(uploadDir, { recursive: true, force: true });
+mkdirSync(uploadDir, { recursive: true });
+
 const uploads = new Set();
+const uploadNames = new Set();
 const platforms = {};
+
+function stageUpload(source, uploadName = basename(source)) {
+  if (uploadNames.has(uploadName)) {
+    throw new Error(`Duplicate release asset filename: ${uploadName}`);
+  }
+
+  const destination = join(uploadDir, uploadName);
+
+  copyFileSync(source, destination);
+
+  uploadNames.add(uploadName);
+  uploads.add(destination);
+
+  console.log(`Prepared release asset: ${uploadName}`);
+
+  return uploadName;
+}
+
+// 4. Walk the downloaded artifacts.
 const dirs = existsSync('artifacts') ? readdirSync('artifacts') : [];
+
 for (const dir of dirs) {
   const plat = PLAT[dir];
   const full = join('artifacts', dir);
+
   let files;
+
   try {
     files = readdirSync(full);
   } catch {
     continue;
   }
-  for (const f of files) {
-    if (/\.(AppImage|deb|rpm|dmg|msi)$/.test(f) || /-setup\.exe$/.test(f)) uploads.add(join(full, f));
+
+  // Collect normal installers.
+  for (const file of files) {
+    if (
+      /\.(AppImage|deb|rpm|dmg|msi)$/.test(file) ||
+      /-setup\.exe$/.test(file)
+    ) {
+      stageUpload(join(full, file));
+    }
   }
-  if (!plat) continue;
+
+  if (!plat) {
+    continue;
+  }
+
+  // Locate the signed updater artifact.
   const sig =
-    files.find((f) => /\.AppImage\.tar\.gz\.sig$/.test(f)) ||
-    files.find((f) => /\.AppImage\.sig$/.test(f)) ||
-    files.find((f) => /\.app\.tar\.gz\.sig$/.test(f)) ||
-    files.find((f) => /-setup\.exe\.sig$/.test(f)) ||
-    files.find((f) => /\.msi\.zip\.sig$/.test(f)) ||
-    files.find((f) => /\.sig$/.test(f));
+    files.find((file) => /\.AppImage\.tar\.gz\.sig$/.test(file)) ||
+    files.find((file) => /\.AppImage\.sig$/.test(file)) ||
+    files.find((file) => /\.app\.tar\.gz\.sig$/.test(file)) ||
+    files.find((file) => /-setup\.exe\.sig$/.test(file)) ||
+    files.find((file) => /\.msi\.zip\.sig$/.test(file)) ||
+    files.find((file) => /\.sig$/.test(file));
+
   if (!sig) {
-    console.log(`No signed updater artifact for ${plat} — skipping its updater entry.`);
+    console.log(`No signed updater artifact for ${plat} — skipping.`);
     continue;
   }
-  const artifact = sig.replace(/\.sig$/, '');
-  if (!existsSync(join(full, artifact))) {
-    console.log(`Updater artifact ${artifact} missing next to its signature — skipping ${plat}.`);
+
+  const originalArtifact = sig.replace(/\.sig$/, '');
+  const originalPath = join(full, originalArtifact);
+
+  if (!existsSync(originalPath)) {
+    console.log(
+      `Updater artifact ${originalArtifact} missing for ${plat} — skipping.`,
+    );
     continue;
   }
-  uploads.add(join(full, artifact));
+
+  // Rename the two macOS updater archives to avoid GitHub asset collisions.
+  const uploadName =
+    UPDATER_NAMES[dir] || originalArtifact;
+
+  stageUpload(originalPath, uploadName);
+
+  // The signature is read from the original file.
+  // Renaming the archive does not change its contents or signature.
+  const signature = readFileSync(join(full, sig), 'utf8').trim();
+
   platforms[plat] = {
-    signature: readFileSync(join(full, sig), 'utf8').trim(),
-    url: `https://github.com/${repo}/releases/download/${tag}/${artifact}`,
+    signature,
+    url: `https://github.com/${repo}/releases/download/${tag}/${uploadName}`,
   };
+
+  console.log(`Registered updater platform: ${plat}`);
 }
 
-if (!Object.keys(platforms).length) throw new Error('No signed updater artifacts found in any build — nothing to publish.');
+// 5. Ensure at least one updater platform exists.
+if (!Object.keys(platforms).length) {
+  throw new Error(
+    'No signed updater artifacts found in any build — nothing to publish.',
+  );
+}
 
-// 4. latest.json (Tauri v2 updater manifest) for every platform at once.
-const manifest = { version, notes, pub_date: new Date().toISOString(), platforms };
-writeFileSync('latest.json', JSON.stringify(manifest, null, 2) + '\n');
+// 6. Build the Tauri v2 updater manifest.
+const manifest = {
+  version,
+  notes,
+  pub_date: new Date().toISOString(),
+  platforms,
+};
 
-// 5. Upload installers + the signed updater artifacts + the manifest (clobber, so re-runs are safe).
-gh('release', 'upload', tag, '--repo', repo, '--clobber', ...uploads, 'latest.json');
-console.log(`Published Pitwall ${version} to ${repo} (${tag}). Platforms: ${Object.keys(platforms).join(', ')}.`);
+writeFileSync(
+  'latest.json',
+  JSON.stringify(manifest, null, 2) + '\n',
+);
+
+// 7. Upload installers, signed updater archives and latest.json.
+gh(
+  'release',
+  'upload',
+  tag,
+  '--repo',
+  repo,
+  '--clobber',
+  ...uploads,
+  'latest.json',
+);
+
+console.log('');
+console.log(`Published Pitwall ${version}`);
+console.log(`Repository: ${repo}`);
+console.log(`Release: ${tag}`);
+console.log(`Platforms: ${Object.keys(platforms).join(', ')}`);
+console.log(`Assets uploaded: ${uploads.size + 1}`);
