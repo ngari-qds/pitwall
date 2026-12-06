@@ -1,0 +1,120 @@
+name: Release
+
+# Fully autonomous build + publish for Windows, macOS and Linux.
+#
+# Push a version tag — `git tag v0.2.0 && git push origin v0.2.0` — or run it from the Actions tab,
+# and CI builds signed installers for every OS and publishes them, with the in-app updater's
+# latest.json, to the public releases repo. Nothing on your own machine is needed.
+#
+# One-time setup (repo Settings → Secrets and variables → Actions):
+#   Secrets:
+#     TAURI_SIGNING_PRIVATE_KEY           the updater private key (contents of ~/.tauri/pitwall_updater.key)
+#     TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password ("" if the keygen default was used)
+#     RELEASES_TOKEN                      a token that may push releases to the public downloads repo
+#                                         (classic PAT with 'repo', or fine-grained with Contents:
+#                                         read & write on that repo)
+#   Variables (optional):
+#     PITWALL_RELEASES_REPO               owner/name of the public downloads repo
+#                                         (default: sigmarift/pitwall-releases)
+#     PITWALL_LICENSE_PUBKEY              licence public key (`pitwall license pubkey`) to require a licence
+#     PITWALL_LOCK                        features to lock out (default: ladder,owner)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      lock:
+        description: "Features to lock out of the build (comma-separated; empty for a full build)"
+        type: string
+        default: ladder,owner
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  PITWALL_LOCK: ${{ github.event_name == 'workflow_dispatch' && inputs.lock || vars.PITWALL_LOCK || 'ladder,owner' }}
+  PITWALL_LICENSE_PUBKEY: ${{ vars.PITWALL_LICENSE_PUBKEY }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-22.04, target: "" }
+          - { name: windows, os: windows-latest, target: "" }
+          - { name: macos-arm, os: macos-latest, target: aarch64-apple-darwin }
+          - { name: macos-intel, os: macos-13, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux system libraries (WebKitGTK, Secret Service client, rpm)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev libdbus-1-dev patchelf pkg-config rpm
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: ${{ matrix.target }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Fail early without an updater signing key
+        shell: bash
+        run: |
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set. Add it (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD) as repo secrets — see scripts/updater-keygen.sh and docs/RELEASING.md."
+            exit 1
+          fi
+      - name: Build signed bundles with updater artifacts
+        shell: bash
+        run: |
+          args='--config {"bundle":{"createUpdaterArtifacts":true}}'
+          [ -n "${{ matrix.target }}" ] && args="$args --target ${{ matrix.target }}"
+          pnpm --filter @pitwall/desktop exec tauri build $args
+      - name: Collect installers and updater artifacts
+        shell: bash
+        run: |
+          base="target/${{ matrix.target }}"
+          [ -n "${{ matrix.target }}" ] && base="$base/release/bundle" || base="target/release/bundle"
+          mkdir -p out
+          find "$base" -type f \( \
+            -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.dmg' \
+            -o -name '*-setup.exe' -o -name '*.msi' -o -name '*.sig' \
+            -o -name '*.AppImage.tar.gz' -o -name '*.app.tar.gz' \) \
+            -exec cp {} out/ \; 2>/dev/null || true
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.name }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to the releases repo
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Assemble latest.json and publish every platform
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          RELEASES_REPO: ${{ vars.PITWALL_RELEASES_REPO || 'sigmarift/pitwall-releases' }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v0.0.0-run{0}', github.run_number) }}
+        run: node scripts/ci-publish.mjs

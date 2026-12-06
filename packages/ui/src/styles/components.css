@@ -1,0 +1,219 @@
+/* Kit component layer. The host app's stylesheet provides the @tailwind directives. */
+
+/*
+ * Scoped reset: the same normalisation Tailwind's preflight does, but only inside AutoHub components
+ * (elements carrying the .ah marker class and their children), so host pages are never affected.
+ * :where() keeps specificity at zero, so component utilities always win.
+ */
+:where(.ah, .ah *, .ah *::before, .ah *::after) {
+  box-sizing: border-box;
+  border-width: 0;
+  border-style: solid;
+  border-color: rgb(var(--twc-border));
+}
+:where(.ah h1, .ah h2, .ah h3, .ah h4, .ah p, .ah figure, h1.ah, h2.ah, h3.ah, p.ah) {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+}
+:where(button.ah, .ah button, input.ah, .ah input, select.ah, .ah select, textarea.ah, .ah textarea) {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  margin: 0;
+}
+:where(button.ah, .ah button) {
+  background-color: transparent;
+  background-image: none;
+  padding: 0;
+  cursor: pointer;
+  text-transform: inherit;
+}
+:where(a.ah, .ah a) { color: inherit; text-decoration: inherit; }
+:where(.ah svg, .ah img) { display: block; vertical-align: middle; }
+:where(.ah img) { max-width: 100%; height: auto; }
+:where(.ah [hidden]) { display: none; }
+
+
+@layer components {
+  .ah-focus-ring {
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ink focus-visible:ring-offset-2 focus-visible:ring-offset-base;
+  }
+  /* min-width 0: a select is otherwise as wide as its longest option and pushes its grid column
+     into the next one (long BRAIN option labels did that to the SuperAlpha bench). */
+  .ah-field {
+    @apply h-11 w-full min-w-0 rounded-sm border border-border bg-s1 px-3 font-body text-sm text-hi outline-none transition placeholder:text-lo hover:border-border-hi focus:border-accent focus:ring-1 focus:ring-accent/30 disabled:cursor-not-allowed disabled:bg-s2 disabled:text-lo;
+  }
+  .ah-accent-rule {
+    @apply mb-6 block h-px w-10 bg-accent;
+  }
+  .ah-skeleton {
+    background: linear-gradient(90deg, var(--c-surface-2) 0%, var(--c-surface-2) 35%, var(--c-surface-3) 50%, var(--c-surface-2) 65%, var(--c-surface-2) 100%);
+    background-size: 200% 100%;
+    animation: ah-shimmer 1.6s ease-in-out infinite;
+    border-radius: var(--radius-md);
+  }
+  .ah-no-scrollbar { scrollbar-width: none; }
+  .ah-no-scrollbar::-webkit-scrollbar { display: none; }
+}
+
+@keyframes ah-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+@keyframes ah-sheet-in {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+@keyframes ah-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* A step of a flow slides in from the side it comes from. */
+@keyframes ah-step-in-right {
+  from { opacity: 0; transform: translateX(28px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ah-step-in-left {
+  from { opacity: 0; transform: translateX(-28px); }
+  to { opacity: 1; transform: none; }
+}
+.ah-step-forward { animation: ah-step-in-right 240ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.ah-step-back { animation: ah-step-in-left 240ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .ah-step-forward, .ah-step-back { animation: none; }
+}
+
+
+/* The login screen: PnL curves drawing themselves on the left, a slow glow behind the card on
+   the right, the card rising in. Still under reduced motion. */
+.pw-gate-curve path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: pw-gate-draw 12s cubic-bezier(0.45, 0.05, 0.25, 1) infinite;
+  animation-delay: inherit;
+}
+.pw-gate-dot {
+  opacity: 0;
+  animation: pw-gate-dot 12s ease-out infinite;
+}
+@keyframes pw-gate-draw {
+  0% { stroke-dashoffset: 1; opacity: 0; }
+  4% { opacity: 1; }
+  45% { stroke-dashoffset: 0; opacity: 1; }
+  82% { stroke-dashoffset: 0; opacity: 1; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
+}
+@keyframes pw-gate-dot {
+  0%, 42% { opacity: 0; transform: scale(0.4); }
+  48% { opacity: 1; transform: scale(1.4); }
+  56%, 82% { opacity: 0.9; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1); }
+}
+.pw-gate-dot { transform-box: fill-box; transform-origin: center; }
+
+.pw-gate-card { animation: pw-gate-rise 520ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+@keyframes pw-gate-rise {
+  from { opacity: 0; transform: translateY(14px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pw-gate-curve path { animation: none; stroke-dashoffset: 0; }
+  .pw-gate-dot { animation: none; opacity: 0.9; }
+  .pw-gate-card { animation: none; }
+}
+
+/* Page backgrounds (the app's pages and the sign-in card), drawn from the theme's own tokens so
+   each suits every theme. Movement is transform-only (cheap to draw) and slow; it stops under
+   reduced motion and with .pw-bg-still. */
+.pw-bg-glow,
+.pw-bg-aurora,
+.pw-bg-corner {
+  position: absolute;
+  inset: -25%;
+  will-change: transform;
+}
+.pw-bg-glow {
+  background:
+    radial-gradient(32% 30% at 22% 24%, rgb(var(--twc-accent) / 0.15), transparent 70%),
+    radial-gradient(30% 32% at 78% 76%, rgb(var(--twc-success) / 0.11), transparent 70%),
+    radial-gradient(26% 24% at 70% 22%, rgb(var(--twc-gold) / 0.09), transparent 70%);
+  animation: pw-bg-float 46s ease-in-out infinite alternate;
+}
+.pw-bg-dots {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgb(var(--twc-hi) / 0.1) 1px, transparent 1.2px);
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse 85% 75% at 55% 40%, black 15%, transparent 78%);
+}
+@keyframes pw-bg-float {
+  0% { transform: translate3d(-4%, -3%, 0); }
+  50% { transform: translate3d(2%, 3%, 0) scale(1.05); }
+  100% { transform: translate3d(5%, -2%, 0); }
+}
+
+.pw-bg-aurora {
+  background:
+    radial-gradient(38% 16% at 30% 34%, rgb(var(--twc-accent) / 0.17), transparent 72%),
+    radial-gradient(30% 14% at 62% 44%, rgb(var(--twc-success) / 0.12), transparent 72%);
+  transform: rotate(-14deg);
+  animation: pw-bg-aurora 70s ease-in-out infinite alternate;
+}
+.pw-bg-aurora-2 {
+  background:
+    radial-gradient(34% 13% at 64% 70%, rgb(var(--twc-gold) / 0.1), transparent 72%),
+    radial-gradient(28% 12% at 36% 78%, rgb(var(--twc-accent) / 0.1), transparent 72%);
+  animation-duration: 95s;
+  animation-direction: alternate-reverse;
+}
+.pw-bg-sheen {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgb(var(--twc-accent) / 0.06), transparent 35%);
+}
+@keyframes pw-bg-aurora {
+  0% { transform: rotate(-14deg) translate3d(-7%, -2%, 0); }
+  100% { transform: rotate(-8deg) translate3d(7%, 3%, 0) scale(1.06); }
+}
+
+.pw-bg-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgb(var(--twc-hi) / 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(var(--twc-hi) / 0.07) 1px, transparent 1px),
+    linear-gradient(rgb(var(--twc-hi) / 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(var(--twc-hi) / 0.035) 1px, transparent 1px);
+  background-size: 128px 128px, 128px 128px, 32px 32px, 32px 32px;
+  background-position: -1px -1px;
+  mask-image: radial-gradient(ellipse 95% 85% at 70% 20%, black 10%, transparent 80%);
+}
+.pw-bg-corner {
+  background:
+    radial-gradient(28% 28% at 82% 20%, rgb(var(--twc-accent) / 0.15), transparent 70%),
+    radial-gradient(24% 24% at 18% 84%, rgb(var(--twc-gold) / 0.08), transparent 70%);
+  animation: pw-bg-float 60s ease-in-out infinite alternate;
+}
+.pw-bg-corner-soft { opacity: 0.7; }
+
+.pw-bg-waves {
+  mask-image: linear-gradient(to bottom, transparent, black 45%);
+}
+.pw-bg-wave {
+  animation: pw-bg-slide 110s linear infinite;
+  will-change: transform;
+}
+@keyframes pw-bg-slide {
+  from { transform: translateX(0); }
+  to { transform: translateX(1600px); }
+}
+
+.pw-bg-still *,
+.pw-bg-still { animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .pw-bg-glow, .pw-bg-aurora, .pw-bg-corner, .pw-bg-wave { animation: none; }
+}

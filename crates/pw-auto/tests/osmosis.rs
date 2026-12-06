@@ -1,0 +1,148 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! Osmosis end to end against the mock: mirror alphas and daily PnL, compare every method, save a
+//! plan, dry-run it, apply it, and see the next comparison start from the applied points.
+
+use std::sync::Arc;
+
+use pw_auto::osmosis::{self, Options};
+use pw_brain::BrainClient;
+use pw_mock_brain::{MockBrain, MockConfig};
+use pw_session::secrets::MemoryStore;
+use pw_session::{SessionConfig, SessionManager};
+use pw_store::Store;
+use pw_store::catalog::ScopeKey;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compare_every_method_then_apply_a_plan() {
+    let mock = MockBrain::start(MockConfig {
+        email: "r@example.com".into(),
+        password: "pw".into(),
+        existing_alphas: 150,
+        // The fifteen live alphas already share the scope's points, as on a real account.
+        seeded_osmosis_points: Some(6_666),
+        ..MockConfig::default()
+    })
+    .await
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let session = SessionManager::new(
+        BrainClient::new(&mock.base_url()).unwrap(),
+        Arc::new(MemoryStore::default()),
+        dir.path().join("session"),
+        SessionConfig::default(),
+    );
+    session.restore().await;
+    session.sign_in("r@example.com", "pw", true).await.unwrap();
+    let store = Store::open(dir.path().join("pitwall.db")).unwrap();
+    let quiet = |_: &str| {};
+    pw_sync::sync_alphas(&session, &store, pw_sync::AlphaSyncOptions::all(), &quiet)
+        .await
+        .unwrap();
+
+    let scopes = store.osmosis_scopes(pw_sync::pnl::PNL).unwrap();
+    assert_eq!(scopes.len(), 1);
+    assert_eq!((scopes[0].alphas, scopes[0].with_pnl), (15, 0));
+    let scope = ScopeKey::new("EQUITY", "USA", 1, "TOP3000");
+
+    // Without daily PnL nothing can be allocated, and the comparison says why.
+    let options = Options::default();
+    let empty = osmosis::compare(&store, &scope, &options).unwrap();
+    assert_eq!(empty.missing_pnl.len(), 15);
+    assert!(empty.results.iter().all(|r| r.allocation.is_none()));
+
+    let active: Vec<String> = store
+        .osmosis_alphas(&scope, pw_sync::pnl::PNL)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.alpha_id)
+        .collect();
+    pw_sync::pnl::sync_pnl(
+        &session,
+        &store,
+        None,
+        &pw_sync::pnl::PnlSyncOptions {
+            alpha_ids: active,
+            ..pw_sync::pnl::PnlSyncOptions::default()
+        },
+        &quiet,
+    )
+    .await
+    .unwrap();
+    let cmp = osmosis::compare(&store, &scope, &options).unwrap();
+    assert!(cmp.missing_pnl.is_empty());
+    assert_eq!(
+        cmp.results.len(),
+        osmosis::all_methods().len(),
+        "every method is shown"
+    );
+    let rec = cmp.recommended.expect("a recommendation");
+    assert!(!cmp.why.is_empty());
+    for r in cmp.results.iter().filter(|r| r.allocation.is_some()) {
+        let a = r.allocation.as_ref().unwrap();
+        assert_eq!(
+            a.points.iter().map(|(_, p)| u64::from(*p)).sum::<u64>(),
+            100_000,
+            "{}",
+            r.label
+        );
+        assert!(r.recent_sharpe.is_some());
+    }
+    let opt = cmp
+        .results
+        .iter()
+        .find(|r| matches!(r.method, pw_quant::osmosis::Method::Optimised2y { .. }))
+        .unwrap();
+    let d = &opt.allocation.as_ref().unwrap().diagnostics;
+    assert!(d.test_sharpe.is_some() && d.baseline_test_sharpe.is_some() && d.accepted.is_some());
+
+    let plan = osmosis::save_plan(&store, &cmp, rec, &options).unwrap();
+    let dry = osmosis::apply(&session, &store, &plan, true).await.unwrap();
+    assert!(dry.dry_run && dry.patched == 0 && dry.refreshed);
+    assert_eq!(dry.holding.len(), 15, "every live alpha holds points now");
+    assert_eq!(dry.total_after, 100_000);
+    let planned = 15 - dry.others_holding.len();
+    assert!(planned >= 10);
+
+    // Setting the new points straight away would push the scope past 100,000: BRAIN refuses.
+    let (bigger, _, to) = dry
+        .changes
+        .iter()
+        .find(|(_, before, after)| i64::from(*after) > *before + 10)
+        .cloned()
+        .expect("some alpha gains points");
+    let refused = session
+        .run(|c| {
+            let id = bigger.clone();
+            async move {
+                c.set_properties(&id, &serde_json::json!({ "osmosisPoints": to }))
+                    .await
+            }
+        })
+        .await;
+    assert!(refused.is_err(), "the scope would hold more than 100,000 points");
+
+    // Applying clears every holder first (None), then sets the plan.
+    let before = mock
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("PATCH /alphas/"))
+        .count();
+    let applied = osmosis::apply(&session, &store, &plan, false).await.unwrap();
+    assert!(applied.failed.is_empty(), "{:?}", applied.failed);
+    assert_eq!((applied.cleared, applied.set), (15, planned));
+    assert_eq!(applied.total_after, 100_000);
+    assert_eq!(store.osmosis_plans().unwrap()[0].status, "applied");
+    let patches = mock
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("PATCH /alphas/"))
+        .count()
+        - before;
+    assert_eq!(patches, 15 + planned);
+
+    // The next comparison starts from what was applied: re-applying changes nothing.
+    let again = osmosis::compare(&store, &scope, &options).unwrap();
+    assert_eq!(again.current_total, 100_000);
+    let same = osmosis::apply(&session, &store, &plan, true).await.unwrap();
+    assert!(same.changes.is_empty() && same.others_holding.is_empty());
+}

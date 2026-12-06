@@ -1,0 +1,452 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Badge, Checkbox, Input, cn } from '@pitwall/ui';
+import { api, type CatalogScope, type DataChoice, type DatasetCard, type FieldRules, type ScopeDataset, type ScopeField } from '../ipc';
+import { useRemembered } from '../lib/useRemembered';
+
+export const ANY_DATA: DataChoice = { categories: [], datasets: [], fields: [], datasetGroups: false };
+
+export const NO_RULES: FieldRules = { prefixes: [], excludePrefixes: [], contains: [], excludes: [], kinds: [], meanings: [], maxUsers: null, minAlphas: null, maxAlphas: null, minCoverage: null, minValueScore: null };
+
+/** Pitwall's readings of what a field is (the same words the compiler's semantics use). */
+export const MEANINGS = ['price', 'size or amount', 'ratio', 'score', 'count', 'change or return', 'yes/no flag', 'date or time', 'level'];
+
+export const rulesEmpty = (r?: FieldRules | null) => !r || (Object.keys(NO_RULES) as (keyof FieldRules)[]).every((k) => (Array.isArray(r[k]) ? !(r[k] as string[]).length : r[k] == null));
+
+/** The rules in a few words. */
+export function rulesSummary(r?: FieldRules | null): string {
+  if (!r || rulesEmpty(r)) return '';
+  const parts = [
+    r.prefixes.length ? `starting ${r.prefixes.join('/')}` : null,
+    r.excludePrefixes.length ? `not starting ${r.excludePrefixes.join('/')}` : null,
+    r.contains.length ? `with ${r.contains.join('/')}` : null,
+    r.excludes.length ? `without ${r.excludes.join('/')}` : null,
+    r.kinds.length ? r.kinds.join('/').toLowerCase() : null,
+    r.meanings.length ? r.meanings.join('/') : null,
+    r.maxUsers != null ? `≤ ${r.maxUsers} users` : null,
+    r.minAlphas != null ? `≥ ${r.minAlphas} alphas` : null,
+    r.maxAlphas != null ? `≤ ${r.maxAlphas} alphas` : null,
+    r.minCoverage != null ? `coverage ≥ ${Math.round(r.minCoverage * 100)}%` : null,
+    r.minValueScore != null ? `value ≥ ${r.minValueScore}` : null,
+  ];
+  return parts.filter(Boolean).join(', ');
+}
+
+/** Whether a field passes the rules (the same test the generator runs). */
+export function rulesAllow(r: FieldRules, f: ScopeField): boolean {
+  const low = (v: string[]) => v.map((x) => x.trim().toLowerCase()).filter(Boolean);
+  const id = f.id.toLowerCase();
+  const text = `${id} ${(f.description ?? '').toLowerCase()}`;
+  const pre = low(r.prefixes);
+  if (pre.length && !pre.some((p) => id.startsWith(p))) return false;
+  if (low(r.excludePrefixes).some((p) => id.startsWith(p))) return false;
+  const has = low(r.contains);
+  if (has.length && !has.some((w) => text.includes(w))) return false;
+  if (low(r.excludes).some((w) => text.includes(w))) return false;
+  if (r.kinds.length && !r.kinds.some((k) => k.toUpperCase() === f.kind.toUpperCase())) return false;
+  if (r.meanings.length && !r.meanings.includes(f.meaning)) return false;
+  if (r.maxUsers != null && f.userCount != null && f.userCount > r.maxUsers) return false;
+  if (r.minAlphas != null && (f.alphaCount ?? 0) < r.minAlphas) return false;
+  if (r.maxAlphas != null && f.alphaCount != null && f.alphaCount > r.maxAlphas) return false;
+  if (r.minCoverage != null && (f.coverage ?? 1) < r.minCoverage) return false;
+  if (r.minValueScore != null && (f.valueScore == null || f.valueScore < r.minValueScore)) return false;
+  return true;
+}
+
+/** One line describing a data choice. */
+export function dataSummary(c: DataChoice): string {
+  const rules = c.fields.length ? '' : rulesSummary(c.rules);
+  if (!c.categories.length && !c.datasets.length && !c.fields.length) return `${rules ? `fields ${rules}` : 'any data in the scope'}${c.datasetGroups ? ' · datasets’ own groups too' : ''}`;
+  const parts = [
+    c.categories.length ? c.categories.join(', ') : null,
+    c.datasets.length ? `${c.datasets.length} dataset${c.datasets.length === 1 ? '' : 's'}` : null,
+    c.fields.length ? `${c.fields.length} field${c.fields.length === 1 ? '' : 's'}` : null,
+    rules ? `fields ${rules}` : null,
+    c.datasetGroups ? 'datasets’ own groups too' : null,
+  ];
+  return parts.filter(Boolean).join(' · ');
+}
+
+const words = (text: string) => [...new Set(text.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean))];
+const optNum = (text: string, scale = 1): number | null => {
+  const t = text.trim();
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 ? n / scale : null;
+};
+
+/**
+ * Fields picked by what they are: the start of their id (or not), words in their id or
+ * description (or not), type, meaning, how many researchers and alphas use them, and coverage.
+ * Kept as rules they hold in every scope the work goes to; `matching` (when the scope's fields are
+ * known) counts the fields they keep now.
+ */
+export function FieldRulesEditor({ value, onChange, matching }: { value: FieldRules; onChange: (r: FieldRules) => void; matching?: { kept: number; of: number } | null }) {
+  const set = (patch: Partial<FieldRules>) => onChange({ ...value, ...patch });
+  const toggle = (list: string[], x: string) => (list.includes(x) ? list.filter((y) => y !== x) : [...list, x]);
+  const chip = (on: boolean) => cn('ah-focus-ring border px-1.5 py-0.5 text-[11px]', on ? 'border-accent bg-accent/10 text-accent-ink' : 'border-border text-md hover:border-border-hi');
+  const text = (label: string, key: 'prefixes' | 'excludePrefixes' | 'contains' | 'excludes', placeholder: string) => (
+    <label className="grid gap-0.5 text-[11px] text-lo">
+      {label}
+      <input
+        key={value[key].join(',')}
+        className="ah-focus-ring w-full border border-border bg-s1 px-2 py-1 font-data text-xs text-hi"
+        defaultValue={value[key].join(', ')}
+        placeholder={placeholder}
+        onBlur={(e) => set({ [key]: words(e.target.value) } as Partial<FieldRules>)}
+        onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+        aria-label={label}
+      />
+    </label>
+  );
+  const num = (label: string, key: 'maxUsers' | 'minAlphas' | 'maxAlphas' | 'minCoverage' | 'minValueScore', placeholder: string, scale = 1) => (
+    <label className="grid gap-0.5 text-[11px] text-lo">
+      {label}
+      <input
+        key={String(value[key])}
+        className="ah-focus-ring w-full border border-border bg-s1 px-2 py-1 font-data text-xs text-hi"
+        inputMode="decimal"
+        defaultValue={value[key] == null ? '' : String(Math.round((value[key] as number) * scale * 100) / 100)}
+        placeholder={placeholder}
+        onBlur={(e) => {
+          const n = optNum(e.target.value, scale);
+          // Counts are whole numbers (BRAIN's); coverage is a share.
+          set({ [key]: n == null ? null : key === 'minCoverage' ? Math.min(1, n) : key === 'minValueScore' ? n : Math.round(n) } as Partial<FieldRules>);
+        }}
+        onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+        aria-label={label}
+      />
+    </label>
+  );
+  return (
+    <div className="grid gap-2">
+      <div className="grid gap-2 sm:grid-cols-2">
+        {text('Id starts with', 'prefixes', 'anl4_, fnd6_ (any of them)')}
+        {text('Id does not start with', 'excludePrefixes', 'pv13_, news_')}
+        {text('Id or description has', 'contains', 'eps, revision')}
+        {text('Id or description has not', 'excludes', 'flag, date')}
+      </div>
+      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Types">
+        <span className="w-16 text-[10px] text-lo">type</span>
+        {['MATRIX', 'VECTOR'].map((k) => (
+          <button key={k} type="button" aria-pressed={value.kinds.includes(k)} className={chip(value.kinds.includes(k))} onClick={() => set({ kinds: toggle(value.kinds, k) })}>
+            {k.toLowerCase()}
+          </button>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Meanings">
+        <span className="w-16 text-[10px] text-lo">meaning</span>
+        {MEANINGS.map((m) => (
+          <button key={m} type="button" aria-pressed={value.meanings.includes(m)} className={chip(value.meanings.includes(m))} onClick={() => set({ meanings: toggle(value.meanings, m) })}>
+            {m}
+          </button>
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
+        {num('At most users', 'maxUsers', 'any')}
+        {num('At least alphas', 'minAlphas', 'any')}
+        {num('At most alphas', 'maxAlphas', 'any')}
+        {num('Coverage at least %', 'minCoverage', 'any', 100)}
+        {num('Dataset value at least', 'minValueScore', 'any')}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className={cn(matching && matching.kept === 0 ? 'text-danger-ink' : 'text-lo')}>
+          {rulesEmpty(value) ? 'No rule: every field the categories and datasets allow.' : matching ? `${matching.kept} of ${matching.of} fields here pass: ${rulesSummary(value)}` : rulesSummary(value)}
+        </span>
+        {!rulesEmpty(value) ? (
+          <button type="button" className="underline" onClick={() => onChange(NO_RULES)}>
+            clear the rules
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+const pct = (v: number | null) => (v === null ? '—' : `${Math.round(v * 100)}%`);
+
+/**
+ * A sample of a dataset's data fields: the best covered first, taken in turn from each kind of
+ * meaning (prices, amounts, scores…) so the sample is varied; less crowded first among equals.
+ */
+export function sampleFields(fields: ScopeField[], n: number): string[] {
+  const data = fields.filter((f) => f.kind.toUpperCase() !== 'GROUP');
+  if (n <= 0 || data.length <= n) return data.map((f) => f.id);
+  const by = new Map<string, ScopeField[]>();
+  for (const f of [...data].sort((a, b) => (b.coverage ?? 0) - (a.coverage ?? 0) || (a.userCount ?? 0) - (b.userCount ?? 0) || a.id.localeCompare(b.id))) {
+    by.set(f.meaning, [...(by.get(f.meaning) ?? []), f]);
+  }
+  const queues = [...by.values()];
+  const out: string[] = [];
+  for (let i = 0; out.length < n; i++) {
+    const q = queues[i % queues.length];
+    const f = q.shift();
+    if (f) out.push(f.id);
+    if (queues.every((x) => !x.length)) break;
+  }
+  return out;
+}
+
+/**
+ * The data a simulation may use, chosen in three narrowing steps: data categories, then datasets
+ * of those categories, then (optionally) single fields of those datasets. Nothing chosen at a step
+ * means everything at that step. Group fields other than the common ones (industry, subindustry,
+ * sector, market, country…) are used only when you tick them in.
+ */
+export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | null; value: DataChoice; onChange: (c: DataChoice) => void }) {
+  const [datasets, setDatasets] = useState<ScopeDataset[] | null>(null);
+  const [fields, setFields] = useState<ScopeField[] | null>(null);
+  const [query, setQuery] = useState('');
+  // Choosing a dataset ticks a sample of its fields (0: all of them, none ticked).
+  const [perDataset, setPerDataset] = useRemembered('data.fieldsPerDataset', 20);
+  const key = scope ? `${scope.instrumentType}|${scope.region}|${scope.delay}|${scope.universe}` : '';
+
+  useEffect(() => {
+    if (!scope) return;
+    api
+      .scopeDatasets(scope)
+      .then(setDatasets)
+      .catch(() => setDatasets([]));
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const shownDatasets = useMemo(() => (datasets ?? []).filter((d) => !value.categories.length || (d.category && value.categories.includes(d.category))), [datasets, value.categories]);
+  const fieldSource = value.datasets.length ? value.datasets : shownDatasets.map((d) => d.id);
+  const fieldKey = fieldSource.join(',');
+  useEffect(() => {
+    if (!scope || !datasets) return;
+    if (!fieldSource.length) {
+      setFields([]);
+      return;
+    }
+    api
+      .scopeFields(scope, fieldSource)
+      .then(setFields)
+      .catch(() => setFields([]));
+  }, [key, fieldKey, datasets]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** A dataset in or out; in, a sample of its fields is ticked with it; out, its fields go too. */
+  async function toggleDataset(id: string) {
+    if (value.datasets.includes(id)) {
+      const mine = new Set((fields ?? []).filter((f) => f.datasetId === id).map((f) => f.id));
+      onChange({ ...value, datasets: value.datasets.filter((x) => x !== id), fields: value.fields.filter((f) => !mine.has(f)) });
+      return;
+    }
+    const datasetsNow = [...value.datasets, id];
+    if (!scope || perDataset <= 0) {
+      onChange({ ...value, datasets: datasetsNow });
+      return;
+    }
+    // The first dataset picked: fields picked so far belonged to "any dataset" and are dropped.
+    const kept = value.datasets.length ? value.fields : [];
+    try {
+      const own = await api.scopeFields(scope, [id]);
+      onChange({ ...value, datasets: datasetsNow, fields: [...new Set([...kept, ...sampleFields(own, perDataset)])] });
+    } catch {
+      onChange({ ...value, datasets: datasetsNow, fields: kept });
+    }
+  }
+
+  if (!scope) return <p className="text-sm text-lo">Choose the scope first: the data depends on region, delay and universe.</p>;
+  if (!datasets) return <p className="text-sm text-lo">Loading the scope’s datasets…</p>;
+  if (!datasets.length) return <p className="text-sm text-md">No datasets stored for this scope yet. Sync its catalog on the Data screen first.</p>;
+
+  const categories = [...new Set(datasets.map((d) => d.category ?? 'other'))].sort();
+  const toggle = (list: string[], x: string) => (list.includes(x) ? list.filter((y) => y !== x) : [...list, x]);
+  const dataFields = (fields ?? []).filter((f) => f.kind.toUpperCase() !== 'GROUP');
+  const groupFields = (fields ?? []).filter((f) => f.kind.toUpperCase() === 'GROUP');
+  const q = query.trim().toLowerCase();
+  const shownFields = dataFields.filter((f) => !q || f.id.toLowerCase().includes(q) || f.meaning.includes(q) || (f.description ?? '').toLowerCase().includes(q)).slice(0, 400);
+  const meanings = dataFields.reduce<Record<string, number>>((m, f) => ({ ...m, [f.meaning]: (m[f.meaning] ?? 0) + 1 }), {});
+  const passing = dataFields.filter((f) => rulesAllow(value.rules ?? NO_RULES, f)).length;
+
+  return (
+    <div className="grid min-w-0 gap-5">
+      <section className="grid gap-2">
+        <h3 className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">1 · Categories {value.categories.length ? '' : '(none picked: all)'}</h3>
+        <div className="flex flex-wrap gap-1.5">
+          {categories.map((c) => {
+            const on = value.categories.includes(c);
+            const n = datasets.filter((d) => (d.category ?? 'other') === c).length;
+            return (
+              <button
+                key={c}
+                type="button"
+                aria-pressed={on}
+                onClick={() => onChange({ ...value, categories: toggle(value.categories, c), datasets: [], fields: [] })}
+                className={cn('ah-focus-ring border px-2 py-1 text-xs', on ? 'border-accent bg-accent/10 text-accent-ink' : 'border-border text-md hover:border-border-hi')}
+              >
+                {c} <span className="text-lo">{n}</span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="grid gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <h3 className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">2 · Datasets {value.datasets.length ? `(${value.datasets.length} picked)` : '(none picked: all shown)'}</h3>
+          <label className="flex items-center gap-1.5 text-[11px] text-lo" title="Picking a dataset ticks this many of its fields: the best covered, varied by meaning. 0: tick none and use them all.">
+            Fields per dataset
+            <Input type="number" min={0} max={500} value={perDataset} onChange={(e) => setPerDataset(Math.max(0, Math.min(500, Math.round(Number(e.target.value) || 0))))} className="h-7 w-16 py-0 text-xs" aria-label="Fields per dataset" />
+          </label>
+        </div>
+        {value.datasets.some((d) => !datasets.some((x) => x.id === d)) ? (
+          <p className="text-[11px] text-gold-ink">
+            {value.datasets.filter((d) => !datasets.some((x) => x.id === d)).join(', ')} {value.datasets.filter((d) => !datasets.some((x) => x.id === d)).length === 1 ? 'is' : 'are'} not in this scope (chosen for another one).{' '}
+            <button type="button" className="underline" onClick={() => onChange({ ...value, datasets: value.datasets.filter((d) => datasets.some((x) => x.id === d)), fields: value.fields.filter((f) => (fields ?? []).some((x) => x.id === f)) })}>
+              Drop {value.datasets.filter((d) => !datasets.some((x) => x.id === d)).length === 1 ? 'it' : 'them'}
+            </button>
+          </p>
+        ) : null}
+        <ul className="grid max-h-56 gap-1 overflow-y-auto pr-1">
+          {shownDatasets.map((d) => (
+            <li key={d.id} className={cn('flex min-w-0 items-center gap-2 border px-2 py-1', value.datasets.includes(d.id) ? 'border-accent/50' : 'border-border')}>
+              <Checkbox className="min-h-0" label="" aria-label={`Use ${d.id}`} checked={value.datasets.includes(d.id)} onChange={() => void toggleDataset(d.id)} />
+              <span className="min-w-0 flex-1 truncate font-data text-xs text-hi" title={d.name ?? d.id}>
+                {d.id}
+                {d.name && d.name !== d.id ? <span className="font-body text-lo"> · {d.name}</span> : null}
+              </span>
+              <span className="shrink-0 font-data text-[10px] text-lo">
+                {d.fieldCount ?? '?'} fields · cov {pct(d.coverage)} · {d.userCount ?? '?'} users{d.valueScore != null ? ` · value ${d.valueScore.toFixed(1)}` : ''}{d.pyramidMultiplier ? ` · ×${d.pyramidMultiplier}` : ''}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="grid gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <h3 className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">3 · Fields {value.fields.length ? `(${value.fields.length} picked)` : `(none picked: all ${dataFields.length})`}</h3>
+          <span className="flex items-center gap-3">
+            {value.datasets.length && perDataset > 0 && fields?.length ? (
+              <button
+                type="button"
+                className="text-[11px] underline"
+                onClick={() => onChange({ ...value, fields: value.datasets.flatMap((d) => sampleFields((fields ?? []).filter((f) => f.datasetId === d), perDataset)) })}
+                title={`Tick ${perDataset} fields of each chosen dataset again`}
+              >
+                sample {perDataset} per dataset
+              </button>
+            ) : null}
+            {value.fields.length ? (
+              <button type="button" className="text-[11px] underline" onClick={() => onChange({ ...value, fields: [] })}>
+                use all again
+              </button>
+            ) : null}
+          </span>
+        </div>
+        {Object.keys(meanings).length ? (
+          <p className="flex flex-wrap gap-1">
+            {Object.entries(meanings).map(([m, n]) => (
+              <Badge key={m} variant="neutral">
+                {n} {m}
+              </Badge>
+            ))}
+          </p>
+        ) : null}
+        <Input className="text-xs" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter by id, meaning or description" aria-label="Filter fields" />
+        <ul className="grid max-h-64 gap-1 overflow-y-auto pr-1">
+          {fields === null ? <li className="text-xs text-lo">Loading fields…</li> : null}
+          {shownFields.map((f) => (
+            <li key={f.id} className={cn('flex min-w-0 items-center gap-2 border px-2 py-1', value.fields.includes(f.id) ? 'border-accent/50' : 'border-border')}>
+              <Checkbox className="min-h-0" label="" aria-label={`Use ${f.id}`} checked={value.fields.includes(f.id)} onChange={() => onChange({ ...value, fields: toggle(value.fields, f.id) })} />
+              <span className="min-w-0 flex-1 truncate font-data text-xs text-hi" title={f.description ?? f.id}>
+                {f.id}
+              </span>
+              <Badge variant={f.meaning === 'date or time' ? 'gold' : 'neutral'}>{f.meaning}</Badge>
+              {f.kind.toUpperCase() === 'VECTOR' ? <Badge variant="accent">vector → {f.reducer}</Badge> : null}
+              <span className="shrink-0 font-data text-[10px] text-lo">{f.category ? `${f.category} · ` : ''}cov {pct(f.coverage)}{f.valueScore != null ? ` · value ${f.valueScore.toFixed(1)}` : ''}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="grid gap-2 border-t border-border pt-3">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <h3 className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">4 · Or pick fields by rule {value.fields.length ? '(fields ticked above win)' : ''}</h3>
+          {!rulesEmpty(value.rules) && dataFields.length ? (
+            <span className="flex items-center gap-3">
+              <button type="button" className="text-[11px] underline" title="Tick exactly the fields the rules keep here" onClick={() => onChange({ ...value, fields: dataFields.filter((f) => rulesAllow(value.rules ?? NO_RULES, f)).map((f) => f.id) })}>
+                tick the {passing} that pass
+              </button>
+              {value.fields.length ? (
+                <button type="button" className="text-[11px] underline" title="Untick the ticked fields the rules leave out" onClick={() => onChange({ ...value, fields: value.fields.filter((id) => { const f = dataFields.find((x) => x.id === id); return !f || rulesAllow(value.rules ?? NO_RULES, f); }) })}>
+                  untick those that fail
+                </button>
+              ) : null}
+            </span>
+          ) : null}
+        </div>
+        <FieldRulesEditor value={value.rules ?? NO_RULES} onChange={(r) => onChange({ ...value, rules: rulesEmpty(r) ? undefined : r })} matching={fields ? { kept: passing, of: dataFields.length } : null} />
+      </section>
+
+      <section className="grid gap-1 border-t border-border pt-3">
+        <Checkbox
+          label={`Also use the datasets’ own group fields${groupFields.length ? ` (${groupFields.length}: ${groupFields.slice(0, 4).map((g) => g.id).join(', ')}${groupFields.length > 4 ? '…' : ''})` : ''}`}
+          checked={value.datasetGroups}
+          onChange={(e) => onChange({ ...value, datasetGroups: e.target.checked })}
+        />
+        <p className="text-[11px] text-lo">Off: only the common groups (industry, subindustry, sector, and market or country where BRAIN neutralizes by them).</p>
+      </section>
+    </div>
+  );
+}
+
+/**
+ * The same choice across every scope, for work that picks its own scopes (the autopilot):
+ * categories, then datasets of those categories (each listed with the regions that offer it), and
+ * optionally field ids. Nothing chosen at a step means everything at that step.
+ */
+export function AnyScopeDataPicker({ value, onChange }: { value: DataChoice; onChange: (c: DataChoice) => void }) {
+  const [cards, setCards] = useState<DatasetCard[] | null>(null);
+  useEffect(() => {
+    api
+      .datasetsOverview()
+      .then(setCards)
+      .catch(() => setCards([]));
+  }, []);
+  if (!cards) return <p className="text-sm text-lo">Loading the catalog…</p>;
+  if (!cards.length) return <p className="text-sm text-md">No datasets stored yet. Sync the catalog on the Data screen first.</p>;
+  const toggle = (list: string[], x: string) => (list.includes(x) ? list.filter((y) => y !== x) : [...list, x]);
+  const categories = [...new Set(cards.map((d) => d.category ?? 'other'))].sort();
+  const shown = cards.filter((d) => !value.categories.length || value.categories.includes(d.category ?? 'other'));
+  return (
+    <div className="grid min-w-0 gap-4">
+      <section className="grid gap-2">
+        <h3 className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">1 · Categories {value.categories.length ? '' : '(none picked: all)'}</h3>
+        <div className="flex flex-wrap gap-1.5">
+          {categories.map((c) => (
+            <button key={c} type="button" aria-pressed={value.categories.includes(c)} onClick={() => onChange({ ...value, categories: toggle(value.categories, c), datasets: [] })} className={cn('ah-focus-ring border px-2 py-1 text-xs', value.categories.includes(c) ? 'border-accent bg-accent/10 text-accent-ink' : 'border-border text-md hover:border-border-hi')}>
+              {c}
+            </button>
+          ))}
+        </div>
+      </section>
+      <section className="grid gap-2">
+        <h3 className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">2 · Datasets {value.datasets.length ? `(${value.datasets.length} picked)` : '(none picked: all shown)'}</h3>
+        <ul className="grid max-h-64 gap-1 overflow-y-auto pr-1">
+          {shown.map((d) => (
+            <li key={d.id} className={cn('flex min-w-0 items-center gap-2 border px-2 py-1', value.datasets.includes(d.id) ? 'border-accent/50' : 'border-border')}>
+              <Checkbox className="min-h-0" label="" aria-label={`Use ${d.id}`} checked={value.datasets.includes(d.id)} onChange={() => onChange({ ...value, datasets: toggle(value.datasets, d.id) })} />
+              <span className="min-w-0 flex-1 truncate font-data text-xs text-hi" title={d.name ?? d.id}>
+                {d.id}
+                {d.name && d.name !== d.id ? <span className="font-body text-lo"> · {d.name}</span> : null}
+              </span>
+              <span className="shrink-0 font-data text-[10px] text-lo">
+                {d.fields} fields · {d.regions.join(' ')}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <label className="grid gap-1">
+        <span className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">3 · Only these field ids (optional)</span>
+        <Input className="font-data text-xs" value={value.fields.join(', ')} onChange={(e) => onChange({ ...value, fields: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} placeholder="empty: any field of the datasets" />
+      </label>
+      <section className="grid gap-2">
+        <span className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">4 · Or fields by rule, in every scope</span>
+        <FieldRulesEditor value={value.rules ?? NO_RULES} onChange={(r) => onChange({ ...value, rules: rulesEmpty(r) ? undefined : r })} />
+      </section>
+      <Checkbox label="Also use the datasets’ own group fields" checked={value.datasetGroups} onChange={(e) => onChange({ ...value, datasetGroups: e.target.checked })} />
+    </div>
+  );
+}

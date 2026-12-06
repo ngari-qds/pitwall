@@ -1,0 +1,32 @@
+#!/bin/sh
+# Pitwall desktop launcher: applies WebKitGTK rendering workarounds, then starts the app.
+#
+# A blank or white window, flicker, or "Gdk-Message: Error 71 (Protocol error)" comes from WebKitGTK's
+# GPU renderer. On NVIDIA the usual fixes are applied automatically. Elsewhere, escalate one step at a
+# time with PITWALL_RENDER (see docs/INSTALL.md, "Blank window"):
+#   PITWALL_RENDER=safe   no DMA-BUF renderer
+#   PITWALL_RENDER=cpu    safe + software (Skia CPU) painting
+#   PITWALL_RENDER=x11    cpu + run under XWayland
+#   PITWALL_RENDER=none   change nothing, even on NVIDIA
+# Variables you set yourself always win. Logs: PITWALL_LOG=info pitwall-app
+set_default() { eval "[ -n \"\${$1:-}\" ] || export $1=$2"; }
+mode="${PITWALL_RENDER:-auto}"
+if [ "$mode" = auto ] && [ -e /proc/driver/nvidia/version ]; then
+  set_default __NV_DISABLE_EXPLICIT_SYNC 1
+  set_default WEBKIT_DISABLE_DMABUF_RENDERER 1
+fi
+case "$mode" in
+  safe) set_default WEBKIT_DISABLE_DMABUF_RENDERER 1 ;;
+  cpu) set_default WEBKIT_DISABLE_DMABUF_RENDERER 1; set_default WEBKIT_SKIA_ENABLE_CPU_RENDERING 1 ;;
+  x11)
+    set_default WEBKIT_DISABLE_DMABUF_RENDERER 1
+    set_default WEBKIT_SKIA_ENABLE_CPU_RENDERING 1
+    set_default GDK_BACKEND x11
+    ;;
+esac
+# The app beside this launcher (the pacman package, install-local.sh), or the one a .deb or .rpm put
+# on PATH.
+app="$(dirname "$0")/../lib/pitwall/pitwall-desktop"
+[ -x "$app" ] || app="$(command -v pitwall-desktop || true)"
+[ -n "$app" ] || { echo "pitwall-app: the desktop app (pitwall-desktop) is not installed" >&2; exit 1; }
+exec "$app" "$@"

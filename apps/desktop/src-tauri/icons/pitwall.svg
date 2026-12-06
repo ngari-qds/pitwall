@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Pitwall</title>
+  <rect width="512" height="512" rx="90" fill="#07111f"/>
+  <rect x="64" y="96" width="224" height="64" fill="#1e9aff"/>
+  <rect x="64" y="192" width="320" height="64" fill="#1e9aff"/>
+  <rect x="64" y="288" width="384" height="64" fill="#1e9aff"/>
+  <rect x="64" y="384" width="160" height="64" fill="#ff6000"/>
+</svg>

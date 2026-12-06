@@ -1,0 +1,59 @@
+// Opening a place on another screen: the target is written where that screen reads it on mount,
+// then the screen is opened, and an event tells it in case it is already showing.
+
+function put(key: string, value: unknown) {
+  try {
+    window.localStorage.setItem(`pw.${key}`, JSON.stringify(value));
+  } catch {
+    // Storage blocked: the screen opens as it was.
+  }
+}
+
+/** Reads and forgets a one-off target left for a screen. */
+export function take<T>(key: string): T | null {
+  try {
+    const raw = window.localStorage.getItem(`pw.${key}`);
+    if (raw === null) return null;
+    window.localStorage.removeItem(`pw.${key}`);
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** Opens an alpha's detail on the Alphas screen. */
+export function openAlpha(alphaId: string) {
+  put('alphas.open', alphaId);
+  window.dispatchEvent(new CustomEvent('pw:navigate', { detail: 'alphas' }));
+  window.dispatchEvent(new CustomEvent('pw:alphas-open'));
+}
+
+/** Opens Data → Search fields with a field (or any words) already searched. */
+export function openField(query: string) {
+  put('data.search', query);
+  window.dispatchEvent(new CustomEvent('pw:navigate', { detail: 'data' }));
+  window.dispatchEvent(new CustomEvent('pw:data-search', { detail: query }));
+}
+
+/** Opens a section of Settings (stored where Settings remembers its section). */
+export function openSettings(section: string) {
+  put('settings.section', section);
+  window.dispatchEvent(new CustomEvent('pw:navigate', { detail: 'settings' }));
+  window.dispatchEvent(new CustomEvent('pw:settings-section', { detail: section }));
+}
+
+/** Opens the Queue at a tab: `now`, a source (`workbench`, `invent`, `templates`, `superalpha`,
+ * `campaign`, `checks`), `jobs` or `api`. */
+export function openQueue(tab: string) {
+  put('queue.tab', tab);
+  window.dispatchEvent(new CustomEvent('pw:navigate', { detail: 'queue' }));
+  window.dispatchEvent(new CustomEvent('pw:queue-tab', { detail: tab }));
+}
+
+/** Opens a tab of Mission Control: `missions`, `autopilot`, `review`, `room`, `tasks`, `knowledge`
+ * or `crew`. */
+export function openMissions(tab: string) {
+  put('missions.tab', tab);
+  window.dispatchEvent(new CustomEvent('pw:navigate', { detail: 'missions' }));
+  window.dispatchEvent(new CustomEvent('pw:missions-tab', { detail: tab }));
+}

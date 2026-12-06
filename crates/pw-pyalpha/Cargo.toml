@@ -1,0 +1,18 @@
+[package]
+name = "pw-pyalpha"
+description = "Python alphas checked before BRAIN sees them: static checks for BRAIN's documented rules and a local harness on synthetic data with your own Python and NumPy."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+pw-fx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

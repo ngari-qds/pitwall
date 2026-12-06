@@ -1,0 +1,13 @@
+name = "pitwall-checkin"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+# Create it with `npx wrangler kv namespace create CHECKINS` and paste the id it prints here.
+[[kv_namespaces]]
+binding = "CHECKINS"
+id = "4b86b061403f4e33808456bff18acafc"
+
+[vars]
+# Your licence PUBLIC key (the same value as PITWALL_LICENSE_PUBKEY). Not a secret.
+LICENSE_PUBKEY = "yq7Zg96EoheebH1dhUd6YL7xJHe3nVjpqvm5afAG1yM"
+# OWNER_TOKEN is a secret: set it with `npx wrangler secret put OWNER_TOKEN`, never here.

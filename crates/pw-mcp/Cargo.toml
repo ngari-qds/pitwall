@@ -1,0 +1,27 @@
+[package]
+name = "pw-mcp"
+description = "Pitwall's Model Context Protocol server: governed research tools for outside agents, over stdio."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+pw-ai = { workspace = true }
+pw-auto = { workspace = true }
+pw-quant = { workspace = true }
+pw-session = { workspace = true }
+pw-store = { workspace = true }
+pw-sync = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+pw-brain = { workspace = true }
+pw-governor = { workspace = true }
+pw-mock-brain = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

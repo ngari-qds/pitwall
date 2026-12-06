@@ -1,0 +1,28 @@
+[package]
+name = "pw-brain"
+description = "Typed client for the WorldQuant BRAIN API: authentication, simulations, alphas, record sets and catalogs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+chrono = { workspace = true }
+hex = { workspace = true }
+# Rebuilds a 429 response after its body was read (to tell a rate limit from the concurrency limit).
+http = "1"
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+pw-mock-brain = { workspace = true }
+
+[lints]
+workspace = true

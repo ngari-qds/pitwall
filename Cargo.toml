@@ -1,0 +1,111 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/pw-fx",
+    "crates/pw-pyalpha",
+    "crates/pw-quant",
+    "crates/pw-rulebook",
+    "crates/pw-brain",
+    "crates/pw-mock-brain",
+    "crates/pw-governor",
+    "crates/pw-session",
+    "crates/pw-store",
+    "crates/pw-sync",
+    "crates/pw-ai",
+    "crates/pw-auto",
+    "crates/pw-mcp",
+    "crates/pw-cli",
+    "crates/pw-music",
+    "crates/pw-license",
+    "apps/desktop/src-tauri",
+]
+# The desktop crate needs the platform web view libraries; everyday `cargo test` skips it.
+default-members = [
+    "crates/pw-fx",
+    "crates/pw-pyalpha",
+    "crates/pw-quant",
+    "crates/pw-rulebook",
+    "crates/pw-brain",
+    "crates/pw-mock-brain",
+    "crates/pw-governor",
+    "crates/pw-session",
+    "crates/pw-store",
+    "crates/pw-sync",
+    "crates/pw-ai",
+    "crates/pw-auto",
+    "crates/pw-mcp",
+    "crates/pw-cli",
+    "crates/pw-music",
+    "crates/pw-license",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+repository = "https://github.com/ngari-qds/next-gen"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[workspace.dependencies]
+pw-fx = { path = "crates/pw-fx" }
+pw-pyalpha = { path = "crates/pw-pyalpha" }
+pw-quant = { path = "crates/pw-quant" }
+pw-rulebook = { path = "crates/pw-rulebook" }
+pw-brain = { path = "crates/pw-brain" }
+pw-mock-brain = { path = "crates/pw-mock-brain" }
+pw-governor = { path = "crates/pw-governor" }
+pw-session = { path = "crates/pw-session" }
+pw-store = { path = "crates/pw-store" }
+pw-sync = { path = "crates/pw-sync" }
+pw-ai = { path = "crates/pw-ai" }
+pw-auto = { path = "crates/pw-auto" }
+pw-mcp = { path = "crates/pw-mcp" }
+pw-cli = { path = "crates/pw-cli" }
+pw-music = { path = "crates/pw-music" }
+pw-license = { path = "crates/pw-license" }
+
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+clap_complete = "4.6"
+hex = "0.4"
+keyring = { version = "3.6", default-features = false }
+proptest = "1.12"
+rpassword = "7"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.40", features = ["bundled", "backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "1.1"
+libm = "0.2"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "fs", "signal", "io-util", "io-std", "process"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ulid = "1.2"
+url = "2.5"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.dev.package."*"]
+opt-level = 1
+# Dependencies without debug info: much smaller builds; Pitwall's own crates keep theirs.
+debug = false

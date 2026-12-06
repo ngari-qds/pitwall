@@ -1,0 +1,18 @@
+[package]
+name = "pw-quant"
+description = "Research-integrity statistics: Sharpe inference, deflated Sharpe, PBO by CSCV, correlations, BRAIN metrics and the IS ladder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+libm = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

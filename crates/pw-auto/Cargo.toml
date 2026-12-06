@@ -1,0 +1,38 @@
+[package]
+name = "pw-auto"
+description = "Long Run: missions, campaigns, the generator, the quality funnel, the simulation driver and the Pit Crew."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+async-trait = { workspace = true }
+pw-ai = { workspace = true }
+pw-brain = { workspace = true }
+pw-fx = { workspace = true }
+pw-pyalpha = { workspace = true }
+pw-governor = { workspace = true }
+pw-quant = { workspace = true }
+pw-rulebook = { workspace = true }
+pw-session = { workspace = true }
+pw-store = { workspace = true }
+pw-sync = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+hex = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+pw-mock-brain = { workspace = true }
+
+[lints]
+workspace = true

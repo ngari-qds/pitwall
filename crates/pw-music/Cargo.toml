@@ -1,0 +1,27 @@
+[package]
+name = "pw-music"
+description = "Music while you work: Spotify as a remote for the Spotify app you already run (PKCE sign-in, refresh token in the OS keychain)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+getrandom = "0.2"
+pw-session = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+base64 = { workspace = true }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

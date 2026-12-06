@@ -1,0 +1,49 @@
+# Build output
+/target/
+# Installers built to share (scripts/build-installers.*)
+/installers/
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Secrets and session material: never commit these
+.env
+.env.*
+secrets/
+*.pkl
+*.pickle
+.brain_credentials
+platform-brain.json
+
+# Raw API captures from Phase 0 spikes (commit only sanitised fixtures)
+fixtures/raw/
+
+# Local research data
+*.db
+*.db-wal
+*.db-shm
+*.duckdb
+*.parquet
+
+# Per-machine tool versions (mise use --env local)
+mise.local.toml
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Written by the release workflow when a Windows signing certificate is configured; never commit it.
+apps/desktop/src-tauri/sign.windows.json
+
+# Updater signing keys — the private key must never be committed (scripts/updater-keygen.sh writes it
+# to ~/.tauri by default; this guards against one landing inside the repo).
+*.key
+*.key.pub
+.tauri/
+# makepkg run by hand in packaging/arch
+/packaging/arch/src/
+/packaging/arch/pkg/
+/packaging/arch/*.pkg.tar.*

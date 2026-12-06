@@ -1,0 +1,30 @@
+[package]
+name = "pw-session"
+description = "BRAIN session manager: OS-keychain secrets, silent re-authentication, biometric flow and the login gate."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Store secrets in the operating system's credential store (macOS Keychain, Windows Credential Manager,
+# Linux Secret Service / keyutils). Desktop and CLI builds enable this.
+os-keychain = ["dep:keyring"]
+
+[dependencies]
+keyring = { workspace = true, optional = true, features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
+pw-brain = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+pw-mock-brain = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

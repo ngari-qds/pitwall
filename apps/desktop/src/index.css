@@ -1,0 +1,18 @@
+@import '@pitwall/ui/fonts.css';
+@import '@pitwall/ui/tokens.css';
+@import '@pitwall/ui/base.css';
+@import '@pitwall/ui/components.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body, #root { height: 100%; }
+body { overflow: hidden; }
+
+/* A screen's single-column grid never grows past the window: its column is the width there is,
+   so a long line wraps or truncates inside it instead of pushing the page sideways. */
+main > div > div.grid:not([class*='grid-cols']),
+main > div > div > div.grid:not([class*='grid-cols']) {
+  grid-template-columns: minmax(0, 1fr);
+}

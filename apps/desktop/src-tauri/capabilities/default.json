@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window and Pitwall's own floating panel windows (pw-*) may call Pitwall's commands and listen to its events, maximize themselves, open a floating panel window and focus one, check for and install an update, and relaunch for one. Nothing else: no file system, shell or HTTP access from the web view.",
+  "windows": ["main", "pw-*"],
+  "permissions": ["core:default", "core:window:allow-maximize", "core:window:allow-set-focus", "core:webview:allow-create-webview-window", "updater:default", "process:allow-restart"]
+}

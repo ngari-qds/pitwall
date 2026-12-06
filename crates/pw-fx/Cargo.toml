@@ -1,0 +1,19 @@
+[package]
+name = "pw-fx"
+description = "Fast Expression compiler: lexer, parser, formatter, canonical hashing, analysis and research-hygiene lints."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

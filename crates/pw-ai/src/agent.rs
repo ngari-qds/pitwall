@@ -1,0 +1,284 @@
+//! The agent runner: one role, a frozen prompt, an allowed set of tools, a JSON answer schema and a
+//! token budget. The loop is append-only (history is never edited), every call is reported to the
+//! usage sink for the transmission log, every tool input and the final answer are validated.
+
+use async_trait::async_trait;
+use serde_json::Value;
+
+use crate::provider::{AiError, Provider};
+use crate::schema;
+use crate::types::{ChatRequest, Effort, ModelInfo, Part, Role, Stop, ToolSpec, Turn, Usage};
+
+/// What an agent is allowed to do.
+#[derive(Debug, Clone)]
+pub struct AgentSpec {
+    /// `"strategist"`, `"engineer"`, …
+    pub role: String,
+    /// Bumped whenever the prompt or schema changes; kept with every decision.
+    pub prompt_version: u32,
+    pub system: String,
+    pub output_schema: Value,
+    pub tools: Vec<ToolSpec>,
+    /// Tool round trips allowed before the agent must answer.
+    pub max_tool_rounds: usize,
+    pub max_tokens: u32,
+    pub effort: Effort,
+    pub thinking: bool,
+    /// Input plus output tokens across the whole run.
+    pub token_budget: u64,
+    /// Let the agent search the web where its provider can ([`Provider::web_search`]); it is
+    /// left out, without failing, where the provider cannot.
+    pub web_search: Option<crate::types::WebSearch>,
+}
+
+/// Runs the tools an agent calls. Errors go back to the model as tool errors.
+#[async_trait]
+pub trait ToolHost: Send + Sync {
+    async fn call(&self, name: &str, input: &Value) -> Result<Value, String>;
+}
+
+/// A host for agents with no tools.
+pub struct NoTools;
+
+#[async_trait]
+impl ToolHost for NoTools {
+    async fn call(&self, name: &str, _: &Value) -> Result<Value, String> {
+        Err(format!("unknown tool {name}"))
+    }
+}
+
+/// One provider call, for the transmission log.
+#[derive(Debug, Clone)]
+pub struct CallRecord {
+    pub provider: String,
+    pub model: String,
+    pub feature: String,
+    pub usage: Usage,
+    /// The start of what was sent.
+    pub payload_preview: String,
+    /// The start of what came back: the answer's text, the tools it called, or the error.
+    pub response_preview: String,
+    /// The provider answered (false: the request failed, and `response_preview` says why).
+    pub ok: bool,
+}
+
+pub trait UsageSink: Send + Sync {
+    fn record(&self, call: &CallRecord);
+}
+
+/// The start of what a model answered: its text, else the tools it called.
+fn response_preview(resp: &crate::types::ChatResponse) -> String {
+    let text = resp.text();
+    if !text.trim().is_empty() {
+        return preview(&text);
+    }
+    let tools: Vec<String> = resp
+        .parts
+        .iter()
+        .filter_map(|p| match p {
+            crate::types::Part::ToolCall { name, input, .. } => Some(format!("{name}({input})")),
+            _ => None,
+        })
+        .collect();
+    if tools.is_empty() {
+        "(no text)".into()
+    } else {
+        preview(&format!("tools: {}", tools.join("; ")))
+    }
+}
+
+/// A sink that drops records (tests).
+pub struct NoLog;
+
+impl UsageSink for NoLog {
+    fn record(&self, _: &CallRecord) {}
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentRun {
+    pub output: Value,
+    pub provider: String,
+    /// The model that answered last.
+    pub model: String,
+    pub prompt_version: u32,
+    pub usage: Usage,
+    pub calls: u32,
+    pub tool_calls: u32,
+}
+
+const PREVIEW: usize = 2_000;
+
+/// What the model is told once its tool rounds are spent.
+const NO_ROUNDS_LEFT: &str =
+    "You have no tool rounds left. Answer now, with only the JSON the schema asks for, from what you have.";
+
+fn preview(s: &str) -> String {
+    s.chars().take(PREVIEW).collect()
+}
+
+/// Runs `spec` on `input` with `model`.
+pub async fn run(
+    provider: &dyn Provider,
+    model: &ModelInfo,
+    spec: &AgentSpec,
+    input: &str,
+    host: &dyn ToolHost,
+    sink: &dyn UsageSink,
+) -> Result<AgentRun, AiError> {
+    // A searching agent cites its sources, and the API does not hold a cited answer to a schema:
+    // the schema then goes into the prompt, and the answer is checked here as always.
+    let searching = spec.web_search.filter(|_| provider.web_search(model));
+    let structured = model.structured_outputs() && searching.is_none();
+    let mut system = spec.system.clone();
+    if !structured {
+        // Without enforced structured outputs, the schema goes into the (still frozen) prompt.
+        system.push_str("\n\nAnswer with only a JSON object that follows this JSON schema:\n");
+        system.push_str(&spec.output_schema.to_string());
+    }
+    let mut turns = vec![Turn::user(input)];
+    let mut usage = Usage::default();
+    let mut calls = 0u32;
+    let mut tool_calls = 0u32;
+    let mut rounds = 0usize;
+    let mut repairs = 0;
+    let mut last_preview = preview(input);
+    loop {
+        let request = ChatRequest {
+            model: model.id.clone(),
+            system: system.clone(),
+            turns: turns.clone(),
+            tools: spec.tools.clone(),
+            output_schema: searching.is_none().then(|| spec.output_schema.clone()),
+            max_tokens: spec.max_tokens,
+            effort: Some(spec.effort),
+            thinking: spec.thinking,
+            web_search: searching,
+        };
+        let resp = match provider.chat(&request, model).await {
+            Ok(r) => r,
+            Err(e) => {
+                // A failed request is logged too, with why.
+                sink.record(&CallRecord {
+                    provider: provider.name().to_string(),
+                    model: model.id.clone(),
+                    feature: format!("crew.{}", spec.role),
+                    usage: Usage::default(),
+                    payload_preview: last_preview.clone(),
+                    response_preview: preview(&e.to_string()),
+                    ok: false,
+                });
+                return Err(e);
+            }
+        };
+        calls += 1;
+        usage.add(&resp.usage);
+        sink.record(&CallRecord {
+            provider: provider.name().to_string(),
+            model: if resp.model.is_empty() {
+                model.id.clone()
+            } else {
+                resp.model.clone()
+            },
+            feature: format!("crew.{}", spec.role),
+            usage: resp.usage,
+            payload_preview: last_preview.clone(),
+            response_preview: response_preview(&resp),
+            ok: true,
+        });
+        if usage.total() > spec.token_budget {
+            return Err(AiError::Budget(spec.token_budget));
+        }
+        match &resp.stop {
+            Stop::Refusal { category } => {
+                return Err(AiError::Refused {
+                    category: category.clone(),
+                });
+            }
+            Stop::MaxTokens => return Err(AiError::Truncated),
+            Stop::ToolUse => {
+                rounds += 1;
+                // The rounds are spent: the model is told to answer with what it has (one grace
+                // round, whose tool calls are refused), and only then does the run fail.
+                let spent = rounds > spec.max_tool_rounds;
+                if rounds > spec.max_tool_rounds + 1 {
+                    return Err(AiError::Invalid(format!(
+                        "more than {} tool rounds",
+                        spec.max_tool_rounds
+                    )));
+                }
+                let mut results = Vec::new();
+                let mut names = Vec::new();
+                for part in &resp.parts {
+                    let Part::ToolCall { id, name, input } = part else {
+                        continue;
+                    };
+                    tool_calls += 1;
+                    names.push(name.clone());
+                    let outcome = match spec.tools.iter().find(|t| &t.name == name) {
+                        _ if spent => Err(NO_ROUNDS_LEFT.to_string()),
+                        None => Err(format!("{name} is not one of your tools")),
+                        Some(tool) => match schema::validate(&tool.input_schema, input) {
+                            Err(e) => Err(format!("invalid input: {e}")),
+                            Ok(()) => host.call(name, input).await,
+                        },
+                    };
+                    let (content, is_error) = match outcome {
+                        Ok(v) => (v.to_string(), false),
+                        Err(e) => (e, true),
+                    };
+                    results.push(Part::ToolResult {
+                        id: id.clone(),
+                        content,
+                        is_error,
+                    });
+                }
+                if rounds >= spec.max_tool_rounds {
+                    results.push(Part::text(NO_ROUNDS_LEFT));
+                }
+                turns.push(resp.turn());
+                // Every result goes back in one message.
+                turns.push(Turn {
+                    role: Role::User,
+                    parts: results,
+                    raw: None,
+                });
+                last_preview = format!("tool results: {}", names.join(", "));
+            }
+            Stop::PauseTurn => {
+                turns.push(resp.turn());
+            }
+            Stop::EndTurn | Stop::Other(_) => {
+                let text = resp.text();
+                let checked = schema::parse_json(&text)
+                    .and_then(|v| schema::validate(&spec.output_schema, &v).map(|()| v));
+                match checked {
+                    Ok(output) => {
+                        return Ok(AgentRun {
+                            output,
+                            provider: provider.name().to_string(),
+                            model: if resp.model.is_empty() {
+                                model.id.clone()
+                            } else {
+                                resp.model
+                            },
+                            prompt_version: spec.prompt_version,
+                            usage,
+                            calls,
+                            tool_calls,
+                        });
+                    }
+                    Err(e) if repairs == 0 => {
+                        repairs += 1;
+                        turns.push(resp.turn());
+                        let ask = format!(
+                            "That answer does not follow the schema ({e}). Reply again with only the corrected JSON object."
+                        );
+                        last_preview = preview(&ask);
+                        turns.push(Turn::user(ask));
+                    }
+                    Err(e) => return Err(AiError::Invalid(e)),
+                }
+            }
+        }
+    }
+}

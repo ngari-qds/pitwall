@@ -1,0 +1,83 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Pitwall",
+  "version": "0.4.1",
+  "identifier": "app.pitwall.desktop",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeDevCommand": "pnpm dev",
+    "beforeBuildCommand": "pnpm build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Pitwall",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 960,
+        "minHeight": 600,
+        "center": true,
+        "maximized": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: https:; media-src 'self' https:; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src ipc: http://ipc.localhost",
+      "freezePrototype": true
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/sigmarift/pitwall-releases/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZEREUxM0IwQTNDOERDMTMKUldRVDNNaWpzQlBlYmVpV3A5YVdYYjM2bTNyWDJqeldTZEJKYk9iTFd6UlJqUGFoSzRaOG81UngK"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Finance",
+    "shortDescription": "Research workstation for WorldQuant BRAIN",
+    "icon": [
+      "icons/32x32.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "both",
+        "displayLanguageSelector": false
+      }
+    },
+    "linux": {
+      "deb": {
+        "desktopTemplate": "linux/pitwall.desktop.hbs",
+        "depends": [
+          "python3",
+          "python3-numpy",
+          "poppler-utils"
+        ],
+        "recommends": [
+          "chromium | chromium-browser | google-chrome-stable",
+          "gnome-keyring"
+        ]
+      },
+      "rpm": {
+        "desktopTemplate": "linux/pitwall.desktop.hbs",
+        "depends": [
+          "python3",
+          "python3-numpy",
+          "poppler-utils"
+        ],
+        "recommends": [
+          "chromium",
+          "gnome-keyring"
+        ]
+      }
+    }
+  }
+}

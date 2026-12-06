@@ -1,0 +1,57 @@
+[package]
+name = "pitwall-desktop"
+description = "The Pitwall desktop app: Tauri shell over the Rust core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pitwall_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pitwall-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+pw-ai = { workspace = true }
+pw-auto = { workspace = true }
+pw-brain = { workspace = true }
+pw-fx = { workspace = true }
+pw-pyalpha = { workspace = true }
+pw-quant = { workspace = true }
+pw-governor = { workspace = true }
+pw-music = { workspace = true }
+pw-license = { workspace = true }
+reqwest = { workspace = true }
+base64 = { workspace = true }
+pw-session = { workspace = true, features = ["os-keychain"] }
+pw-store = { workspace = true }
+pw-sync = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-notification = "2"
+# In-app updates: check a public release manifest, verify its signature, download and relaunch.
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# Names the app to the Linux desktop (Wayland app id, X11 WM_CLASS) so docks and taskbars find its
+# launcher and icon.
+[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
+glib = "0.18"
+
+[dev-dependencies]
+pw-mock-brain = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,453 @@
+name,category,scope,definition,description,documentation,level
+add,Arithmetic,COMBO,"add(x, y, filter = false), x + y",Adds two or more inputs element wise. Set filter=true to treat NaNs as 0 before summing.,/operators/add,ALL
+add,Arithmetic,REGULAR,"add(x, y, filter = false), x + y",Adds two or more inputs element wise. Set filter=true to treat NaNs as 0 before summing.,/operators/add,ALL
+add,Arithmetic,SELECTION,"add(x, y, filter = false), x + y",Adds two or more inputs element wise. Set filter=true to treat NaNs as 0 before summing.,/operators/add,ALL
+exp,Arithmetic,COMBO,exp(x),Natural exponential function: e^x,,
+exp,Arithmetic,REGULAR,exp(x),Natural exponential function: e^x,,
+exp,Arithmetic,SELECTION,exp(x),Natural exponential function: e^x,,
+multiply,Arithmetic,COMBO,"multiply(x ,y, ... , filter=false), x * y",Multiplies two or more inputs element wise. Set filter=true to treat NaNs as 1 before multiplication,/operators/multiply,ALL
+multiply,Arithmetic,REGULAR,"multiply(x ,y, ... , filter=false), x * y",Multiplies two or more inputs element wise. Set filter=true to treat NaNs as 1 before multiplication,/operators/multiply,ALL
+multiply,Arithmetic,SELECTION,"multiply(x ,y, ... , filter=false), x * y",Multiplies two or more inputs element wise. Set filter=true to treat NaNs as 1 before multiplication,/operators/multiply,ALL
+sign,Arithmetic,COMBO,sign(x),"Returns the sign of a number: +1 for positive, -1 for negative, and 0 for zero. If the input is NaN, returns NaN.
+
+Input: Value of 7 instruments at day t: (2, -3, 5, 6, 3, NaN, -10)
+Output: (1, -1, 1, 1, 1, NaN, -1)",/operators/sign,ALL
+sign,Arithmetic,REGULAR,sign(x),"Returns the sign of a number: +1 for positive, -1 for negative, and 0 for zero. If the input is NaN, returns NaN.
+
+Input: Value of 7 instruments at day t: (2, -3, 5, 6, 3, NaN, -10)
+Output: (1, -1, 1, 1, 1, NaN, -1)",/operators/sign,ALL
+sign,Arithmetic,SELECTION,sign(x),"Returns the sign of a number: +1 for positive, -1 for negative, and 0 for zero. If the input is NaN, returns NaN.
+
+Input: Value of 7 instruments at day t: (2, -3, 5, 6, 3, NaN, -10)
+Output: (1, -1, 1, 1, 1, NaN, -1)",/operators/sign,ALL
+subtract,Arithmetic,COMBO,"subtract(x, y, filter=false), x - y",Subtracts inputs left to right: x ? y ? … Supports two or more inputs. Set filter=true to treat NaNs as 0 before subtraction.,/operators/subtract,ALL
+subtract,Arithmetic,REGULAR,"subtract(x, y, filter=false), x - y",Subtracts inputs left to right: x ? y ? … Supports two or more inputs. Set filter=true to treat NaNs as 0 before subtraction.,/operators/subtract,ALL
+subtract,Arithmetic,SELECTION,"subtract(x, y, filter=false), x - y",Subtracts inputs left to right: x ? y ? … Supports two or more inputs. Set filter=true to treat NaNs as 0 before subtraction.,/operators/subtract,ALL
+pasteurize,Arithmetic,COMBO,pasteurize(x),"Set to NaN if x is INF or if the underlying instrument is not in the Alpha universe. This operator may help reduce outliers.
+
+Input: Value of 7 instruments at day t: (2, 3, 5, INF, 3, 8, 10), where value 10 does not belong in Alpha universe
+Output: (2, 3, 5, NaN, 3, 8, NaN)",,
+pasteurize,Arithmetic,REGULAR,pasteurize(x),"Set to NaN if x is INF or if the underlying instrument is not in the Alpha universe. This operator may help reduce outliers.
+
+Input: Value of 7 instruments at day t: (2, 3, 5, INF, 3, 8, 10), where value 10 does not belong in Alpha universe
+Output: (2, 3, 5, NaN, 3, 8, NaN)",,
+log,Arithmetic,COMBO,log(x),Calculates the natural logarithm of the input value. Commonly used to transform data that has positive values.,/operators/log,ALL
+log,Arithmetic,REGULAR,log(x),Calculates the natural logarithm of the input value. Commonly used to transform data that has positive values.,/operators/log,ALL
+log,Arithmetic,SELECTION,log(x),Calculates the natural logarithm of the input value. Commonly used to transform data that has positive values.,/operators/log,ALL
+purify,Arithmetic,COMBO,purify(x),"Clear infinities (+inf, -inf) by replacing with NaN",/operators/purify,
+purify,Arithmetic,REGULAR,purify(x),"Clear infinities (+inf, -inf) by replacing with NaN",/operators/purify,
+purify,Arithmetic,SELECTION,purify(x),"Clear infinities (+inf, -inf) by replacing with NaN",/operators/purify,
+arc_tan,Arithmetic,COMBO,arc_tan(x),This operator does inverse tangent of input,/operators/arc_tan,
+arc_tan,Arithmetic,REGULAR,arc_tan(x),This operator does inverse tangent of input,/operators/arc_tan,
+arc_tan,Arithmetic,SELECTION,arc_tan(x),This operator does inverse tangent of input,/operators/arc_tan,
+max,Arithmetic,COMBO,"max(x, y, ..)",Maximum value of all inputs. At least 2 inputs are required,/operators/max,ALL
+max,Arithmetic,REGULAR,"max(x, y, ..)",Maximum value of all inputs. At least 2 inputs are required,/operators/max,ALL
+max,Arithmetic,SELECTION,"max(x, y, ..)",Maximum value of all inputs. At least 2 inputs are required,/operators/max,ALL
+arc_sin,Arithmetic,COMBO,arc_sin(x),"If -1 <= x <= 1: arcsin(x); else NaN. Tip: to avoid NaN for inputs outside [-1, 1], use arc_sin(rank(x) * 2 - 1); since rank(x) is in [0, 1], the argument always falls within [-1, 1].",,
+arc_sin,Arithmetic,REGULAR,arc_sin(x),"If -1 <= x <= 1: arcsin(x); else NaN. Tip: to avoid NaN for inputs outside [-1, 1], use arc_sin(rank(x) * 2 - 1); since rank(x) is in [0, 1], the argument always falls within [-1, 1].",,
+arc_sin,Arithmetic,SELECTION,arc_sin(x),"If -1 <= x <= 1: arcsin(x); else NaN. Tip: to avoid NaN for inputs outside [-1, 1], use arc_sin(rank(x) * 2 - 1); since rank(x) is in [0, 1], the argument always falls within [-1, 1].",,
+to_nan,Arithmetic,COMBO,"to_nan(x, value=0, reverse=false)",Convert value to NaN or NaN to value if reverse=true,,
+to_nan,Arithmetic,REGULAR,"to_nan(x, value=0, reverse=false)",Convert value to NaN or NaN to value if reverse=true,,
+to_nan,Arithmetic,SELECTION,"to_nan(x, value=0, reverse=false)",Convert value to NaN or NaN to value if reverse=true,,
+abs,Arithmetic,COMBO,abs(x),"Returns the absolute value of a number, removing any negative sign.",/operators/abs,ALL
+abs,Arithmetic,REGULAR,abs(x),"Returns the absolute value of a number, removing any negative sign.",/operators/abs,ALL
+abs,Arithmetic,SELECTION,abs(x),"Returns the absolute value of a number, removing any negative sign.",/operators/abs,ALL
+round_down,Arithmetic,COMBO,"round_down(x, f=1)","Round input to greatest multiple of f less than input;
+
+Input: Value of 3 instruments at day t: (2.5, 3.2, 5.4), f: 1
+Output: (2, 3, 5)",,
+round_down,Arithmetic,REGULAR,"round_down(x, f=1)","Round input to greatest multiple of f less than input;
+
+Input: Value of 3 instruments at day t: (2.5, 3.2, 5.4), f: 1
+Output: (2, 3, 5)",,
+sigmoid,Arithmetic,COMBO,sigmoid(x),Returns 1 / (1 + exp(-x)),,
+sigmoid,Arithmetic,REGULAR,sigmoid(x),Returns 1 / (1 + exp(-x)),,
+sigmoid,Arithmetic,SELECTION,sigmoid(x),Returns 1 / (1 + exp(-x)),,
+divide,Arithmetic,COMBO,"divide(x, y), x / y","Returns x divided by y (x / y). Note: dividing by zero raises an error; to avoid it, use divide(x, add(y, 0.0001)); adding a small epsilon to the denominator prevents divide-by-zero errors.",,ALL
+divide,Arithmetic,REGULAR,"divide(x, y), x / y","Returns x divided by y (x / y). Note: dividing by zero raises an error; to avoid it, use divide(x, add(y, 0.0001)); adding a small epsilon to the denominator prevents divide-by-zero errors.",,ALL
+divide,Arithmetic,SELECTION,"divide(x, y), x / y","Returns x divided by y (x / y). Note: dividing by zero raises an error; to avoid it, use divide(x, add(y, 0.0001)); adding a small epsilon to the denominator prevents divide-by-zero errors.",,ALL
+min,Arithmetic,COMBO,"min(x, y ..)",Minimum value of all inputs. At least 2 inputs are required,/operators/min,ALL
+min,Arithmetic,REGULAR,"min(x, y ..)",Minimum value of all inputs. At least 2 inputs are required,/operators/min,ALL
+min,Arithmetic,SELECTION,"min(x, y ..)",Minimum value of all inputs. At least 2 inputs are required,/operators/min,ALL
+nan_mask,Arithmetic,COMBO,"nan_mask(x, y)","replace input with NAN if input's corresponding mask value or the second input here, is negative",/operators/nan_mask,
+nan_mask,Arithmetic,REGULAR,"nan_mask(x, y)","replace input with NAN if input's corresponding mask value or the second input here, is negative",/operators/nan_mask,
+arc_cos,Arithmetic,COMBO,arc_cos(x),If -1 <= x <= 1: arccos(x); else NaN,,
+arc_cos,Arithmetic,REGULAR,arc_cos(x),If -1 <= x <= 1: arccos(x); else NaN,,
+arc_cos,Arithmetic,SELECTION,arc_cos(x),If -1 <= x <= 1: arccos(x); else NaN,,
+tanh,Arithmetic,COMBO,tanh(x),Hyperbolic tangent of x,/operators/tanh,
+tanh,Arithmetic,REGULAR,tanh(x),Hyperbolic tangent of x,/operators/tanh,
+tanh,Arithmetic,SELECTION,tanh(x),Hyperbolic tangent of x,/operators/tanh,
+nan_out,Arithmetic,COMBO,"nan_out(x, lower=0, upper=0)","If x < lower or x > upper return NaN, else return x. At least one of ""lower"", ""upper"" is required",/operators/nan_out,
+nan_out,Arithmetic,REGULAR,"nan_out(x, lower=0, upper=0)","If x < lower or x > upper return NaN, else return x. At least one of ""lower"", ""upper"" is required",/operators/nan_out,
+nan_out,Arithmetic,SELECTION,"nan_out(x, lower=0, upper=0)","If x < lower or x > upper return NaN, else return x. At least one of ""lower"", ""upper"" is required",/operators/nan_out,
+signed_power,Arithmetic,COMBO,"signed_power(x, y)",x raised to the power of y such that final result preserves sign of x,/operators/signed_power,ALL
+signed_power,Arithmetic,REGULAR,"signed_power(x, y)",x raised to the power of y such that final result preserves sign of x,/operators/signed_power,ALL
+signed_power,Arithmetic,SELECTION,"signed_power(x, y)",x raised to the power of y such that final result preserves sign of x,/operators/signed_power,ALL
+inverse,Arithmetic,COMBO,inverse(x),"Returns the reciprocal of x (1 / x). Note: errors when x = 0; to avoid it, use inverse(add(x, 0.0001)); adding a small epsilon prevents divide-by-zero errors.",,ALL
+inverse,Arithmetic,REGULAR,inverse(x),"Returns the reciprocal of x (1 / x). Note: errors when x = 0; to avoid it, use inverse(add(x, 0.0001)); adding a small epsilon prevents divide-by-zero errors.",,ALL
+inverse,Arithmetic,SELECTION,inverse(x),"Returns the reciprocal of x (1 / x). Note: errors when x = 0; to avoid it, use inverse(add(x, 0.0001)); adding a small epsilon prevents divide-by-zero errors.",,ALL
+round,Arithmetic,COMBO,round(x),Round input to closest integer.,,
+round,Arithmetic,REGULAR,round(x),Round input to closest integer.,,
+round,Arithmetic,SELECTION,round(x),Round input to closest integer.,,
+sqrt,Arithmetic,COMBO,sqrt(x),"Returns the non-negative square root of x. Equivalent to power(x, 0.5). Note: for x < 0 the result is undefined; to retain the sign of x, use signed_power(x, 0.5) instead.",/operators/sqrt,ALL
+sqrt,Arithmetic,REGULAR,sqrt(x),"Returns the non-negative square root of x. Equivalent to power(x, 0.5). Note: for x < 0 the result is undefined; to retain the sign of x, use signed_power(x, 0.5) instead.",/operators/sqrt,ALL
+sqrt,Arithmetic,SELECTION,sqrt(x),"Returns the non-negative square root of x. Equivalent to power(x, 0.5). Note: for x < 0 the result is undefined; to retain the sign of x, use signed_power(x, 0.5) instead.",/operators/sqrt,ALL
+s_log_1p,Arithmetic,COMBO,s_log_1p(x),Confine function to a shorter range using logarithm such that higher input remains higher and negative input remains negative as an output of resulting function and -1 or 1 is an asymptotic value,/operators/s_log_1p,
+s_log_1p,Arithmetic,REGULAR,s_log_1p(x),Confine function to a shorter range using logarithm such that higher input remains higher and negative input remains negative as an output of resulting function and -1 or 1 is an asymptotic value,/operators/s_log_1p,
+s_log_1p,Arithmetic,SELECTION,s_log_1p(x),Confine function to a shorter range using logarithm such that higher input remains higher and negative input remains negative as an output of resulting function and -1 or 1 is an asymptotic value,/operators/s_log_1p,
+reverse,Arithmetic,COMBO,reverse(x), - x,,ALL
+reverse,Arithmetic,REGULAR,reverse(x), - x,,ALL
+reverse,Arithmetic,SELECTION,reverse(x), - x,,ALL
+replace,Arithmetic,COMBO,"replace(x, target=""v1 v2 ..vn"", dest=""d1,d2,..dn"")",Replace target values in input with destination values,/operators/replace,
+replace,Arithmetic,REGULAR,"replace(x, target=""v1 v2 ..vn"", dest=""d1,d2,..dn"")",Replace target values in input with destination values,/operators/replace,
+log_diff,Arithmetic,COMBO,log_diff(x),Returns log(current value of input or x[t] ) - log(previous value of input or x[t-1]),/operators/log_diff,
+log_diff,Arithmetic,REGULAR,log_diff(x),Returns log(current value of input or x[t] ) - log(previous value of input or x[t-1]),/operators/log_diff,
+power,Arithmetic,COMBO,"power(x, y)","Returns x raised to the power of y (x ^ y). Note: power(x, y) can drop the sign of x when y is non-integer; use signed_power(x, y) to preserve the sign of x.",/operators/power,ALL
+power,Arithmetic,REGULAR,"power(x, y)","Returns x raised to the power of y (x ^ y). Note: power(x, y) can drop the sign of x when y is non-integer; use signed_power(x, y) to preserve the sign of x.",/operators/power,ALL
+power,Arithmetic,SELECTION,"power(x, y)","Returns x raised to the power of y (x ^ y). Note: power(x, y) can drop the sign of x when y is non-integer; use signed_power(x, y) to preserve the sign of x.",/operators/power,ALL
+densify,Arithmetic,COMBO,densify(x),Converts a grouping field of many buckets into lesser number of only available buckets so as to make working with grouping fields computationally efficient,/operators/densify,ALL
+densify,Arithmetic,REGULAR,densify(x),Converts a grouping field of many buckets into lesser number of only available buckets so as to make working with grouping fields computationally efficient,/operators/densify,ALL
+fraction,Arithmetic,COMBO,fraction(x),This operator removes the whole number part and returns the remaining fraction part with sign,/operators/fraction,
+fraction,Arithmetic,REGULAR,fraction(x),This operator removes the whole number part and returns the remaining fraction part with sign,/operators/fraction,
+fraction,Arithmetic,SELECTION,fraction(x),This operator removes the whole number part and returns the remaining fraction part with sign,/operators/fraction,
+floor,Arithmetic,COMBO,floor(x),Nearest smaller integer,,
+floor,Arithmetic,REGULAR,floor(x),Nearest smaller integer,,
+floor,Arithmetic,SELECTION,floor(x),Nearest smaller integer,,
+ceiling,Arithmetic,COMBO,ceiling(x),Nearest larger integer,,
+ceiling,Arithmetic,REGULAR,ceiling(x),Nearest larger integer,,
+ceiling,Arithmetic,SELECTION,ceiling(x),Nearest larger integer,,
+or,Logical,COMBO,"or(input1, input2)","Returns 1 if either input is true (either input1 or input2 has a value of 1), otherwise it returns 0.",,ALL
+or,Logical,REGULAR,"or(input1, input2)","Returns 1 if either input is true (either input1 or input2 has a value of 1), otherwise it returns 0.",,ALL
+or,Logical,SELECTION,"or(input1, input2)","Returns 1 if either input is true (either input1 or input2 has a value of 1), otherwise it returns 0.",,ALL
+and,Logical,COMBO,"and(input1, input2)","Returns 1 ('true') if both inputs are 1 ('true'). Otherwise, returns 0 ('false').",,ALL
+and,Logical,REGULAR,"and(input1, input2)","Returns 1 ('true') if both inputs are 1 ('true'). Otherwise, returns 0 ('false').",,ALL
+and,Logical,SELECTION,"and(input1, input2)","Returns 1 ('true') if both inputs are 1 ('true'). Otherwise, returns 0 ('false').",,ALL
+not,Logical,COMBO,not(x),Returns the logical negation of x. Returns 0 when x is 1 (‘true’) and 1 when x is 0 (‘false’).,,ALL
+not,Logical,REGULAR,not(x),Returns the logical negation of x. Returns 0 when x is 1 (‘true’) and 1 when x is 0 (‘false’).,,ALL
+not,Logical,SELECTION,not(x),Returns the logical negation of x. Returns 0 when x is 1 (‘true’) and 1 when x is 0 (‘false’).,,ALL
+is_not_finite,Logical,COMBO,is_not_finite(input),If (input NAN or input == INF) return 1 else return 0,,
+is_not_finite,Logical,REGULAR,is_not_finite(input),If (input NAN or input == INF) return 1 else return 0,,
+is_not_finite,Logical,SELECTION,is_not_finite(input),If (input NAN or input == INF) return 1 else return 0,,
+negate,Logical,COMBO,negate(input),The result is true if the converted operand is false; the result is false if the converted operand is true,,
+negate,Logical,REGULAR,negate(input),The result is true if the converted operand is false; the result is false if the converted operand is true,,
+negate,Logical,SELECTION,negate(input),The result is true if the converted operand is false; the result is false if the converted operand is true,,
+is_nan,Logical,COMBO,is_nan(input),If (input == NaN) return 1 else return 0,/operators/is_nan,ALL
+is_nan,Logical,REGULAR,is_nan(input),If (input == NaN) return 1 else return 0,/operators/is_nan,ALL
+is_nan,Logical,SELECTION,is_nan(input),If (input == NaN) return 1 else return 0,/operators/is_nan,ALL
+is_not_nan,Logical,COMBO,is_not_nan(input),If (input != NaN) return 1 else return 0,,
+is_not_nan,Logical,REGULAR,is_not_nan(input),If (input != NaN) return 1 else return 0,,
+is_not_nan,Logical,SELECTION,is_not_nan(input),If (input != NaN) return 1 else return 0,,
+less,Logical,COMBO,input1 < input2,"Returns 1 ('true') if input1 is a smaller than input2. Otherwise, returns 0 ('false').",,ALL
+less,Logical,REGULAR,input1 < input2,"Returns 1 ('true') if input1 is a smaller than input2. Otherwise, returns 0 ('false').",,ALL
+less,Logical,SELECTION,input1 < input2,"Returns 1 ('true') if input1 is a smaller than input2. Otherwise, returns 0 ('false').",,ALL
+equal,Logical,COMBO,input1 == input2,"Returns 1 ('true') if input1 and input2 are the same. Otherwise, returns 0 ('false').",,ALL
+equal,Logical,REGULAR,input1 == input2,"Returns 1 ('true') if input1 and input2 are the same. Otherwise, returns 0 ('false').",,ALL
+equal,Logical,SELECTION,input1 == input2,"Returns 1 ('true') if input1 and input2 are the same. Otherwise, returns 0 ('false').",,ALL
+greater,Logical,COMBO,input1 > input2,"Returns 1 ('true') if input1 is a larger than input2. Otherwise, returns 0 ('false').",,ALL
+greater,Logical,REGULAR,input1 > input2,"Returns 1 ('true') if input1 is a larger than input2. Otherwise, returns 0 ('false').",,ALL
+greater,Logical,SELECTION,input1 > input2,"Returns 1 ('true') if input1 is a larger than input2. Otherwise, returns 0 ('false').",,ALL
+is_finite,Logical,COMBO,is_finite(input),"If (input NaN or input == INF) return 0, else return 1",,
+is_finite,Logical,REGULAR,is_finite(input),"If (input NaN or input == INF) return 0, else return 1",,
+is_finite,Logical,SELECTION,is_finite(input),"If (input NaN or input == INF) return 0, else return 1",,
+if_else,Logical,COMBO,"if_else(input1, input2, input 3)","The if_else operator returns one of two values based on a condition. If the condition is true, it returns the first value; if false, it returns the second value.",/operators/if_else,ALL
+if_else,Logical,REGULAR,"if_else(input1, input2, input 3)","The if_else operator returns one of two values based on a condition. If the condition is true, it returns the first value; if false, it returns the second value.",/operators/if_else,ALL
+if_else,Logical,SELECTION,"if_else(input1, input2, input 3)","The if_else operator returns one of two values based on a condition. If the condition is true, it returns the first value; if false, it returns the second value.",/operators/if_else,ALL
+not_equal,Logical,COMBO,input1!= input2,"Returns 1 ('true') if input1 and input2 are different numbers. Otherwise, returns 0 ('false').",,ALL
+not_equal,Logical,REGULAR,input1!= input2,"Returns 1 ('true') if input1 and input2 are different numbers. Otherwise, returns 0 ('false').",,ALL
+not_equal,Logical,SELECTION,input1!= input2,"Returns 1 ('true') if input1 and input2 are different numbers. Otherwise, returns 0 ('false').",,ALL
+less_equal,Logical,COMBO,input1 <= input2,"Returns 1 ('true') if input1 is a smaller or the same as input2. Otherwise, returns 0 ('false').",,ALL
+less_equal,Logical,REGULAR,input1 <= input2,"Returns 1 ('true') if input1 is a smaller or the same as input2. Otherwise, returns 0 ('false').",,ALL
+less_equal,Logical,SELECTION,input1 <= input2,"Returns 1 ('true') if input1 is a smaller or the same as input2. Otherwise, returns 0 ('false').",,ALL
+greater_equal,Logical,COMBO,input1 >= input2,"Returns 1 ('true') if input1 is a larger or the same as input2. Otherwise, returns 0 ('false').",,ALL
+greater_equal,Logical,REGULAR,input1 >= input2,"Returns 1 ('true') if input1 is a larger or the same as input2. Otherwise, returns 0 ('false').",,ALL
+greater_equal,Logical,SELECTION,input1 >= input2,"Returns 1 ('true') if input1 is a larger or the same as input2. Otherwise, returns 0 ('false').",,ALL
+ts_corr,Time Series,COMBO,"ts_corr(x, y, d)","Calculates the Pearson correlation between two variables, x and y, over the past d days, showing how closely they move together.",/operators/ts_corr,ALL
+ts_corr,Time Series,REGULAR,"ts_corr(x, y, d)","Calculates the Pearson correlation between two variables, x and y, over the past d days, showing how closely they move together.",/operators/ts_corr,ALL
+ts_zscore,Time Series,COMBO,"ts_zscore(x, d)","Calculates the Z-score of a time series, showing how far today's value is from the recent average, measured in standard deviations. Useful for standardizing and comparing values over time.",/operators/ts_zscore,ALL
+ts_zscore,Time Series,REGULAR,"ts_zscore(x, d)","Calculates the Z-score of a time series, showing how far today's value is from the recent average, measured in standard deviations. Useful for standardizing and comparing values over time.",/operators/ts_zscore,ALL
+ts_returns,Time Series,COMBO,"ts_returns (x, d, mode = 1)",Returns the relative change in the x value,/operators/ts_returns,
+ts_returns,Time Series,REGULAR,"ts_returns (x, d, mode = 1)",Returns the relative change in the x value,/operators/ts_returns,
+ts_product,Time Series,COMBO,"ts_product(x, d)",Returns the product of the values of x over the past d days. Useful for calculating geometric means and compounding returns or growth rates.,/operators/ts_product,ALL
+ts_product,Time Series,REGULAR,"ts_product(x, d)",Returns the product of the values of x over the past d days. Useful for calculating geometric means and compounding returns or growth rates.,/operators/ts_product,ALL
+ts_std_dev,Time Series,COMBO,"ts_std_dev(x, d)","Calculates the standard deviation of a data series x over the past d days, measuring how much the values deviate from their mean during that period.",/operators/ts_std_dev,ALL
+ts_std_dev,Time Series,REGULAR,"ts_std_dev(x, d)","Calculates the standard deviation of a data series x over the past d days, measuring how much the values deviate from their mean during that period.",/operators/ts_std_dev,ALL
+ts_triple_corr,Time Series,COMBO,"ts_triple_corr(x, y, z, d)","Returns triple correlation of x, y, z for the past d days",/operators/ts_triple_corr,
+ts_triple_corr,Time Series,REGULAR,"ts_triple_corr(x, y, z, d)","Returns triple correlation of x, y, z for the past d days",/operators/ts_triple_corr,
+ts_backfill,Time Series,COMBO,"ts_backfill(x,lookback = d, k=1)","Replaces missing (NaN) values in a time series with the most recent valid value from a specified lookback window, improving data coverage and reducing risk from missing data.",/operators/ts_backfill,ALL
+ts_backfill,Time Series,REGULAR,"ts_backfill(x,lookback = d, k=1)","Replaces missing (NaN) values in a time series with the most recent valid value from a specified lookback window, improving data coverage and reducing risk from missing data.",/operators/ts_backfill,ALL
+days_from_last_change,Time Series,COMBO,days_from_last_change(x),Calculates the number of days since the last change in the value of a given variable.,/operators/days_from_last_change,ALL
+days_from_last_change,Time Series,REGULAR,days_from_last_change(x),Calculates the number of days since the last change in the value of a given variable.,/operators/days_from_last_change,ALL
+last_diff_value,Time Series,COMBO,"last_diff_value(x, d)",Returns the most recent value of x from the past d days that is different from the current value of x.,/operators/last_diff_value,ALL
+last_diff_value,Time Series,REGULAR,"last_diff_value(x, d)",Returns the most recent value of x from the past d days that is different from the current value of x.,/operators/last_diff_value,ALL
+ts_scale,Time Series,COMBO,"ts_scale(x, d, constant = 0)","Scales a time series to a 0–1 range based on its minimum and maximum values over a specified period, with an optional constant shift.",/operators/ts_scale,ALL
+ts_scale,Time Series,REGULAR,"ts_scale(x, d, constant = 0)","Scales a time series to a 0–1 range based on its minimum and maximum values over a specified period, with an optional constant shift.",/operators/ts_scale,ALL
+ts_entropy,Time Series,COMBO,"ts_entropy(x,d)","For each instrument, we collect values of input in the past d days and calculate the probability distribution then the information entropy via a histogram as a result",/operators/ts_entropy,
+ts_entropy,Time Series,REGULAR,"ts_entropy(x,d)","For each instrument, we collect values of input in the past d days and calculate the probability distribution then the information entropy via a histogram as a result",/operators/ts_entropy,
+ts_vector_neut,Time Series,COMBO,"ts_vector_neut(x,y,d)","Returns x- ts_vector_proj(x,y,d)",,
+ts_vector_neut,Time Series,REGULAR,"ts_vector_neut(x,y,d)","Returns x- ts_vector_proj(x,y,d)",,
+ts_percentage,Time Series,COMBO,"ts_percentage(x, d, percentage=0.5)",Returns percentile value of x for the past d days,/operators/ts_percentage,
+ts_percentage,Time Series,REGULAR,"ts_percentage(x, d, percentage=0.5)",Returns percentile value of x for the past d days,/operators/ts_percentage,
+ts_step,Time Series,COMBO,ts_step(1),"Returns a counter of days, incrementing by one each day.",/operators/ts_step,ALL
+ts_step,Time Series,REGULAR,ts_step(1),"Returns a counter of days, incrementing by one each day.",/operators/ts_step,ALL
+ts_sum,Time Series,COMBO,"ts_sum(x, d)",Sum values of x for the past d days.,,ALL
+ts_sum,Time Series,REGULAR,"ts_sum(x, d)",Sum values of x for the past d days.,,ALL
+ts_co_kurtosis,Time Series,COMBO,"ts_co_kurtosis(y, x, d)",Returns cokurtosis of y and x for the past d days,/operators/ts_co_kurtosis,
+ts_co_kurtosis,Time Series,REGULAR,"ts_co_kurtosis(y, x, d)",Returns cokurtosis of y and x for the past d days,/operators/ts_co_kurtosis,
+ts_partial_corr,Time Series,COMBO,"ts_partial_corr(x, y, z, d)","Returns partial correlation of x, y, z for the past d days",/operators/ts_partial_corr,
+ts_partial_corr,Time Series,REGULAR,"ts_partial_corr(x, y, z, d)","Returns partial correlation of x, y, z for the past d days",/operators/ts_partial_corr,
+inst_tvr,Time Series,COMBO,"inst_tvr(x, d)","Total trading value / Total holding value in the past d days
+
+Input: Value of 1 instrument in past 5 days where first element is the latest: (105, 102, 99, 101,100)
+Output: 0.022 from (1+2+3+3)/(105+102+99+101)",,
+inst_tvr,Time Series,REGULAR,"inst_tvr(x, d)","Total trading value / Total holding value in the past d days
+
+Input: Value of 1 instrument in past 5 days where first element is the latest: (105, 102, 99, 101,100)
+Output: 0.022 from (1+2+3+3)/(105+102+99+101)",,
+ts_decay_exp_window,Time Series,COMBO,"ts_decay_exp_window(x, d, factor = f)",Returns exponential decay of x with smoothing factor for the past d days,/operators/ts_decay_exp_window,
+ts_decay_exp_window,Time Series,REGULAR,"ts_decay_exp_window(x, d, factor = f)",Returns exponential decay of x with smoothing factor for the past d days,/operators/ts_decay_exp_window,
+ts_av_diff,Time Series,COMBO,"ts_av_diff(x, d)","Calculates the difference between a value and its mean over a specified period, ignoring NaN values in the mean calculation. In short, it returns x – ts_mean(x, d) with NaNs ignored.",/operators/ts_av_diff,ALL
+ts_av_diff,Time Series,REGULAR,"ts_av_diff(x, d)","Calculates the difference between a value and its mean over a specified period, ignoring NaN values in the mean calculation. In short, it returns x – ts_mean(x, d) with NaNs ignored.",/operators/ts_av_diff,ALL
+ts_rank_gmean_amean_diff,Time Series,COMBO,"ts_rank_gmean_amean_diff(input1, input2, input3,...,d)","Returns Geometric Mean of ts_rank(input,d) of all input - Arithmetic Mean of ts_rank(input,d) of all input. This is similar to rank_gmean_amean_diff operator but in time-series space",/operators/ts_rank_gmean_amean_diff,
+ts_rank_gmean_amean_diff,Time Series,REGULAR,"ts_rank_gmean_amean_diff(input1, input2, input3,...,d)","Returns Geometric Mean of ts_rank(input,d) of all input - Arithmetic Mean of ts_rank(input,d) of all input. This is similar to rank_gmean_amean_diff operator but in time-series space",/operators/ts_rank_gmean_amean_diff,
+ts_kurtosis,Time Series,COMBO,"ts_kurtosis(x, d)",Returns kurtosis of x for the last d days,/operators/ts_kurtosis,
+ts_kurtosis,Time Series,REGULAR,"ts_kurtosis(x, d)",Returns kurtosis of x for the last d days,/operators/ts_kurtosis,
+ts_mean,Time Series,COMBO,"ts_mean(x, d)",Calculates the simple average (mean) value of a variable x over the past d days.,/operators/ts_mean,ALL
+ts_mean,Time Series,REGULAR,"ts_mean(x, d)",Calculates the simple average (mean) value of a variable x over the past d days.,/operators/ts_mean,ALL
+ts_min_max_diff,Time Series,COMBO,"ts_min_max_diff(x, d, f = 0.5)","Returns x - f * (ts_min(x, d) + ts_max(x, d)). If not specified, by default f = 0.5",,
+ts_min_max_diff,Time Series,REGULAR,"ts_min_max_diff(x, d, f = 0.5)","Returns x - f * (ts_min(x, d) + ts_max(x, d)). If not specified, by default f = 0.5",,
+ts_arg_max,Time Series,COMBO,"ts_arg_max(x, d)","Returns the number of days since the maximum value occurred in the last d days of a time series. If today's value is the maximum, returns 0; if it was yesterday, returns 1, and so on.",/operators/ts_arg_max,ALL
+ts_arg_max,Time Series,REGULAR,"ts_arg_max(x, d)","Returns the number of days since the maximum value occurred in the last d days of a time series. If today's value is the maximum, returns 0; if it was yesterday, returns 1, and so on.",/operators/ts_arg_max,ALL
+ts_max,Time Series,COMBO,"ts_max(x, d)",Returns max value of x for the past d days,,
+ts_max,Time Series,REGULAR,"ts_max(x, d)",Returns max value of x for the past d days,,
+ts_min_max_cps,Time Series,COMBO,"ts_min_max_cps(x, d, f = 2)","Returns (ts_min(x, d) + ts_max(x, d)) - f * x. If not specified, by default f = 2",,
+ts_min_max_cps,Time Series,REGULAR,"ts_min_max_cps(x, d, f = 2)","Returns (ts_min(x, d) + ts_max(x, d)) - f * x. If not specified, by default f = 2",,
+ts_rank,Time Series,COMBO,"ts_rank(x, d, constant = 0)","Ranks the value of a variable for each instrument over a specified number of past days, returning the rank of the current value (optionally adjusted by a constant). Useful for normalizing time-series data and highlighting relative performance over time.",/operators/ts_rank,ALL
+ts_rank,Time Series,REGULAR,"ts_rank(x, d, constant = 0)","Ranks the value of a variable for each instrument over a specified number of past days, returning the rank of the current value (optionally adjusted by a constant). Useful for normalizing time-series data and highlighting relative performance over time.",/operators/ts_rank,ALL
+ts_ir,Time Series,COMBO,"ts_ir(x, d)","Return information ratio ts_mean(x, d) / ts_std_dev(x, d)",,
+ts_ir,Time Series,REGULAR,"ts_ir(x, d)","Return information ratio ts_mean(x, d) / ts_std_dev(x, d)",,
+ts_delay,Time Series,COMBO,"ts_delay(x, d)",Returns the value of a variable x from d days ago. Use this operator to access historical data points by specifying the desired time lag in days.,/operators/ts_delay,ALL
+ts_delay,Time Series,REGULAR,"ts_delay(x, d)",Returns the value of a variable x from d days ago. Use this operator to access historical data points by specifying the desired time lag in days.,/operators/ts_delay,ALL
+ts_theilsen,Time Series,COMBO,"ts_theilsen(x, y, d)",Theil Sen slope estimator of inputs for the past n days.,,
+ts_theilsen,Time Series,REGULAR,"ts_theilsen(x, y, d)",Theil Sen slope estimator of inputs for the past n days.,,
+hump_decay,Time Series,COMBO,"hump_decay(x, p=0)",This operator helps to ignore the values that changed too little corresponding to previous ones,/operators/hump_decay,
+hump_decay,Time Series,REGULAR,"hump_decay(x, p=0)",This operator helps to ignore the values that changed too little corresponding to previous ones,/operators/hump_decay,
+ts_weighted_decay,Time Series,COMBO,"ts_weighted_decay(x, k=0.5)","Instead of replacing today's value with yesterday's as in ts_decay(x, 1), it assigns weighted average of today's and yesterday's values with weight on today's value being k and yesterday's being (1-k)",/operators/ts_weighted_decay,
+ts_weighted_decay,Time Series,REGULAR,"ts_weighted_decay(x, k=0.5)","Instead of replacing today's value with yesterday's as in ts_decay(x, 1), it assigns weighted average of today's and yesterday's values with weight on today's value being k and yesterday's being (1-k)",/operators/ts_weighted_decay,
+ts_quantile,Time Series,COMBO,"ts_quantile(x,d, driver=""gaussian"" )",Calculates the ts_rank of the input and transforms it using the inverse cumulative distribution function (quantile function) of a specified probability distribution (default: Gaussian/normal). This helps to normalize or reshape the distribution of your data over a rolling window.,/operators/ts_quantile,ALL
+ts_quantile,Time Series,REGULAR,"ts_quantile(x,d, driver=""gaussian"" )",Calculates the ts_rank of the input and transforms it using the inverse cumulative distribution function (quantile function) of a specified probability distribution (default: Gaussian/normal). This helps to normalize or reshape the distribution of your data over a rolling window.,/operators/ts_quantile,ALL
+ts_min,Time Series,COMBO,"ts_min(x, d)",Returns min value of x for the past d days,,
+ts_min,Time Series,REGULAR,"ts_min(x, d)",Returns min value of x for the past d days,,
+ts_count_nans,Time Series,COMBO,"ts_count_nans(x ,d)",Counts the number of missing (NaN) values in a data series over a specified number of days.,/operators/ts_count_nans,ALL
+ts_count_nans,Time Series,REGULAR,"ts_count_nans(x ,d)",Counts the number of missing (NaN) values in a data series over a specified number of days.,/operators/ts_count_nans,ALL
+ts_covariance,Time Series,COMBO,"ts_covariance(y, x, d)","Calculates the covariance between two time-series variables, y and x, over the past d days. Useful for measuring how two variables move together within a specified historical window.",/operators/ts_covariance,ALL
+ts_covariance,Time Series,REGULAR,"ts_covariance(y, x, d)","Calculates the covariance between two time-series variables, y and x, over the past d days. Useful for measuring how two variables move together within a specified historical window.",/operators/ts_covariance,ALL
+ts_co_skewness,Time Series,COMBO,"ts_co_skewness(y, x, d)",Returns coskewness of y and x for the past d days,/operators/ts_co_skewness,
+ts_co_skewness,Time Series,REGULAR,"ts_co_skewness(y, x, d)",Returns coskewness of y and x for the past d days,/operators/ts_co_skewness,
+ts_min_diff,Time Series,COMBO,"ts_min_diff(x, d)","Returns x - ts_min(x, d)",,
+ts_min_diff,Time Series,REGULAR,"ts_min_diff(x, d)","Returns x - ts_min(x, d)",,
+ts_decay_linear,Time Series,COMBO,"ts_decay_linear(x, d, dense = false)","Applies a linear decay to time-series data over a set number of days, smoothing the data by averaging recent values and reducing the impact of older or missing data.",/operators/ts_decay_linear,ALL
+ts_decay_linear,Time Series,REGULAR,"ts_decay_linear(x, d, dense = false)","Applies a linear decay to time-series data over a set number of days, smoothing the data by averaging recent values and reducing the impact of older or missing data.",/operators/ts_decay_linear,ALL
+jump_decay,Time Series,COMBO,"jump_decay(x, d, sensitivity=0.5, force=0.1)",If there is a huge jump in current data compare to previous one,/operators/jump_decay,
+jump_decay,Time Series,REGULAR,"jump_decay(x, d, sensitivity=0.5, force=0.1)",If there is a huge jump in current data compare to previous one,/operators/jump_decay,
+ts_moment,Time Series,COMBO,"ts_moment(x, d, k=0)",Returns K-th central moment of x for the past d days,/operators/ts_moment,
+ts_moment,Time Series,REGULAR,"ts_moment(x, d, k=0)",Returns K-th central moment of x for the past d days,/operators/ts_moment,
+ts_arg_min,Time Series,COMBO,"ts_arg_min(x, d)","Returns the number of days since the minimum value occurred in a time series over the past d days. If today's value is the minimum, returns 0; if it was yesterday, returns 1, and so on.",/operators/ts_arg_min,ALL
+ts_arg_min,Time Series,REGULAR,"ts_arg_min(x, d)","Returns the number of days since the minimum value occurred in a time series over the past d days. If today's value is the minimum, returns 0; if it was yesterday, returns 1, and so on.",/operators/ts_arg_min,ALL
+ts_regression,Time Series,COMBO,"ts_regression(y, x, d, lag = 0, rettype = 0)",Returns various parameters related to regression function,/operators/ts_regression,ALL
+ts_regression,Time Series,REGULAR,"ts_regression(y, x, d, lag = 0, rettype = 0)",Returns various parameters related to regression function,/operators/ts_regression,ALL
+ts_skewness,Time Series,COMBO,"ts_skewness(x, d)",Return skewness of x for the past d days,/operators/ts_skewness,
+ts_skewness,Time Series,REGULAR,"ts_skewness(x, d)",Return skewness of x for the past d days,/operators/ts_skewness,
+ts_max_diff,Time Series,COMBO,"ts_max_diff(x, d)","Returns x - ts_max(x, d)",,
+ts_max_diff,Time Series,REGULAR,"ts_max_diff(x, d)","Returns x - ts_max(x, d)",,
+kth_element,Time Series,COMBO,"kth_element(x, d, k, ignore=“NaN”)","Returns the K-th value from a time series by looking back over a specified number of (‘d’) days, with the option to ignore certain values. Commonly used for backfilling missing data.",/operators/kth_element,ALL
+kth_element,Time Series,REGULAR,"kth_element(x, d, k, ignore=“NaN”)","Returns the K-th value from a time series by looking back over a specified number of (‘d’) days, with the option to ignore certain values. Commonly used for backfilling missing data.",/operators/kth_element,ALL
+hump,Time Series,COMBO,"hump(x, hump = 0.01)",Limits amount and magnitude of changes in input (thus reducing turnover),/operators/hump,ALL
+hump,Time Series,REGULAR,"hump(x, hump = 0.01)",Limits amount and magnitude of changes in input (thus reducing turnover),/operators/hump,ALL
+ts_median,Time Series,COMBO,"ts_median(x, d)",Returns median value of x for the past d days,,
+ts_median,Time Series,REGULAR,"ts_median(x, d)",Returns median value of x for the past d days,,
+ts_delta,Time Series,COMBO,"ts_delta(x, d)",Calculates the difference between a value and its delayed version over a specified period. Useful for measuring changes or momentum in time-series data.,/operators/ts_delta,ALL
+ts_delta,Time Series,REGULAR,"ts_delta(x, d)",Calculates the difference between a value and its delayed version over a specified period. Useful for measuring changes or momentum in time-series data.,/operators/ts_delta,ALL
+ts_poly_regression,Time Series,COMBO,"ts_poly_regression(y, x, d, k = 1)","Returns y - Ey, where Ey = x + x^2 + ... + x^k over d days; k must be specified as a keyword argument",,
+ts_poly_regression,Time Series,REGULAR,"ts_poly_regression(y, x, d, k = 1)","Returns y - Ey, where Ey = x + x^2 + ... + x^k over d days; k must be specified as a keyword argument",,
+ts_vector_proj,Time Series,COMBO,"ts_vector_proj(x,y,d)",Returns vector projection of x onto y in time-series space.,,
+ts_vector_proj,Time Series,REGULAR,"ts_vector_proj(x,y,d)",Returns vector projection of x onto y in time-series space.,,
+ts_target_tvr_decay,Time Series,COMBO,"ts_target_tvr_decay(x, lambda_min=0, lambda_max=1, target_tvr=0.1)","Tune ""ts_decay"" to have a turnover equal to a certain target, with optimization weight range between lambda_min, lambda_max",,
+ts_target_tvr_decay,Time Series,REGULAR,"ts_target_tvr_decay(x, lambda_min=0, lambda_max=1, target_tvr=0.1)","Tune ""ts_decay"" to have a turnover equal to a certain target, with optimization weight range between lambda_min, lambda_max",,
+ts_target_tvr_delta_limit,Time Series,COMBO,"ts_target_tvr_delta_limit(x, y, lambda_min=0, lambda_max=1, target_tvr=0.1)","Tune ""ts_delta_limit"" to have a turnover equal to a certain target with optimization weight range between lambda_min, lambda_max. Also, please be aware of the scaling for x and y. Besides setting y as adv20 or volume related data, you can also set y as a constant.",,
+ts_target_tvr_delta_limit,Time Series,REGULAR,"ts_target_tvr_delta_limit(x, y, lambda_min=0, lambda_max=1, target_tvr=0.1)","Tune ""ts_delta_limit"" to have a turnover equal to a certain target with optimization weight range between lambda_min, lambda_max. Also, please be aware of the scaling for x and y. Besides setting y as adv20 or volume related data, you can also set y as a constant.",,
+ts_target_tvr_hump,Time Series,COMBO,"ts_target_tvr_hump(x, lambda_min=0, lambda_max=1, target_tvr=0.1)","Tune ""hump"" to have a turnover equal to a certain target with optimization weight range between lambda_min, lambda_max.",,
+ts_target_tvr_hump,Time Series,REGULAR,"ts_target_tvr_hump(x, lambda_min=0, lambda_max=1, target_tvr=0.1)","Tune ""hump"" to have a turnover equal to a certain target with optimization weight range between lambda_min, lambda_max.",,
+ts_delta_limit,Time Series,COMBO,"ts_delta_limit(x, y, limit_volume=0.1)","Limit the change in the Alpha position x between dates to a specified fraction of y. The ""limit_volume"" can be in the range of 0 to 1. Also, please be aware of the scaling for x and y. Besides setting y as adv20 or volume related data, you can also set y as a constant.",,
+ts_delta_limit,Time Series,REGULAR,"ts_delta_limit(x, y, limit_volume=0.1)","Limit the change in the Alpha position x between dates to a specified fraction of y. The ""limit_volume"" can be in the range of 0 to 1. Also, please be aware of the scaling for x and y. Besides setting y as adv20 or volume related data, you can also set y as a constant.",,
+winsorize,Cross Sectional,COMBO,"winsorize(x, std=4)","Winsorize limits values in a data to within a specified number of standard deviations from the mean, reducing the impact of extreme outliers. Note: recommended std values range from 2 to 5: std = 2, 3, 4, 5 removes approximately 4.5%, 0.27%, 0.01%, and 0.0001% of extreme values, respectively (higher std removes fewer extremes).",/operators/winsorize,ALL
+winsorize,Cross Sectional,REGULAR,"winsorize(x, std=4)","Winsorize limits values in a data to within a specified number of standard deviations from the mean, reducing the impact of extreme outliers. Note: recommended std values range from 2 to 5: std = 2, 3, 4, 5 removes approximately 4.5%, 0.27%, 0.01%, and 0.0001% of extreme values, respectively (higher std removes fewer extremes).",/operators/winsorize,ALL
+rank,Cross Sectional,COMBO,"rank(x, rate=2)","Ranks the values of the input x among all instruments, returning numbers evenly spaced between 0.0 and 1.0. Useful for normalizing data and reducing the impact of outliers.",/operators/rank,ALL
+rank,Cross Sectional,REGULAR,"rank(x, rate=2)","Ranks the values of the input x among all instruments, returning numbers evenly spaced between 0.0 and 1.0. Useful for normalizing data and reducing the impact of outliers.",/operators/rank,ALL
+regression_proj,Cross Sectional,COMBO,"regression_proj(y, x)",Conducts the cross-sectional regression on the stocks with Y as target and X as the independent variable,/operators/regression_proj,
+regression_proj,Cross Sectional,REGULAR,"regression_proj(y, x)",Conducts the cross-sectional regression on the stocks with Y as target and X as the independent variable,/operators/regression_proj,
+vector_neut,Cross Sectional,COMBO,"vector_neut(x, y)","For given vectors x and y, it finds a new vector x* (output) such that x* is orthogonal to y",/operators/vector_neut,
+vector_neut,Cross Sectional,REGULAR,"vector_neut(x, y)","For given vectors x and y, it finds a new vector x* (output) such that x* is orthogonal to y",/operators/vector_neut,
+regression_neut,Cross Sectional,COMBO,"regression_neut(y, x)",Conducts the cross-sectional regression on the stocks with Y as target and X as the independent variable,/operators/regression_neut,
+regression_neut,Cross Sectional,REGULAR,"regression_neut(y, x)",Conducts the cross-sectional regression on the stocks with Y as target and X as the independent variable,/operators/regression_neut,
+zscore,Cross Sectional,COMBO,zscore(x),Z-score is a numerical measurement that describes a value's relationship to the mean of a group of values. Z-score is measured in terms of standard deviations from the mean,/operators/zscore,ALL
+zscore,Cross Sectional,REGULAR,zscore(x),Z-score is a numerical measurement that describes a value's relationship to the mean of a group of values. Z-score is measured in terms of standard deviations from the mean,/operators/zscore,ALL
+scale_down,Cross Sectional,COMBO,"scale_down(x,constant=0)",Scales all values in each day proportionately between 0 and 1 such that minimum value maps to 0 and maximum value maps to 1. Constant is the offset by which final result is subtracted,/operators/scale_down,
+scale_down,Cross Sectional,REGULAR,"scale_down(x,constant=0)",Scales all values in each day proportionately between 0 and 1 such that minimum value maps to 0 and maximum value maps to 1. Constant is the offset by which final result is subtracted,/operators/scale_down,
+truncate,Cross Sectional,COMBO,"truncate(x,maxPercent=0.01)","Operator truncates all values of x to maxPercent. Here, maxPercent is in decimal notation",/operators/truncate,
+truncate,Cross Sectional,REGULAR,"truncate(x,maxPercent=0.01)","Operator truncates all values of x to maxPercent. Here, maxPercent is in decimal notation",/operators/truncate,
+scale,Cross Sectional,COMBO,"scale(x, scale=1, longscale=1, shortscale=1)",Scales the input so that the sum of absolute values across all instruments equals a specified book size. Allows separate scaling for long and short positions using optional parameters.,/operators/scale,ALL
+scale,Cross Sectional,REGULAR,"scale(x, scale=1, longscale=1, shortscale=1)",Scales the input so that the sum of absolute values across all instruments equals a specified book size. Allows separate scaling for long and short positions using optional parameters.,/operators/scale,ALL
+rank_by_side,Cross Sectional,COMBO,"rank_by_side(x, rate=2,scale=1)",Ranks positive and negative input separately and scale to book. For precise sorting use rate=0,/operators/rank_by_side,
+rank_by_side,Cross Sectional,REGULAR,"rank_by_side(x, rate=2,scale=1)",Ranks positive and negative input separately and scale to book. For precise sorting use rate=0,/operators/rank_by_side,
+normalize,Cross Sectional,COMBO,"normalize(x, useStd = false, limit = 0.0)","Centers a daily cross section by subtracting the market mean; optionally divide by the cross sectional standard deviation and clamp the result to [?limit, +limit]. NaNs are ignored in mean/std.",/operators/normalize,ALL
+normalize,Cross Sectional,REGULAR,"normalize(x, useStd = false, limit = 0.0)","Centers a daily cross section by subtracting the market mean; optionally divide by the cross sectional standard deviation and clamp the result to [?limit, +limit]. NaNs are ignored in mean/std.",/operators/normalize,ALL
+generalized_rank,Cross Sectional,COMBO,"generalized_rank(open, m=1)",The idea is that difference between instrument values raised to the power of m is added to the rank of instrument with bigger value and subtracted from the rank of instrument with lesser value. More details in the notes at the end of page,/operators/generalized_rank,
+generalized_rank,Cross Sectional,REGULAR,"generalized_rank(open, m=1)",The idea is that difference between instrument values raised to the power of m is added to the rank of instrument with bigger value and subtracted from the rank of instrument with lesser value. More details in the notes at the end of page,/operators/generalized_rank,
+one_side,Cross Sectional,COMBO,"one_side(x , side = long )","Shifts all instruments up or down so that the Alpha becomes long-only or short-only (if side = short), respectively.",,
+one_side,Cross Sectional,REGULAR,"one_side(x , side = long )","Shifts all instruments up or down so that the Alpha becomes long-only or short-only (if side = short), respectively.",,
+rank_gmean_amean_diff,Cross Sectional,COMBO,"rank_gmean_amean_diff(input1, input2, input3,...)",Operator returns difference of geometric mean and arithmetic mean of cross sectional rank of inputs,/operators/rank_gmean_amean_diff,
+rank_gmean_amean_diff,Cross Sectional,REGULAR,"rank_gmean_amean_diff(input1, input2, input3,...)",Operator returns difference of geometric mean and arithmetic mean of cross sectional rank of inputs,/operators/rank_gmean_amean_diff,
+quantile,Cross Sectional,COMBO,"quantile(x, driver = gaussian, sigma = 1.0)","Ranks and shifts a vector of Alpha values, then applies a chosen statistical distribution (gaussian, cauchy, or uniform) to reduce outliers. The sigma parameter controls the scale of the output.",/operators/quantile,ALL
+quantile,Cross Sectional,REGULAR,"quantile(x, driver = gaussian, sigma = 1.0)","Ranks and shifts a vector of Alpha values, then applies a chosen statistical distribution (gaussian, cauchy, or uniform) to reduce outliers. The sigma parameter controls the scale of the output.",/operators/quantile,ALL
+vector_proj,Cross Sectional,COMBO,"vector_proj(x, y)",Returns vector projection of x onto y.,,
+vector_proj,Cross Sectional,REGULAR,"vector_proj(x, y)",Returns vector projection of x onto y.,,
+multi_regression,Cross Sectional,COMBO,"multi_regression(y, x1, x2,..., days=0, lag=0, solver=""SVD"")","Perform multivariable regression of multiple independent variables (x1,x2,...) on a dependent variable (y) across number of days.
+
+If days = n (n >= 0), will include past n days in the regression. Setting days = 0 indicates that we're only using today (x1, x2, ...) to predict y.
+
+If lag = m (m >= 0), will lag (x1, x2, ...) for m days for prediction.
+
+Options for solver: ""SVD""(default), ""QR"", ""NORMAL""",,
+multi_regression,Cross Sectional,REGULAR,"multi_regression(y, x1, x2,..., days=0, lag=0, solver=""SVD"")","Perform multivariable regression of multiple independent variables (x1,x2,...) on a dependent variable (y) across number of days.
+
+If days = n (n >= 0), will include past n days in the regression. Setting days = 0 indicates that we're only using today (x1, x2, ...) to predict y.
+
+If lag = m (m >= 0), will lag (x1, x2, ...) for m days for prediction.
+
+Options for solver: ""SVD""(default), ""QR"", ""NORMAL""",,
+vec_norm,Vector,COMBO,vec_norm(x),Sum of all absolute values of vector field x,,
+vec_norm,Vector,REGULAR,vec_norm(x),Sum of all absolute values of vector field x,,
+vec_percentage,Vector,COMBO,"vec_percentage(x,percentage=0.5)",Percentile of vector field x,,
+vec_percentage,Vector,REGULAR,"vec_percentage(x,percentage=0.5)",Percentile of vector field x,,
+vec_kurtosis,Vector,COMBO,vec_kurtosis(x),Kurtosis of vector field x,,
+vec_kurtosis,Vector,REGULAR,vec_kurtosis(x),Kurtosis of vector field x,,
+vec_ir,Vector,COMBO,vec_ir(x),Information Ratio (Mean / Standard Deviation) of vector field x,,
+vec_ir,Vector,REGULAR,vec_ir(x),Information Ratio (Mean / Standard Deviation) of vector field x,,
+vec_min,Vector,COMBO,vec_min(x),Minimum value form vector field x,,
+vec_min,Vector,REGULAR,vec_min(x),Minimum value form vector field x,,
+vec_count,Vector,COMBO,vec_count(x),Number of elements in vector field x,,
+vec_count,Vector,REGULAR,vec_count(x),Number of elements in vector field x,,
+vec_sum,Vector,COMBO,vec_sum(x),Calculates the sum of all values in a vector field.,/operators/vec_sum,ALL
+vec_sum,Vector,REGULAR,vec_sum(x),Calculates the sum of all values in a vector field.,/operators/vec_sum,ALL
+vec_skewness,Vector,COMBO,vec_skewness(x),Skewness of vector field x,,
+vec_skewness,Vector,REGULAR,vec_skewness(x),Skewness of vector field x,,
+vec_max,Vector,COMBO,vec_max(x),Maximum value form vector field x,,
+vec_max,Vector,REGULAR,vec_max(x),Maximum value form vector field x,,
+vec_powersum,Vector,COMBO,"vec_powersum(x,constant=2)",Sum of power of vector field x,,
+vec_powersum,Vector,REGULAR,"vec_powersum(x,constant=2)",Sum of power of vector field x,,
+vec_avg,Vector,COMBO,vec_avg(x),"Calculates the mean (average) of all elements in a vector field for each instrument and date, converting vector data to a single matrix value.",/operators/vec_avg,ALL
+vec_avg,Vector,REGULAR,vec_avg(x),"Calculates the mean (average) of all elements in a vector field for each instrument and date, converting vector data to a single matrix value.",/operators/vec_avg,ALL
+vec_stddev,Vector,COMBO,vec_stddev(x),Standard Deviation of vector field x,,
+vec_stddev,Vector,REGULAR,vec_stddev(x),Standard Deviation of vector field x,,
+vec_range,Vector,COMBO,vec_range(x),Difference between maximum and minimum element in vector field x,,
+vec_range,Vector,REGULAR,vec_range(x),Difference between maximum and minimum element in vector field x,,
+vec_choose,Vector,COMBO,"vec_choose(x,nth=k)",Choosing k-th item(indexed at 0) from each vector field x,,
+vec_choose,Vector,REGULAR,"vec_choose(x,nth=k)",Choosing k-th item(indexed at 0) from each vector field x,,
+vec_filter,Vector,COMBO,"vec_filter(vec, value=nan)","Filter vector by values, such as nan. Can filter many values at once, for example: vec_filter(vec, value=""nan 0 10""). Please note the output of this VECTOR will still be vector data.",,
+vec_filter,Vector,REGULAR,"vec_filter(vec, value=nan)","Filter vector by values, such as nan. Can filter many values at once, for example: vec_filter(vec, value=""nan 0 10""). Please note the output of this VECTOR will still be vector data.",,
+right_tail,Transformational,COMBO,"right_tail(x, minimum = 0)","NaN everything less than minimum, minimum should be constant",/operators/right_tail,
+right_tail,Transformational,REGULAR,"right_tail(x, minimum = 0)","NaN everything less than minimum, minimum should be constant",/operators/right_tail,
+bucket,Transformational,COMBO,"bucket(rank(x), range=“0, 1, 0.1”, skipBoth=False, NaNGroup=False)
+or
+bucket(rank(x), buckets = “2,5,6,7,10”, skipBoth=False, NaNGroup=False)","The bucket operator creates custom groups by dividing data into buckets (ranges) based on ranked values of any data field. These buckets can then be used with group operators like group_neutralize, group_rank, group_zscore etc.",/operators/bucket,ALL
+bucket,Transformational,REGULAR,"bucket(rank(x), range=“0, 1, 0.1”, skipBoth=False, NaNGroup=False)
+or
+bucket(rank(x), buckets = “2,5,6,7,10”, skipBoth=False, NaNGroup=False)","The bucket operator creates custom groups by dividing data into buckets (ranges) based on ranked values of any data field. These buckets can then be used with group operators like group_neutralize, group_rank, group_zscore etc.",/operators/bucket,ALL
+tail,Transformational,COMBO,"tail(x, lower = 0, upper = 0, newval = 0)","If (x > lower AND x < upper) return newval, else return x. Lower, upper, newval should be constants",/operators/tail,
+tail,Transformational,REGULAR,"tail(x, lower = 0, upper = 0, newval = 0)","If (x > lower AND x < upper) return newval, else return x. Lower, upper, newval should be constants",/operators/tail,
+filter,Transformational,COMBO,"filter(x, h = ""1, 2, 3, 4"", t=""0.5"")",Used to filter the value and allows to create filters like linear or exponential decay,/operators/filter,
+filter,Transformational,REGULAR,"filter(x, h = ""1, 2, 3, 4"", t=""0.5"")",Used to filter the value and allows to create filters like linear or exponential decay,/operators/filter,
+clamp,Transformational,COMBO,"clamp(x, lower = 0, upper = 0, inverse = False, mask = )","Limits input value between lower and upper bound in inverse = false mode (which is default). Alternatively, when inverse = true, values between bounds are replaced with mask, while values outside bounds are left as is",/operators/clamp,
+clamp,Transformational,REGULAR,"clamp(x, lower = 0, upper = 0, inverse = False, mask = )","Limits input value between lower and upper bound in inverse = false mode (which is default). Alternatively, when inverse = true, values between bounds are replaced with mask, while values outside bounds are left as is",/operators/clamp,
+clamp,Transformational,SELECTION,"clamp(x, lower = 0, upper = 0, inverse = False, mask = )","Limits input value between lower and upper bound in inverse = false mode (which is default). Alternatively, when inverse = true, values between bounds are replaced with mask, while values outside bounds are left as is",/operators/clamp,
+keep,Transformational,COMBO,"keep(x, f, period = 5)","This operator outputs value x when f changes and continues to do that for ""period"" days after f stopped changing. After ""period"" days since last change of f, NaN is output",/operators/keep,
+keep,Transformational,REGULAR,"keep(x, f, period = 5)","This operator outputs value x when f changes and continues to do that for ""period"" days after f stopped changing. After ""period"" days since last change of f, NaN is output",/operators/keep,
+left_tail,Transformational,COMBO,"left_tail(x, maximum = 0)","NaN everything greater than maximum, maximum should be constant",/operators/left_tail,
+left_tail,Transformational,REGULAR,"left_tail(x, maximum = 0)","NaN everything greater than maximum, maximum should be constant",/operators/left_tail,
+trade_when,Transformational,COMBO,"trade_when(x, y, z)","The trade_when operator changes Alpha values only when a specific condition is met, keeps previous values otherwise, and can close positions by assigning NaN under an exit condition. It is useful for reducing turnover and controlling when trades are executed.",/operators/trade_when,ALL
+trade_when,Transformational,REGULAR,"trade_when(x, y, z)","The trade_when operator changes Alpha values only when a specific condition is met, keeps previous values otherwise, and can close positions by assigning NaN under an exit condition. It is useful for reducing turnover and controlling when trades are executed.",/operators/trade_when,ALL
+generate_stats,Transformational,COMBO,generate_stats(alpha),"The generate_stats() operator calculates Alpha statistics for each day in the IS period. It takes an input of selected Alphas with shape = (A x D x I). It outputs daily statistics for each Alpha with shape = (S x D x A), where S is the number of statistics calculated.",,ALL
+group_min,Group,COMBO,"group_min(x, group)",All elements in group equals to the min value of the group.,,
+group_min,Group,REGULAR,"group_min(x, group)",All elements in group equals to the min value of the group.,,
+group_mean,Group,COMBO,"group_mean(x, weight, group)",Calculates the harmonic mean of a data field within each specified group.,/operators/group_mean,ALL
+group_mean,Group,REGULAR,"group_mean(x, weight, group)",Calculates the harmonic mean of a data field within each specified group.,/operators/group_mean,ALL
+group_median,Group,COMBO,"group_median(x, group)",All elements in group equals to the median value of the group.,,
+group_median,Group,REGULAR,"group_median(x, group)",All elements in group equals to the median value of the group.,,
+group_max,Group,COMBO,"group_max(x, group)",Maximum of x for all instruments in the same group.,,
+group_max,Group,REGULAR,"group_max(x, group)",Maximum of x for all instruments in the same group.,,
+group_percentage,Group,COMBO,"group_percentage(x, group, percentage=0.5)","All elements in group equals to the value over the percentage of the group. Percentage = 0.5 means value is equal to group_median(x, group)",,
+group_percentage,Group,REGULAR,"group_percentage(x, group, percentage=0.5)","All elements in group equals to the value over the percentage of the group. Percentage = 0.5 means value is equal to group_median(x, group)",,
+group_vector_neut,Group,COMBO,"group_vector_neut(x,y,g)","Similar to vector_neut(x, y) but x neutralize to y for each group g which can be any classifier such as subindustry, industry, sector, etc.",,
+group_vector_neut,Group,REGULAR,"group_vector_neut(x,y,g)","Similar to vector_neut(x, y) but x neutralize to y for each group g which can be any classifier such as subindustry, industry, sector, etc.",,
+group_rank,Group,COMBO,"group_rank(x, group)","Ranks each element within its group based on the input field, assigning a value between 0.0 and 1.0. This helps compare items within the same group, such as stocks in the same industry.",/operators/group_rank,ALL
+group_rank,Group,REGULAR,"group_rank(x, group)","Ranks each element within its group based on the input field, assigning a value between 0.0 and 1.0. This helps compare items within the same group, such as stocks in the same industry.",/operators/group_rank,ALL
+group_vector_proj,Group,COMBO,"group_vector_proj(x,y,g)","Similar to vector_proj(x, y) but x projection to y for each group which can be any classifier such as subindustry, industry, sector, etc.",,
+group_vector_proj,Group,REGULAR,"group_vector_proj(x,y,g)","Similar to vector_proj(x, y) but x projection to y for each group which can be any classifier such as subindustry, industry, sector, etc.",,
+group_normalize,Group,COMBO,"group_normalize(x, group, constantCheck=False, tolerance=0.01, scale=1)",Normalizes input such that each group's absolute sum is 1,,
+group_normalize,Group,REGULAR,"group_normalize(x, group, constantCheck=False, tolerance=0.01, scale=1)",Normalizes input such that each group's absolute sum is 1,,
+group_coalesce,Group,COMBO,"group_coalesce(original_group, group2, group3, …)",Regroup remaining stocks based on group2 and so on if original_group does not cover all stocks in target universe,/operators/group_coalesce,
+group_coalesce,Group,REGULAR,"group_coalesce(original_group, group2, group3, …)",Regroup remaining stocks based on group2 and so on if original_group does not cover all stocks in target universe,/operators/group_coalesce,
+group_extra,Group,COMBO,"group_extra(x, weight, group)",Replaces NaN values by their corresponding group means.,,
+group_extra,Group,REGULAR,"group_extra(x, weight, group)",Replaces NaN values by their corresponding group means.,,
+group_backfill,Group,COMBO,"group_backfill(x, group, d, std = 4.0)","Fills missing (NaN) values for instruments within the same group by calculating a winsorized mean of all non-NaN values over the past d days. The winsorized mean is computed by trimming extreme values based on a specified standard deviation multiplier (std, default 4.0).",/operators/group_backfill,ALL
+group_backfill,Group,REGULAR,"group_backfill(x, group, d, std = 4.0)","Fills missing (NaN) values for instruments within the same group by calculating a winsorized mean of all non-NaN values over the past d days. The winsorized mean is computed by trimming extreme values based on a specified standard deviation multiplier (std, default 4.0).",/operators/group_backfill,ALL
+group_scale,Group,COMBO,"group_scale(x, group)","Normalizes values within each group to a range between 0 and 1, making data comparable across different groups.",/operators/group_scale,ALL
+group_scale,Group,REGULAR,"group_scale(x, group)","Normalizes values within each group to a range between 0 and 1, making data comparable across different groups.",/operators/group_scale,ALL
+group_count,Group,COMBO,"group_count(x, group)","Gives the number of instruments in the same group (e.g. sector) which have valid values of x. For example, x=1 gives the number of instruments in each group (without regard for whether any particular field has valid data). This operator improves weight coverage and may help to reduce drawdown risk.",,
+group_count,Group,REGULAR,"group_count(x, group)","Gives the number of instruments in the same group (e.g. sector) which have valid values of x. For example, x=1 gives the number of instruments in each group (without regard for whether any particular field has valid data). This operator improves weight coverage and may help to reduce drawdown risk.",,
+group_zscore,Group,COMBO,"group_zscore(x, group)","Calculates the Z-score of each value within its group, showing how far each value is from the group mean in terms of standard deviations. Useful for comparing values relative to their group.",/operators/group_zscore,ALL
+group_zscore,Group,REGULAR,"group_zscore(x, group)","Calculates the Z-score of each value within its group, showing how far each value is from the group mean in terms of standard deviations. Useful for comparing values relative to their group.",/operators/group_zscore,ALL
+group_std_dev,Group,COMBO,"group_std_dev(x, group)",All elements in group equals to the standard deviation of the group.,,
+group_std_dev,Group,REGULAR,"group_std_dev(x, group)",All elements in group equals to the standard deviation of the group.,,
+group_sum,Group,COMBO,"group_sum(x, group)",Sum of x for all instruments in the same group.,,
+group_sum,Group,REGULAR,"group_sum(x, group)",Sum of x for all instruments in the same group.,,
+group_neutralize,Group,COMBO,"group_neutralize(x, group)","Neutralizes Alpha values within each specified group by subtracting the group mean from each value. Groups can be industry, sector, country, or any custom grouping.",/operators/group_neutralize,ALL
+group_neutralize,Group,REGULAR,"group_neutralize(x, group)","Neutralizes Alpha values within each specified group by subtracting the group mean from each value. Groups can be industry, sector, country, or any custom grouping.",/operators/group_neutralize,ALL
+group_multi_regression,Group,COMBO,"group_multi_regression(y, x1, x2, ..., group, days=0, lag=0, solver=""SVD"")","Perform multivariable regression for each data points in a group. For more information, please refer to multi_regression.
+
+Options for solver: ""SVD""(default), ""QR"", ""NORMAL""",,
+group_multi_regression,Group,REGULAR,"group_multi_regression(y, x1, x2, ..., group, days=0, lag=0, solver=""SVD"")","Perform multivariable regression for each data points in a group. For more information, please refer to multi_regression.
+
+Options for solver: ""SVD""(default), ""QR"", ""NORMAL""",,
+group_cartesian_product,Group,COMBO,"group_cartesian_product(g1, g2)","Merge two groups into one group. If originally there are len_1 and len_2 group indices in g1 and g2, there will be len_1 * len_2 indices in the new group.",,
+group_cartesian_product,Group,REGULAR,"group_cartesian_product(g1, g2)","Merge two groups into one group. If originally there are len_1 and len_2 group indices in g1 and g2, there will be len_1 * len_2 indices in the new group.",,
+combo_a,Group,COMBO,"combo_a(alpha, nlength = 250, mode = 'algo1')","Combines multiple alpha signals into a single weighted output by balancing each alpha's historical return with its variability over the most recent nlength days.
+
+The parameter mode selects one of the several weighted approaches (algo1, algo2, algo3), each of which handles the tradeoff between performance and stability differently.",,ALL
+convert,Special,COMBO,"convert(x, mode = ""dollar2share"")","Convert dollars to share or share to dollar when mode = ""share2dollar"". Please note that the use of the convert() operator in an Alpha Expression is considered as utilizing the pv1 dataset (Price Volume Data for Equity) since it relies on pv1 data for calculations",,
+convert,Special,REGULAR,"convert(x, mode = ""dollar2share"")","Convert dollars to share or share to dollar when mode = ""share2dollar"". Please note that the use of the convert() operator in an Alpha Expression is considered as utilizing the pv1 dataset (Price Volume Data for Equity) since it relies on pv1 data for calculations",,
+inst_pnl,Special,COMBO,inst_pnl(x),Generate pnl per instruments. Please note that the use of the inst_pnl() operator in an Alpha Expression is considered as utilizing the pv1 dataset (Price Volume Data for Equity) since it relies on pv1 data for calculations.,,
+inst_pnl,Special,REGULAR,inst_pnl(x),Generate pnl per instruments. Please note that the use of the inst_pnl() operator in an Alpha Expression is considered as utilizing the pv1 dataset (Price Volume Data for Equity) since it relies on pv1 data for calculations.,,
+self_corr,Special,COMBO,self_corr(input),"Taking an input matrix of (D x N) with lookback=""K"", producing an output matrix of (D x N x N), where each output(di, j, k) refers to correlation of input(di-K:di, j) and input(di-K:di, k). Outputs (D x N x N) from the input of (D x N)",,ALL
+in,Special,SELECTION,in,in,,ALL
+universe_size,Special,SELECTION,universe_size,universe_size,,ALL
+reduce_ir,Reduce,COMBO,reduce_ir(input),"IR of values in the array *** Takes an input 2-D or 3-D matrix with user-defined reducer, producing an output matrix. *If input matrix is (D x N), output matrix (D x 1) *If input matrix is (D x N X N), output matrix (D x N X 1) *The defined function is applied on the last dimension : output(I) = reduce(input(I, 0:N)).",,ALL
+reduce_avg,Reduce,COMBO,"reduce_avg(input, threshold=0)","Average of non-NAN elements of d(..., :). Threshold: Minimum required number of valid (non-nan) values. If there is not enough valid values, then the output is nan. 0 means no limit.threshold (Default: 0) *** Takes an input 2-D or 3-D matrix with user-defined reducer, producing an output matrix. *If input matrix is (D x N), output matrix (D x 1) *If input matrix is (D x N X N), output matrix (D x N X 1) *The defined function is applied on the last dimension : output(I) = reduce(input(I, 0:N)).",,ALL
+reduce_powersum,Reduce,COMBO,"reduce_powersum(input, constant=2, precise=false)","Sum of power, sum(power(x, constant)). Threshold: precise, whether calculate power precise if constant greater than 4, default false constant=<integer value>, default:2 *** Takes an input 2-D or 3-D matrix with user-defined reducer, producing an output matrix. *If input matrix is (D x N), output matrix (D x 1) *If input matrix is (D x N X N), output matrix (D x N X 1) *The defined function is applied on the last dimension : output(I) = reduce(input(I, 0:N)).",,ALL
+reduce_max,Reduce,COMBO,reduce_max(input),"Maximum of elements of d(..., :) *** Takes an input 2-D or 3-D matrix with user-defined reducer, producing an output matrix. *If input matrix is (D x N), output matrix (D x 1) *If input matrix is (D x N X N), output matrix (D x N X 1) *The defined function is applied on the last dimension : output(I) = reduce(input(I, 0:N)).",,ALL
+reduce_min,Reduce,COMBO,reduce_min(input),"Minimum of elements of d(..., :) ***Takes an input 2-D or 3-D matrix with user-defined reducer, producing an output matrix. 
+If input matrix is (D x N), output matrix (D x 1) 
+If input matrix is (D x N X N), output matrix (D x N X 1) 
+The defined function is applied on the last dimension : output(I) = reduce(input(I, 0:N)).",,ALL
+reduce_norm,Reduce,COMBO,reduce_norm(input),"Absolute sum of number of element of d(..., :) *** Takes an input 2-D or 3-D matrix with user-defined reducer, producing an output matrix. *If input matrix is (D x N), output matrix (D x 1) *If input matrix is (D x N X N), output matrix (D x N X 1) *The defined function is applied on the last dimension : output(I) = reduce(input(I, 0:N)).",,ALL
+reduce_sum,Reduce,COMBO,reduce_sum(input),"Sum the number of element of d(..., :) *** Takes an input 2-D or 3-D matrix with user-defined reducer, producing an output matrix. *If input matrix is (D x N), output matrix (D x 1) *If input matrix is (D x N X N), output matrix (D x N X 1) *The defined function is applied on the last dimension : output(I) = reduce(input(I, 0:N)).",,ALL
+reduce_range,Reduce,COMBO,reduce_range(input),"Return the range of values in the array, return NAN if no valid value *** Takes an input 2-D or 3-D matrix with user-defined reducer, producing an output matrix. *If input matrix is (D x N), output matrix (D x 1) *If input matrix is (D x N X N), output matrix (D x N X 1) *The defined function is applied on the last dimension : output(I) = reduce(input(I, 0:N)).",,ALL
+reduce_percentage,Reduce,COMBO,"reduce_percentage(input, percentage=0.5)","Return the value of percentage in the sorted array: e.g., median value when percentage=0.5. Threshold: percentage=""<value between 0 and 1>"" (Default: 0.5) *** Takes an input 2-D or 3-D matrix with user-defined reducer, producing an output matrix. *If input matrix is (D x N), output matrix (D x 1) *If input matrix is (D x N X N), output matrix (D x N X 1) *The defined function is applied on the last dimension : output(I) = reduce(input(I, 0:N)).",,ALL
+reduce_skewness,Reduce,COMBO,reduce_skewness(input),"Skewness of values in the array *** Takes an input 2-D or 3-D matrix with user-defined reducer, producing an output matrix. *If input matrix is (D x N), output matrix (D x 1) *If input matrix is (D x N X N), output matrix (D x N X 1) *The defined function is applied on the last dimension : output(I) = reduce(input(I, 0:N)).",,ALL
+reduce_count,Reduce,COMBO,"reduce_count(input, threshold)","Count the number of element of d(..., :) > threshold. threshold=<float> *** Takes an input 2-D or 3-D matrix with user-defined reducer, producing an output matrix. *If input matrix is (D x N), output matrix (D x 1) *If input matrix is (D x N X N), output matrix (D x N X 1) *The defined function is applied on the last dimension : output(I) = reduce(input(I, 0:N)).",,ALL
+reduce_kurtosis,Reduce,COMBO,reduce_kurtosis(input),"Kurtosis of values in the array ***Takes an input 2-D or 3-D matrix with user-defined reducer, producing an output matrix. 
+If input matrix is (D x N), output matrix (D x 1) 
+If input matrix is (D x N X N), output matrix (D x N X 1) 
+The defined function is applied on the last dimension : output(I) = reduce(input(I, 0:N)).",,ALL
+reduce_choose,Reduce,COMBO,"reduce_choose(input, nth, ignoreNan=true)","Choose the 'nth' element in the array, return NAN if not found. Threshold: nth=""<the Nth element>"" (Required) ignoreNan=""true|false"" (Default: true) *** Takes an input 2-D or 3-D matrix with user-defined reducer, producing an output matrix. *If input matrix is (D x N), output matrix (D x 1) *If input matrix is (D x N X N), output matrix (D x N X 1) *The defined function is applied on the last dimension : output(I) = reduce(input(I, 0:N)).",,ALL
+reduce_stddev,Reduce,COMBO,"reduce_stddev(input, threshold=0)","Standard deviation of values in the array. Threshold: Minimum required percentage of valid (non-nan) values. If there is not enough valid values, then the output is NAN. 0 means no limit.threshold (Default: 0) *** Takes an input 2-D or 3-D matrix with user-defined reducer, producing an output matrix. *If input matrix is (D x N), output matrix (D x 1) *If input matrix is (D x N X N), output matrix (D x N X 1) *The defined function is applied on the last dimension : output(I) = reduce(input(I, 0:N)).",,ALL

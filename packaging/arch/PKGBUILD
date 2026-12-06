@@ -1,0 +1,69 @@
+# Pitwall as a pacman package for Arch-based distributions (Arch, Manjaro, EndeavourOS, CachyOS…),
+# built from this checkout (nothing is downloaded but the Rust and JavaScript dependencies the
+# lockfiles name). scripts/install-package.sh builds and installs it for you.
+#
+#   cd packaging/arch && makepkg -si          build, then install with pacman
+#   sudo pacman -R pitwall                    remove (your data and keychain entries stay)
+#
+# Installed Rust with the rustup script, or Node with mise? Those are not pacman packages, so
+# makepkg's dependency check fails. Skip it and let pacman check the runtime dependencies instead:
+#   makepkg -fd && sudo pacman -U pitwall-*.pkg.tar.zst
+# scripts/build-installers.sh does this for you on Arch and copies the package into installers/.
+#
+# Installs:
+#   /usr/bin/pitwall                    the CLI
+#   /usr/bin/pitwall-app                the desktop app's launcher (WebKitGTK workarounds)
+#   /usr/lib/pitwall/pitwall-desktop    the desktop app
+#   the menu entry pitwall.desktop, the icon at every size, and bash/zsh/fish completions
+pkgname=pitwall
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Research workstation for WorldQuant BRAIN: desktop app and CLI'
+arch=('x86_64' 'aarch64')
+url='https://github.com/ngari-qds/next-gen'
+license=('LicenseRef-Pitwall')
+# python + python-numpy run Python alphas locally; poppler's pdftotext lets the research agents read PDFs.
+depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'dbus' 'gcc-libs' 'glibc' 'hicolor-icon-theme'
+         'python' 'python-numpy' 'poppler')
+makedepends=('cargo' 'nodejs' 'pnpm' 'pkgconf' 'git')
+optdepends=('gnome-keyring: keeps your BRAIN session and API keys (any Secret Service provider works)'
+            'xdg-utils: opens links in your browser'
+            'chromium: lets the research agents read pages that need a browser (any Chromium-family browser works)')
+# Arch's LTO flags break some C parts of the Rust build; a debug package is not useful here.
+options=('!lto' '!debug')
+
+_root() { realpath "$startdir/../.."; }
+
+prepare() {
+  cd "$(_root)"
+  pnpm install --frozen-lockfile
+}
+
+build() {
+  cd "$(_root)"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked -p pw-cli
+  # Builds the web assets, then the desktop binary with them embedded.
+  pnpm --filter @pitwall/desktop tauri build --no-bundle
+}
+
+check() {
+  "$srcdir/target/release/pitwall" --version
+}
+
+package() {
+  cd "$(_root)"
+  local out="$srcdir/target/release"
+  install -Dm755 "$out/pitwall" "$pkgdir/usr/bin/pitwall"
+  install -Dm755 "$out/pitwall-desktop" "$pkgdir/usr/lib/pitwall/pitwall-desktop"
+  install -Dm755 packaging/linux/pitwall-app "$pkgdir/usr/bin/pitwall-app"
+
+  # The menu entry and the icon at every size, shared with every other Linux install.
+  sh packaging/linux/install-desktop.sh --prefix /usr --destdir "$pkgdir" --exec pitwall-app
+
+  install -d "$pkgdir/usr/share/bash-completion/completions" "$pkgdir/usr/share/zsh/site-functions" \
+    "$pkgdir/usr/share/fish/vendor_completions.d"
+  "$out/pitwall" completions bash > "$pkgdir/usr/share/bash-completion/completions/pitwall"
+  "$out/pitwall" completions zsh > "$pkgdir/usr/share/zsh/site-functions/_pitwall"
+  "$out/pitwall" completions fish > "$pkgdir/usr/share/fish/vendor_completions.d/pitwall.fish"
+}
