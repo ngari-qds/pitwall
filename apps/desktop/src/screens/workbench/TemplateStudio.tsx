@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 import { api, errorMessage, type CatalogScope, type DataChoice, type DataStrategy, type SimSettings, type TemplateInstance, type TemplateView } from '../../ipc';
 import { ANY_DATA, DataPicker, dataSummary } from '../../components/DataPicker';
 import { Drawer } from '../../components/Drawer';
+import { FieldSetPicker } from '../../components/FieldSetPicker';
 import { useRemembered } from '../../lib/useRemembered';
 import { recall, remember, runJob, useJob, useLanded } from '../../lib/kept';
 import { openQueue } from '../../lib/intent';
@@ -33,7 +34,9 @@ export function TemplateStudio({ onEdit, onOpenMissions, focus }: { onOpenQueue?
   const [settings, setSettings] = useSimContext('REGULAR');
   const [strategy, setStrategy] = useRemembered<DataStrategy>('workbench.template.strategy', 'balanced');
   const [data, setData] = useRemembered<DataChoice>('workbench.template.data', ANY_DATA);
-  const [picking, setPicking] = useState(false);
+  const [picking, setPicking] = useState<string | null>(null);
+  const [slotChoices, setSlotChoices] = useRemembered<Record<string, Record<string, DataChoice>>>('workbench.template.slotData', {});
+  const slotData = selectedId ? (slotChoices[selectedId] ?? {}) : {};
   const [count, setCount] = useState(10);
   // The last fill, kept with its template: it lands here even when you were elsewhere.
   const [fill] = useRemembered<{ templateId: string; instances: TemplateInstance[] } | null>('workbench.template.fill', null);
@@ -61,6 +64,8 @@ export function TemplateStudio({ onEdit, onOpenMissions, focus }: { onOpenQueue?
   }, [focus, setSelectedId]);
 
   const selected = lib?.find((t) => t.template.id === selectedId) ?? null;
+  const fieldSlots = selected?.slots.filter((slot) => slot.kind === 'field') ?? [];
+  const separateSlots = fieldSlots.some((slot) => slot.name === 'f1') && fieldSlots.some((slot) => slot.name === 'f2');
   const instances = fill && fill.templateId === selectedId ? fill.instances : null;
   const scope: CatalogScope | null = settings ? { instrumentType: settings.instrumentType, region: settings.region, delay: settings.delay, universe: settings.universe } : null;
 
@@ -86,7 +91,11 @@ export function TemplateStudio({ onEdit, onOpenMissions, focus }: { onOpenQueue?
         templateId: selected.template.id,
         settings,
         // Pitwall fills every slot from the data you chose (any of it when you chose none).
-        fill: { mode: 'auto', strategy, categories: data.categories, datasets: data.datasets, fields: data.fields, datasetGroups: data.datasetGroups, rules: data.rules },
+        fill: { mode: 'auto', strategy, categories: data.categories, datasets: data.datasets, fields: data.fields, datasetGroups: data.datasetGroups, rules: data.rules,
+          slotData: Object.fromEntries(Object.entries(separateSlots ? slotData : {}).filter(([, choice]) =>
+            choice.categories.length || choice.datasets.length || choice.fields?.length || choice.rules?.kinds.length)
+            .map(([name, choice]) => [name, { categories: choice.categories, datasets: choice.datasets, fields: choice.fields, kinds: choice.rules?.kinds }])),
+        },
         count,
         seed: Date.now() % 1_000_000,
       }), (made) => {
@@ -133,7 +142,7 @@ export function TemplateStudio({ onEdit, onOpenMissions, focus }: { onOpenQueue?
       const queued = q.filter((x) => x.trialId).length;
       const reused = q.filter((x) => x.reused).length;
       const failed = q.filter((x) => x.error);
-      toast.success(`${queued} queued${reused ? `, ${reused} reused an earlier result` : ''}${failed.length ? `, ${failed.length} not sent` : ''}. Results count for “${selected.template.name}”; follow them in Queue → Templates.`);
+      toast.success(`${queued} queued${reused ? `, ${reused} reused an earlier result` : ''}${failed.length ? `, ${failed.length} not sent` : ''}. Results count for “${selected.template.name}”; follow them in Queue.`);
       load();
     } catch (e) {
       toast.error(errorMessage(e));
@@ -212,13 +221,27 @@ export function TemplateStudio({ onEdit, onOpenMissions, focus }: { onOpenQueue?
                   <div className="grid gap-4">
                     <div className="flex min-w-0 flex-wrap items-center gap-2 border border-border px-3 py-2">
                       <span className="min-w-0 flex-1 text-xs text-hi">Data: {dataSummary(data)}</span>
-                      <Button size="sm" variant="outline" onClick={() => setPicking(true)}>
+                      <Button size="sm" variant="outline" onClick={() => setPicking('all')}>
                         Choose data
                       </Button>
                     </div>
                     <p className="text-[11px] text-lo">Choose categories, datasets or single fields the usual way; Pitwall fills every slot of the template from them (any data in this scope when you choose none), keeping the template's structure wherever the data allows.</p>
-                    <Drawer open={picking} title="Data for this template" subtitle={settingsSummary(settings)} onClose={() => setPicking(false)}>
-                      <DataPicker scope={scope} value={data} onChange={setData} />
+                    {separateSlots ? fieldSlots.map((slot) => (
+                      <div key={slot.name} className="flex items-center gap-2 border border-border px-3 py-2">
+                        <span className="flex-1 text-xs">{slot.name} · {slotData[slot.name] ? dataSummary(slotData[slot.name]) : 'Any matching data'}</span>
+                        <Button size="sm" variant="outline" onClick={() => setPicking(slot.name)}>Browse fields for {slot.name}</Button>
+                      </div>
+                    )) : null}
+                    <Drawer open={picking !== null} title={picking === 'all' ? 'Data for this template' : `Data for ${picking}`} subtitle={settingsSummary(settings)} onClose={() => setPicking(null)}>
+                      {scope && picking ? <div className="mb-3"><FieldSetPicker scope={scope} key={`${scope.region}|${scope.delay}|${scope.universe}|${picking}`} onLoad={(fields) => {
+                        const choice = { ...ANY_DATA, fields };
+                        if (picking === 'all') setData(choice);
+                        else setSlotChoices((current) => ({ ...current, [selected.template.id]: { ...current[selected.template.id], [picking]: choice } }));
+                      }} /></div> : null}
+                      <DataPicker key={picking} scope={scope} value={picking && picking !== 'all' ? slotData[picking] ?? ANY_DATA : data} onChange={(choice) => {
+                        if (!picking || picking === 'all') setData(choice);
+                        else setSlotChoices((current) => ({ ...current, [selected.template.id]: { ...current[selected.template.id], [picking]: choice } }));
+                      }} />
                     </Drawer>
                     <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_8rem]">
                       <Field label="Data strategy" hint={STRATEGIES.find((s) => s.value === strategy)?.hint}>
@@ -246,7 +269,7 @@ export function TemplateStudio({ onEdit, onOpenMissions, focus }: { onOpenQueue?
               <div className="min-h-0 flex-1 overflow-y-auto pr-1">
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <p className="text-xs text-md">Checked like Workbench simulations; repeats are not chosen.</p>
-                  <Button size="sm" variant="ghost" onClick={() => openQueue('templates')}><ListOrdered className="h-4 w-4" aria-hidden="true" /> Queue → Templates</Button>
+                  <Button size="sm" variant="ghost" onClick={() => openQueue('templates')}><ListOrdered className="h-4 w-4" aria-hidden="true" /> Queue</Button>
                 </div>
             {instances.length === 0 ? <p className="mt-3 text-sm text-md">Nothing could be made; widen the choices.</p> : null}
             <ul className="mt-3 grid gap-2">

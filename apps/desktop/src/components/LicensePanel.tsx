@@ -37,7 +37,7 @@ export function LicensePanel() {
 
   const days = status.expires ? Math.floor((status.expires * 1000 - Date.now()) / 86_400_000) : null;
   return (
-    <div className="mt-6 max-w-lg border-t border-border pt-5">
+    <div className="min-w-0">
       <KeyValue
         items={[
           { label: 'Licence', value: status.name ? `for ${status.name}` : status.state },
@@ -93,7 +93,8 @@ export function LicenseIssuePanel() {
   useEffect(() => {
     if (owner) api.licenseCanIssue().then(setCanIssue, () => setCanIssue(false));
   }, [owner]);
-  if (!owner || !canIssue) return null;
+  if (!owner) return null;
+  if (!canIssue) return <p className="text-xs text-lo">A local signing key is required to issue a licence.</p>;
 
   async function issue(e: FormEvent) {
     e.preventDefault();
@@ -109,7 +110,7 @@ export function LicenseIssuePanel() {
   }
 
   return (
-    <div className="mt-6 max-w-lg border-t border-border pt-5">
+    <div className="min-w-0">
       <h3 className="font-display text-sm font-bold uppercase tracking-wide text-hi">Issue a licence</h3>
       <p className="mt-0.5 text-[11px] leading-relaxed text-lo">
         Only on this machine, which holds your signing key. Enter someone&apos;s BRAIN user id (the one Pitwall shows them before they have a licence) and send them the text — they paste it in after signing in.

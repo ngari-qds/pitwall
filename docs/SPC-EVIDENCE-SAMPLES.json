@@ -1,0 +1,26 @@
+[
+  {
+    "name": "Americas information technology",
+    "model": "phi3.5:3.8b",
+    "finish": "stop",
+    "prompt": "As of 2026-12-22, evaluate these Nasdaq primary-listed technology shares. The signal is acceleration or growth in a primary operating revenue line. Use fractional change (0.20 means 20%).\n\nMicrosoft Corporation | MSFT | US5949181045 | XNAS | confidence 0.400 | horizon 20 | return 0.050 | Cloud revenue grew 30% year over year in the October 28 issuer release.\nNVIDIA Corporation | NVDA | US67066G1040 | XNAS | confidence 0.350 | horizon 20 | return 0.040 | Quarterly revenue increased 20% sequentially in the November 17 issuer release.\n\nReturn only a nonempty JSON array of objects with exactly seven keys in this order. company_name, ticker, isin and mic are strings. confidence_score is a nonzero number from -1 to 1. investment_horizon is a positive integer measured in trading days. return_prediction is a positive decimal return, where 0.04 means 4%. Preserve listing identifiers exactly. Return no commentary, citations, markdown, or extra keys. Exclude any row whose evidence cannot support a signal.\n\nUse the supplied snapshot as the only evidence input. Copy the precomputed confidence, horizon and return exactly. The row's operating observation must support the direction of confidence. Keep the input order. Do not perform extra arithmetic or search.",
+    "output": "[\n  {\n    \"company_name\": \"Microsoft Corporation\",\n    \"ticker\": \"MSFT\",\n    \"isin\": \"US5949181045\",\n    \"mic\": \"XNAS\",\n    \"confidence_score\": 0.400,\n    \"investment_horizon\": 20,\n    \"return_prediction\": 0.050\n  },\n  {\n    \"company_name\": \"NVIDIA Corporation\",\n    \"ticker\": \"NVDA\",\n    \"isin\": \"US67066G1040\",\n    \"mic\": \"XNAS\",\n    \"confidence_score\": 0.350,\n    \"investment_horizon\": 20,\n    \"return_prediction\": 0.040\n  }\n]",
+    "positions": 2
+  },
+  {
+    "name": "EMEA health care",
+    "model": "phi3.5:3.8b",
+    "finish": "stop",
+    "prompt": "As of 2026-12-22, evaluate this primary-listed Swiss health care share. The signal is the growth in operating income confirmed by a rise in full-year core operating income guidance.\n\nNovartis AG | NOVN | CH0012005267 | XSWX | confidence 0.405 | horizon 31 | return 0.022 | October 27 issuer results show 11% year-over-year operating income growth and higher core operating income guidance. The issuer scheduled full-year results for February 3, 2027.\n\nReturn only a nonempty JSON array of objects with exactly seven keys in this order. company_name, ticker, isin and mic are strings. confidence_score is a nonzero number from -1 to 1. investment_horizon is a positive integer measured in trading days. return_prediction is a positive decimal return, where 0.04 means 4%. Preserve listing identifiers exactly. Return no commentary, citations, markdown, or extra keys. Exclude any row whose evidence cannot support a signal.\n\nUse the supplied snapshot as the only evidence input. Copy the precomputed confidence, horizon and return exactly. The row's operating observation must support the direction of confidence. Keep the input order. Do not perform extra arithmetic or search.",
+    "output": "[\n  {\n    \"company_name\": \"Novartis AG\",\n    \"ticker\": \"NOVN\",\n    \"isin\": \"CH0012005267\",\n    \"mic\": \"XSWX\",\n    \"confidence_score\": 0.405,\n    \"investment_horizon\": 31,\n    \"return_prediction\": 0.022\n  }\n]",
+    "positions": 1
+  },
+  {
+    "name": "APAC financials",
+    "model": "phi3.5:3.8b",
+    "finish": "stop",
+    "prompt": "As of 2026-12-22, evaluate this Tokyo primary-listed banking share. The signal is the change in first-half net interest income versus the same period a year before.\n\nMitsubishi UFJ Financial Group, Inc. | 8306 | JP3902900004 | XTKS | confidence 0.393 | horizon 20 | return 0.050 | The November 13 filing reported net interest income of 1,851,230 million JPY, up from 1,440,026 million JPY.\n\nReturn only a nonempty JSON array of objects with exactly seven keys in this order. company_name, ticker, isin and mic are strings. confidence_score is a nonzero number from -1 to 1. investment_horizon is a positive integer measured in trading days. return_prediction is a positive decimal return, where 0.04 means 4%. Preserve listing identifiers exactly. Return no commentary, citations, markdown, or extra keys. Exclude any row whose evidence cannot support a signal.\n\nUse the supplied snapshot as the only evidence input. Copy the precomputed confidence, horizon and return exactly. The row's operating observation must support the direction of confidence. Keep the input order. Do not perform extra arithmetic or search.",
+    "output": "[\n    {\n        \"company_name\": \"Mitsubishi UFJ Financial Group, Inc.\",\n        \"ticker\": \"8306\",\n        \"isin\": \"JP3902900004\",\n        \"mic\": \"XTKS\",\n        \"confidence_score\": 0.393,\n        \"investment_horizon\": 20,\n        \"return_prediction\": 0.050\n    }\n]",
+    "positions": 1
+  }
+]

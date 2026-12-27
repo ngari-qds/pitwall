@@ -1,3 +1,4 @@
+import { underusedDatasetIds } from '../../components/DataPicker';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { Badge, Button, Callout, Card, Checkbox, Field, Input, StepNav, Stepper, Textarea, cn, useStep, type Step } from '@pitwall/ui';
@@ -120,13 +121,20 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
   // The most users / alphas a field may already have (empty: any) — so crowded fields can be left out.
   const [maxUsers, setMaxUsers] = useRemembered<string>(`${remember}.maxUsers`, '');
   const [maxAlphas, setMaxAlphas] = useRemembered<string>(`${remember}.maxAlphas`, '');
+  const [sampledIds, setSampledIds] = useRemembered<string[]>(`${remember}.sampledIds`, []);
+  const [underused, setUnderused] = useState(false);
+  const [kindFilter, setKindFilter] = useState('');
+  const [fieldPage, setFieldPage] = useState(0);
   const [sampleN, setSampleN] = useRemembered<string>(`${remember}.sampleN`, '20');
-  const [datasets, setDatasets] = useState<ScopeDataset[] | null>(null);
+  const [catalog, setCatalog] = useState<{ key: string; datasets: ScopeDataset[] } | null>(null);
   const [dataset, setDataset] = useRemembered<string>(remember, '');
   const [fields, setFields] = useState<ScopeField[] | null>(null);
   const [query, setQuery] = useState('');
   const [typed, setTyped] = useState('');
   const key = scope ? `${scope.instrumentType}|${scope.region}|${scope.delay}|${scope.universe}` : '';
+  const datasets = catalog?.key === key ? catalog.datasets : null;
+  const eligibleDatasets = useMemo(() => underused && datasets ? underusedDatasetIds(datasets) : [], [underused, datasets]);
+  const selectedDataset = dataset && datasets?.some((row) => row.id === dataset) && (!underused || eligibleDatasets.includes(dataset)) ? dataset : '';
   // Matrix and vector both offered (the Ladder): each field's type can be corrected here, and a
   // whole dataset's, when BRAIN's listing has it wrong.
   const typed2 = kinds.includes('MATRIX') && kinds.includes('VECTOR');
@@ -137,7 +145,8 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
   // no users or alphas yet surface with fresh counts, then reload the list.
   async function refresh() {
     if (!scope || !datasets?.length) return;
-    const ids = dataset ? [dataset] : datasets.map((d) => d.id);
+    const ids = selectedDataset ? [selectedDataset] : underused ? eligibleDatasets : datasets.map((d) => d.id);
+    if (!ids.length) return;
     setRefreshing(true);
     try {
       const counts = await Promise.all(ids.map((id) => api.refreshDataset(scope, id)));
@@ -152,13 +161,21 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
   }
   useEffect(() => {
     if (!scope) return;
-    api.scopeDatasets(scope).then(setDatasets).catch(() => setDatasets([]));
+    let active = true;
+    api.scopeDatasets(scope).then((rows) => { if (active) setCatalog({ key, datasets: rows }); })
+      .catch(() => { if (active) setCatalog({ key, datasets: [] }); });
+    return () => { active = false; };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!scope || !datasets?.length) return setFields(datasets ? [] : null);
-    const ids = dataset && datasets.some((d) => d.id === dataset) ? [dataset] : datasets.map((d) => d.id);
-    api.scopeFields(scope, ids).then(setFields).catch(() => setFields([]));
-  }, [key, dataset, datasets, corrected]); // eslint-disable-line react-hooks/exhaustive-deps
+    let active = true;
+    const ids = selectedDataset ? [selectedDataset] : eligibleDatasets;
+    if (underused && !ids.length) return setFields([]);
+    setFields(null);
+    api.scopeFields(scope, ids).then((rows) => { if (active) setFields(rows); })
+      .catch(() => { if (active) setFields([]); });
+    return () => { active = false; };
+  }, [key, selectedDataset, datasets, corrected, eligibleDatasets, underused]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (typed2) api.fieldKinds().then(setCorrections).catch(() => setCorrections([]));
   }, [typed2, corrected]);
@@ -191,38 +208,54 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
   const belowValue = passing.length - valuedList.length;
   const tooCrowded = valuedList.length - matrix.length;
   const q = query.trim().toLowerCase();
-  const shown = matrix.filter((f) => !q || f.id.toLowerCase().includes(q) || (f.description ?? '').toLowerCase().includes(q)).slice(0, 300);
+  const matches = q ? matrix.filter((f) => f.id.toLowerCase().includes(q) || (f.description ?? '').toLowerCase().includes(q)) : matrix;
+  const sampled = new Set(allowSample ? sampledIds : []);
+  const manualFields = value.filter((id) => !sampled.has(id));
+  const sampleCount = value.length - manualFields.length;
+  const typedMatches = kindFilter && kinds.includes(kindFilter) ? matches.filter((field) => field.kind.toUpperCase() === kindFilter) : matches;
+  const visible = typedMatches.filter((field) => !sampled.has(field.id) || !value.includes(field.id));
+  const pageSize = 18;
+  const page = Math.min(fieldPage, Math.max(0, Math.ceil(visible.length / pageSize) - 1));
+  const shown = visible.slice(page * pageSize, (page + 1) * pageSize);
   // With a dataset chosen: the fields that suit it best (data, not bookkeeping; untouched by
   // both counts first, then the best covered).
-  const suggested = suggest && dataset ? suggestFields(matrix).filter((f) => !value.includes(f.id)).slice(0, 3) : [];
+  const suggested = suggest && !allowSample && dataset ? suggestFields(matrix).filter((f) => !value.includes(f.id)).slice(0, 3) : [];
   const toggle = (id: string) => onChange(value.includes(id) ? value.filter((x) => x !== id) : value.length >= MAX_FIELDS ? value : [...value, id]);
   const addTyped = () => {
     const names = typed.split(/[\s,]+/).map((x) => x.trim()).filter((x) => /^[A-Za-z_]\w*$/.test(x));
+    setSampledIds((old) => old.filter((id) => !names.includes(id)));
     onChange([...new Set([...value, ...names])].slice(0, MAX_FIELDS));
     setTyped('');
   };
   return (
     <div className={cn('flex min-w-0 flex-col gap-2', natural ? 'shrink-0' : 'min-h-0 flex-1')}>
       <div className="flex flex-wrap items-center gap-1.5">
-        {value.length ? value.map((f) => (
+        {manualFields.length ? manualFields.slice(0, 12).map((f) => (
           <button key={f} type="button" className="ah-focus-ring inline-flex items-center gap-1 border border-border bg-s2 px-2 py-0.5 font-data text-[11px] text-hi" onClick={() => toggle(f)} title="Remove">
             {f} <X className="h-3 w-3" aria-hidden="true" />
           </button>
-        )) : <span className="text-xs text-lo">No fields chosen yet.</span>}
+        )) : value.length ? <Button size="sm" variant="ghost" onClick={() => onChange([])}>Clear selection</Button> : <span className="text-xs text-lo">No fields chosen yet.</span>}
+        {manualFields.length > 12 ? <span className="text-xs text-lo">+{manualFields.length - 12} selected</span> : null}
+        {sampleCount ? <span className="text-xs text-lo">{sampleCount} sampled <button type="button" className="underline" onClick={() => { setSampledIds([]); onChange(manualFields); }}>Clear sample</button></span> : null}
         <span className="ml-auto font-data text-[11px] text-lo">{value.length}{unbounded ? ' chosen' : `/${MAX_FIELDS}`}</span>
       </div>
       <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div className="flex min-w-0 gap-1">
-          <select aria-label="Dataset" className="ah-focus-ring h-8 min-w-0 flex-1 border border-border bg-s1 px-2 text-xs text-hi" value={dataset} onChange={(e) => setDataset(e.target.value)} disabled={!datasets?.length}>
-            <option value="">{datasets?.length ? `Every dataset (${datasets.length})` : 'No synced datasets'}</option>
-            {(datasets ?? []).map((d) => <option key={d.id} value={d.id}>{d.id}{d.name ? ` · ${d.name}` : ''}{d.category ? ` · ${d.category}` : ''}{d.valueScore != null ? ` · value ${d.valueScore.toFixed(1)}` : ''}</option>)}
+          <select aria-label="Dataset" className="ah-focus-ring h-8 min-w-0 flex-1 border border-border bg-s1 px-2 text-xs text-hi" value={selectedDataset} onChange={(e) => { setDataset(e.target.value); setFieldPage(0); }} disabled={!datasets?.length}>
+            <option value="">{underused ? `Underused datasets (${eligibleDatasets.length})` : datasets?.length ? `Every dataset (${datasets.length})` : 'No synced datasets'}</option>
+            {(datasets ?? []).filter((d) => !underused || eligibleDatasets.includes(d.id)).map((d) => <option key={d.id} value={d.id}>{d.id}{d.name ? ` · ${d.name}` : ''}{d.category ? ` · ${d.category}` : ''}{d.valueScore != null ? ` · value ${d.valueScore.toFixed(1)}` : ''}</option>)}
           </select>
+          <Button size="sm" variant={underused ? 'accent' : 'outline'} aria-pressed={underused} title="Browse and sample datasets in the top quarter by BRAIN Value Score. When scores are sparse, use the lowest quarter by reported users. Existing selections are kept." onClick={() => { setUnderused(!underused); setFieldPage(0); }}>Underused</Button>
           <Button size="sm" variant="ghost" className="h-8 shrink-0 px-2" disabled={!scope || !datasets?.length || refreshing} loading={refreshing} onClick={refresh} title="Re-sync this dataset's fields from BRAIN (every dataset when none is chosen), so fields with no users or alphas yet appear with fresh counts" aria-label="Refresh dataset fields from BRAIN">
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
         </div>
         <div className="flex min-w-0 gap-2">
-          <Input className="h-8 min-w-0 flex-1 text-xs" placeholder="Search fields" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search fields" />
+          <Input className="h-8 min-w-0 flex-1 text-xs" placeholder="Search fields" value={query} onChange={(e) => { setQuery(e.target.value); setFieldPage(0); }} aria-label="Search fields" />
+          {kinds.length > 1 ? <select aria-label="Field type" value={kindFilter} onChange={(e) => { setKindFilter(e.target.value); setFieldPage(0); }} className="h-8 rounded border border-border bg-s1 px-1 text-xs">
+            <option value="">All types</option>
+            {kinds.map((kind) => <option key={kind} value={kind}>{kind === 'MATRIX' ? 'Matrix' : kind === 'VECTOR' ? 'Vector' : 'Group'}</option>)}
+          </select> : null}
           {valueFilter ? <Input className="h-8 w-24 text-xs" type="number" step={0.1} placeholder="value ≥" value={minValue} onChange={(e) => setMinValue(e.target.value)} aria-label="Least dataset value score" title="Only fields whose dataset's value score is at least this" /> : null}
           {crowdFilter ? <Input className="h-8 w-20 text-xs" type="number" min={0} placeholder="users ≤" value={maxUsers} onChange={(e) => setMaxUsers(e.target.value.replace(/[^0-9]/g, ''))} aria-label="Most users a field may already have" title="Only fields no more than this many researchers already use (empty: any)" /> : null}
           {crowdFilter ? <Input className="h-8 w-20 text-xs" type="number" min={0} placeholder="alphas ≤" value={maxAlphas} onChange={(e) => setMaxAlphas(e.target.value.replace(/[^0-9]/g, ''))} aria-label="Most alphas a field may already be in" title="Only fields in no more than this many alphas already (empty: any)" /> : null}
@@ -232,12 +265,17 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
             </Button>
           ) : null}
           {allowSample ? (
-            <span className="flex shrink-0 items-center gap-1" title={`Pick this many eligible fields at random (${matrix.length} eligible here)`}>
-              <Button size="sm" variant="outline" className="h-8 shrink-0 px-2 text-xs" disabled={!matrix.length} onClick={() => {
-                const pool = matrix.map((f) => f.id);
-                for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
-                const n = Math.max(1, Math.min(Number(sampleN) || 10, MAX_FIELDS, pool.length));
-                onChange(pool.slice(0, n));
+            <span className="flex shrink-0 items-center gap-1" title={`Pick this many eligible fields at random (${typedMatches.length} eligible here)`}>
+              <Button size="sm" variant="outline" className="h-8 shrink-0 px-2 text-xs" disabled={!typedMatches.some((f) => !manualFields.includes(f.id)) || manualFields.length >= MAX_FIELDS} onClick={() => {
+                const pool = [...new Set(typedMatches.map((f) => f.id).filter((id) => !manualFields.includes(id)))];
+                const n = Math.max(1, Math.min(Number(sampleN) || 10, MAX_FIELDS - manualFields.length, pool.length));
+                for (let i = 0; i < n; i++) {
+                  const j = i + Math.floor(Math.random() * (pool.length - i));
+                  [pool[i], pool[j]] = [pool[j], pool[i]];
+                }
+                const next = pool.slice(0, n);
+                setSampledIds(next);
+                onChange([...manualFields, ...next]);
               }}>Sample</Button>
               <Input className="h-8 w-14 text-xs" type="number" min={1} max={unbounded ? undefined : MAX_FIELDS} value={sampleN} onChange={(e) => setSampleN(e.target.value.replace(/[^0-9]/g, ''))} aria-label="How many fields to sample" />
             </span>
@@ -271,9 +309,9 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
           <span className="text-[11px] text-lo">{suggested[0].meaning}{suggested[0].coverage != null ? `, ${Math.round(suggested[0].coverage * 100)}% covered` : ''}</span>
         </div>
       ) : null}
-      <ul className={cn('overflow-y-auto border border-border', natural ? 'h-56 shrink-0' : 'min-h-[96px] flex-1')} aria-label="Fields">
+      <ul className={cn('overflow-y-auto border border-border', allowSample ? 'shrink-0' : natural ? 'h-56 shrink-0' : 'min-h-[96px] flex-1')} aria-label="Fields">
         {fields === null ? <li className="p-3 text-xs text-lo">Loading the scope’s fields…</li> : null}
-        {fields && !shown.length ? <li className="p-3 text-xs text-lo">{matrix.length ? 'No field matches.' : only && excluded ? `No field here qualifies: ${excluded} ${only.hidden}. Try another dataset or scope.` : 'No such fields stored for this scope: sync its catalog on the Data screen, or type field names below.'}</li> : null}
+        {fields && !shown.length ? <li className="p-3 text-xs text-lo">{matrix.length ? 'No browsable fields match this filter.' : only && excluded ? `No field here qualifies: ${excluded} ${only.hidden}. Try another dataset or scope.` : 'No such fields stored for this scope: sync its catalog on the Data screen, or type field names below.'}</li> : null}
         {shown.map((f) => (
           <li key={f.id} className="border-b border-border last:border-b-0">
             <label className="flex cursor-pointer items-start gap-2 px-2 py-1.5 hover:bg-s2">
@@ -313,6 +351,11 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
           </li>
         ))}
       </ul>
+      {visible.length > pageSize ? <div className="flex items-center justify-end gap-2 text-xs text-lo">
+        <Button size="sm" variant="ghost" disabled={!page} onClick={() => setFieldPage(page - 1)}>Previous</Button>
+        <span>{page * pageSize + 1}–{Math.min((page + 1) * pageSize, visible.length)} of {visible.length}</span>
+        <Button size="sm" variant="ghost" disabled={(page + 1) * pageSize >= visible.length} onClick={() => setFieldPage(page + 1)}>Next</Button>
+      </div> : null}
       <div className="flex gap-2">
         <Input className="h-8 flex-1 font-data text-xs" placeholder="Or type names: close, volume, returns" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addTyped()} aria-label="Type field names" />
         <Button size="sm" variant="outline" onClick={addTyped} disabled={!typed.trim()}>Add</Button>

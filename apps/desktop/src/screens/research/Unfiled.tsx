@@ -4,6 +4,7 @@ import { FolderInput, Lightbulb } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api, errorMessage, type HypothesisCard, type LedgerTrial } from '../../ipc';
 import { TrialsTable } from './TrialsTable';
+import { ExperimentHistory } from '../../components/ExperimentHistory';
 
 /**
  * Trials that ran without a hypothesis (quick Workbench tries, template runs outside a campaign).
@@ -18,6 +19,7 @@ export function Unfiled({ cards, onFiled }: { cards: HypothesisCard[]; onFiled: 
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [hypoBusy, setHypoBusy] = useState(false);
+  const [grouped, setGrouped] = useState(true);
 
   const load = useCallback(() => {
     api
@@ -25,7 +27,7 @@ export function Unfiled({ cards, onFiled }: { cards: HypothesisCard[]; onFiled: 
       .then(setTrials)
       .catch((e) => toast.error(errorMessage(e)));
   }, []);
-  useEffect(load, [load]);
+  useEffect(() => { if (!grouped) load(); }, [grouped, load]);
 
   async function file() {
     setBusy(true);
@@ -62,7 +64,12 @@ export function Unfiled({ cards, onFiled }: { cards: HypothesisCard[]; onFiled: 
     }
   }
 
-  if (!trials) return <Skeleton className="h-40" />;
+  const mode = <div className="flex gap-2">
+    <Button size="sm" variant={grouped ? 'accent' : 'outline'} onClick={() => setGrouped(true)}>Experiment groups</Button>
+    <Button size="sm" variant={grouped ? 'outline' : 'accent'} onClick={() => setGrouped(false)}>Individual trials</Button>
+  </div>;
+  if (grouped) return <div className="grid gap-3">{mode}<ExperimentHistory /></div>;
+  if (!trials) return <div className="grid gap-3">{mode}<Skeleton className="h-40" /></div>;
   const pick = (id: string, on: boolean) =>
     setPicked((cur) => {
       const next = new Set(cur);
@@ -72,6 +79,7 @@ export function Unfiled({ cards, onFiled }: { cards: HypothesisCard[]; onFiled: 
     });
   return (
     <div className="grid gap-4">
+      {mode}
       <Callout tone="accent">
         Filing counts these trials as tries of the hypothesis, so its deflated Sharpe reflects the whole search. It is permanent: a filed trial cannot be moved or unfiled.
       </Callout>

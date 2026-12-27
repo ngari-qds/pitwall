@@ -124,57 +124,26 @@ pub fn operators_and_fields(
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut ops = BTreeSet::new();
     let mut fields = BTreeSet::new();
-    let cleaned: String = {
-        // Comments out, like `code_identifiers`.
-        let mut out = String::with_capacity(code.len());
-        let mut chars = code.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '/' && chars.peek() == Some(&'*') {
-                chars.next();
-                let mut prev = ' ';
-                for d in chars.by_ref() {
-                    if prev == '*' && d == '/' {
-                        break;
-                    }
-                    prev = d;
-                }
-                out.push(' ');
-                continue;
+    let parsed = pw_fx::parse(code);
+    let mut assigned = BTreeSet::new();
+    for stmt in &parsed.program.stmts {
+        let expr = match &stmt.kind {
+            pw_fx::ast::StmtKind::Assign { value, .. } | pw_fx::ast::StmtKind::Expr(value) => value,
+            pw_fx::ast::StmtKind::Error => continue,
+        };
+        expr.walk(&mut |node| {
+            if let Some(op) = crate::catalog::expression_operator(node) {
+                ops.insert(op.to_string());
             }
-            if (c == '/' && chars.peek() == Some(&'/')) || c == '#' {
-                for d in chars.by_ref() {
-                    if d == '\n' {
-                        break;
-                    }
-                }
-                out.push('\n');
-                continue;
+            if let pw_fx::ast::ExprKind::Ident(name) = &node.kind
+                && known_fields.contains(name)
+                && !assigned.contains(name)
+            {
+                fields.insert(name.clone());
             }
-            out.push(c);
-        }
-        out
-    };
-    let bytes: Vec<char> = cleaned.chars().collect();
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c.is_ascii_alphabetic() || c == '_' {
-            let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == '_') {
-                i += 1;
-            }
-            let word: String = bytes[start..i].iter().collect();
-            let mut j = i;
-            while j < bytes.len() && bytes[j].is_whitespace() {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == '(' {
-                ops.insert(word);
-            } else if known_fields.contains(&word) {
-                fields.insert(word);
-            }
-        } else {
-            i += 1;
+        });
+        if let pw_fx::ast::StmtKind::Assign { name, .. } = &stmt.kind {
+            assigned.insert(name.name.clone());
         }
     }
     (ops, fields)
@@ -185,7 +154,13 @@ pub fn operators_and_fields(
 /// fields, not group fields (industry, sector…, and a dataset's own GROUP fields). `None` when the
 /// code does not parse.
 pub fn genius_counts(code: &str, groups: &pw_fx::MemoryCatalog) -> Option<(usize, usize)> {
-    let report = pw_fx::check(code, groups, &pw_fx::CheckOptions::default());
+    let program = crate::catalog::submitted_program(code)?;
+    let source = if let Some(pw_fx::ast::StmtKind::Assign { name, .. }) = program.stmts.last().map(|stmt| &stmt.kind) {
+        std::borrow::Cow::Owned(format!("{code}\n;\n{}", name.name))
+    } else {
+        std::borrow::Cow::Borrowed(code)
+    };
+    let report = pw_fx::check(&source, groups, &pw_fx::CheckOptions::default());
     let a = report.analysis?;
     Some((a.operator_count, a.unique_fields_excluding_groups))
 }
@@ -420,15 +395,14 @@ pub struct GeniusStats {
     /// better): operators as BRAIN counted them (`operatorCount`) where the fetched alpha carries it.
     pub avg_operators: Option<f64>,
     pub avg_fields: Option<f64>,
-    /// What the averages are made of, shown as they are: the operators summed over this many
-    /// alphas (BRAIN's counts over the alphas carrying one; the code's only when none does), and
-    /// the data fields summed over every counted alpha.
+    /// The operator sum and denominator use BRAIN's count per alpha, with a local fallback.
     pub operators_sum: Option<f64>,
     pub operators_over: u32,
     pub fields_sum: Option<f64>,
     /// Alphas averaged, and how many of them had BRAIN's operator count.
     pub counted: u32,
     pub operators_from_brain: u32,
+    pub regular_submissions: u32,
     /// Distinct operators and fields across them (higher is better).
     pub total_operators: u32,
     pub total_fields: u32,
@@ -452,6 +426,121 @@ pub fn quarter_of(day: i32) -> (String, String) {
     let month: u32 = date[5..7].parse().unwrap_or(1);
     let q = (month - 1) / 3 + 1;
     (format!("{year}Q{q}"), format!("{year}-{:02}-01", (q - 1) * 3 + 1))
+}
+
+pub const QUARTER_OPERATORS_SYNC: &str = "quarter.operators.sync";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct QuarterOperatorSync {
+    pub quarter: String,
+    pub fetched_at: i64,
+    pub unknown_submission_dates: usize,
+    #[serde(default)]
+    pub evidence: Vec<QuarterAlpha>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct QuarterAlpha {
+    pub id: String,
+    pub submitted_on: i32,
+    pub kind: Option<String>,
+    pub language: Option<String>,
+    pub code: Option<String>,
+    pub selection: Option<String>,
+    pub combo: Option<String>,
+    pub brain_count: Option<u32>,
+}
+
+impl QuarterAlpha {
+    pub fn from_listing(id: &str, row: &serde_json::Value, submitted_on: i32) -> Self {
+        let text = |path: &str| row.pointer(path).and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty()).map(str::to_owned);
+        let count = |path: &str| {
+            let value = row.pointer(path)?;
+            value.as_u64().and_then(|n| u32::try_from(n).ok()).or_else(|| value.as_str()?.parse().ok())
+        };
+        Self {
+            id: id.to_owned(),
+            submitted_on,
+            kind: text("/type"),
+            language: text("/settings/language").or_else(|| text("/language")),
+            code: text("/regular/code"),
+            selection: text("/selection/code"),
+            combo: text("/combo/code"),
+            brain_count: count("/regular/operatorCount").or_else(|| count("/operatorCount")),
+        }
+    }
+
+    pub fn with_fallback(mut self, older: &Self) -> Self {
+        self.kind = self.kind.or_else(|| older.kind.clone());
+        self.language = self.language.or_else(|| older.language.clone());
+        self.code = self.code.or_else(|| older.code.clone());
+        self.selection = self.selection.or_else(|| older.selection.clone());
+        self.combo = self.combo.or_else(|| older.combo.clone());
+        self.brain_count = self.brain_count.or(older.brain_count);
+        self
+    }
+
+    pub fn is_super(&self) -> bool {
+        self.kind.as_deref().is_some_and(|kind| kind.eq_ignore_ascii_case("SUPER"))
+            || self.selection.is_some() || self.combo.is_some()
+    }
+
+    pub fn is_python(&self) -> bool {
+        self.language.as_deref().is_some_and(|language| language.eq_ignore_ascii_case("PYTHON"))
+    }
+}
+
+impl Store {
+    /// Selects by submission day before any application-level limits or portfolio scope filters.
+    pub fn quarter_alphas(&self, today: i32) -> Result<Vec<QuarterAlpha>> {
+        let (quarter, _) = quarter_of(today);
+        let mut records: std::collections::BTreeMap<_, _> = self.cached_quarter_alphas(today)?
+            .into_iter().map(|a| (a.id.clone(), a)).collect();
+        if let Some(snapshot) = self.quarter_operator_sync()?.filter(|s| s.quarter == quarter) {
+            for alpha in snapshot.evidence.into_iter().filter(|a| a.submitted_on <= today) {
+                let id = alpha.id.clone();
+                let alpha = match records.remove(&id) {
+                    Some(cached) => alpha.with_fallback(&cached),
+                    None => alpha,
+                };
+                records.insert(id, alpha);
+            }
+        }
+        Ok(records.into_values().collect())
+    }
+
+    pub fn cached_quarter_alphas(&self, today: i32) -> Result<Vec<QuarterAlpha>> {
+        let (_, start) = quarter_of(today);
+        let end = crate::series::date_string(today.saturating_add(1));
+        let conn = self.read();
+        let mut stmt = conn.prepare("SELECT alpha_id, type, language, code, selection, combo,
+             json_extract(raw_json, '$.regular.operatorCount'), json_extract(raw_json, '$.operatorCount'),
+             substr(date_submitted, 1, 10)
+             FROM alpha WHERE date_submitted >= ?1 AND date_submitted < ?2
+             AND date(substr(date_submitted, 1, 10)) IS NOT NULL
+             AND upper(COALESCE(status, '')) <> 'UNSUBMITTED' ORDER BY date_submitted, alpha_id")?;
+        Ok(stmt.query_map(params![start, end], |row| {
+            let count = |column| row.get::<_, u32>(column).ok()
+                .or_else(|| row.get::<_, String>(column).ok()?.parse().ok());
+            let brain_count = count(6).or_else(|| count(7));
+            let date: String = row.get(8)?;
+            Ok(QuarterAlpha { id: row.get(0)?, submitted_on: crate::series::day_number(&date).unwrap_or_default(), kind: row.get(1)?, language: row.get(2)?,
+                code: row.get(3)?, selection: row.get(4)?, combo: row.get(5)?, brain_count })
+        })?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn cached_submission_day(&self, id: &str) -> Result<Option<i32>> {
+        let day: Option<String> = self.read().query_row(
+            "SELECT substr(date_submitted, 1, 10) FROM alpha WHERE alpha_id = ?1",
+            [id], |row| row.get(0),
+        ).optional()?.flatten();
+        Ok(day.as_deref().and_then(crate::series::day_number))
+    }
+
+    pub fn quarter_operator_sync(&self) -> Result<Option<QuarterOperatorSync>> {
+        self.meta(QUARTER_OPERATORS_SYNC)?.map(|value| crate::from_json(&value)).transpose()
+    }
 }
 
 /// One field in one scope, as the catalog lists it.
@@ -1226,6 +1315,7 @@ impl Store {
     /// simulation streak), the rest counted from the alphas fetched from BRAIN.
     pub fn genius_stats(&self, today: i32) -> Result<GeniusStats> {
         let (quarter, start) = quarter_of(today);
+        let end = crate::series::date_string(today.saturating_add(1));
         let rows = self.pool_rows(false, None, None)?;
         let account = self.account_activity()?;
         let conn = self.read();
@@ -1247,36 +1337,25 @@ impl Store {
             }
             c
         };
-        // Regular alphas only: a SuperAlpha's combo code is not a signal's operators and fields.
-        // BRAIN's own operator count, when the fetched alpha carries it, comes first.
-        let codes: HashMap<String, (String, Option<i64>)> = {
-            let mut s = conn.prepare(
-                "SELECT alpha_id, code, json_extract(raw_json, '$.regular.operatorCount') FROM alpha
-                 WHERE code IS NOT NULL AND COALESCE(type, 'REGULAR') <> 'SUPER'",
-            )?;
-            s.query_map([], |r| {
-                Ok((r.get(0)?, (r.get(1)?, r.get::<_, Option<i64>>(2).ok().flatten())))
-            })?
-            .collect::<rusqlite::Result<_>>()?
-        };
-        let recent: Vec<&PoolRow> = rows
-            .iter()
-            .filter(|r| r.date_submitted.as_deref().is_some_and(|d| d >= start.as_str()))
-            .collect();
+        drop(conn);
+        let recent = self.quarter_alphas(today)?;
+        let ids: BTreeSet<_> = recent.iter().map(|alpha| alpha.id.as_str()).collect();
         let mut all_ops = BTreeSet::new();
         let mut all_fields = BTreeSet::new();
-        // Per alpha: BRAIN's operator count as received (None when the fetched alpha lacks it),
-        // the count read from the code, and the data fields read from the code.
-        let mut per: Vec<(Option<f64>, f64, f64)> = Vec::new();
+        let (mut operators_sum, mut fields_sum) = (0.0, 0.0);
+        let (mut operators_over, mut counted, mut from_brain, mut regular_submissions) = (0, 0, 0, 0);
         let mut pyramids = BTreeSet::new();
-        for r in &recent {
+        for r in rows.iter().filter(|r| ids.contains(r.alpha_id.as_str())) {
             for c in &r.categories {
                 pyramids.insert((r.region.clone(), r.delay, c.clone()));
             }
-            if let Some((code, brain_ops)) = codes.get(&r.alpha_id) {
-                if let Some((ops, fields)) = genius_counts(code, &groups) {
-                    per.push((brain_ops.map(|n| n as f64), ops as f64, fields as f64));
-                }
+        }
+        for alpha in recent.iter().filter(|a| !a.is_super()) {
+            regular_submissions += 1;
+            let local = if alpha.is_python() { None } else { alpha.code.as_deref().and_then(|code| genius_counts(code, &groups).map(|counts| (code, counts))) };
+            if let Some((code, (_, fields))) = local {
+                counted += 1;
+                fields_sum += fields as f64;
                 let (ops, fields) = operators_and_fields(code, &known);
                 all_ops.extend(
                     ops.into_iter()
@@ -1284,17 +1363,15 @@ impl Store {
                 );
                 all_fields.extend(fields);
             }
+            if let Some(n) = alpha.brain_count {
+                from_brain += 1;
+                operators_over += 1;
+                operators_sum += f64::from(n);
+            } else if let Some((_, (ops, _))) = local {
+                operators_over += 1;
+                operators_sum += ops as f64;
+            }
         }
-        // Operators per alpha: BRAIN's counts as received, over the alphas that carry one, never
-        // mixed with Pitwall's reading; only when none carries it is the code counted instead.
-        let brain: Vec<f64> = per.iter().filter_map(|x| x.0).collect();
-        let from_brain = brain.len() as u32;
-        let (operators_sum, operators_over) = if brain.is_empty() {
-            (per.iter().map(|x| x.1).sum::<f64>(), per.len())
-        } else {
-            (brain.iter().sum::<f64>(), brain.len())
-        };
-        let fields_sum = per.iter().map(|x| x.2).sum::<f64>();
         let this_quarter = account.as_ref().filter(|a| a.quarter == quarter);
         // Submissions this quarter from BRAIN's daily records.
         let submitted = this_quarter
@@ -1303,7 +1380,7 @@ impl Store {
             .map(|s| {
                 s.days
                     .iter()
-                    .filter(|(d, _)| d.as_str() >= start.as_str())
+                    .filter(|(d, _)| d.as_str() >= start.as_str() && d.as_str() < end.as_str())
                     .map(|(_, n)| *n)
                     .sum::<u32>()
             });
@@ -1332,12 +1409,13 @@ impl Store {
             pyramids: brain_pyramids.unwrap_or(pyramids.len() as u32),
             pyramids_from_brain: brain_pyramids.is_some(),
             avg_operators: (operators_over > 0).then(|| operators_sum / operators_over as f64),
-            avg_fields: (!per.is_empty()).then(|| fields_sum / per.len() as f64),
+            avg_fields: (counted > 0).then(|| fields_sum / f64::from(counted)),
             operators_sum: (operators_over > 0).then_some(operators_sum),
-            operators_over: operators_over as u32,
-            fields_sum: (!per.is_empty()).then_some(fields_sum),
-            counted: per.len() as u32,
+            operators_over,
+            fields_sum: (counted > 0).then_some(fields_sum),
+            counted,
             operators_from_brain: from_brain,
+            regular_submissions,
             total_operators: all_ops.len() as u32,
             total_fields: all_fields.len() as u32,
             streak: streak.map(|s| s.current),
@@ -1571,6 +1649,27 @@ mod tests {
             Some((1, 1))
         );
         assert_eq!(genius_counts("rank(", &groups), None);
+    }
+
+    #[test]
+    fn quarterly_ops_average_prefers_brain_per_alpha_and_keeps_local_fallbacks() {
+        let store = Store::open_in_memory().unwrap();
+        let today = crate::series::day_number("2026-12-17").unwrap();
+        for value in [
+            serde_json::json!({"id":"remote", "dateSubmitted":"2026-10-01", "regular":{"operatorCount":"6"}}),
+            serde_json::json!({"id":"remote", "dateSubmitted":"2026-10-01"}),
+            serde_json::json!({"id":"local", "dateCreated":"2020-10-01", "dateSubmitted":"2026-12-17", "regular":{"code":"signal = rank(close) + rank(open);"}}),
+            serde_json::json!({"id":"no-evidence", "dateSubmitted":"2026-12-17"}),
+            serde_json::json!({"id":"prior", "dateSubmitted":"2026-09-30", "regular":{"operatorCount":50}}),
+            serde_json::json!({"id":"future", "dateSubmitted":"2026-12-18", "regular":{"operatorCount":50}}),
+            serde_json::json!({"id":"super", "type":"SUPER", "dateSubmitted":"2026-12-17", "operatorCount":50}),
+        ] {
+            store.upsert_alpha(&serde_json::from_value(value).unwrap(), None).unwrap();
+        }
+        let stats = store.genius_stats(today).unwrap();
+        assert_eq!(stats.regular_submissions, 3);
+        assert_eq!((stats.operators_from_brain, stats.operators_over), (1, 2));
+        assert_eq!(stats.avg_operators, Some(4.5));
     }
 
     #[test]

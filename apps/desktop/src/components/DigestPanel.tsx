@@ -29,7 +29,7 @@ export function DigestPanel() {
     }
   }
   return (
-    <div className="mt-6 grid max-w-md gap-2">
+    <div className="grid w-full min-w-0 gap-2">
       <ToggleRow label="Daily digest" checked={s?.enabled ?? true} disabled={!s} onChange={(e) => s && void save({ ...s, enabled: e.target.checked })} />
       <p className="text-xs text-md">Once a day: simulations in the last 24 hours, unsubmitted alphas that pass BRAIN&apos;s checks, campaigns running and the quota left.</p>
       <div className="flex flex-wrap items-end gap-2">

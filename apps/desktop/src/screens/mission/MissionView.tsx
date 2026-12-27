@@ -50,9 +50,9 @@ export function MissionView({
           <div className="flex flex-wrap gap-2">
             {m.status === 'running' ? <Button variant="outline" disabled={busy} onClick={() => onAction('pause')}><Pause className="h-4 w-4" aria-hidden="true" /> Pause</Button> : null}
             {m.status === 'paused' ? <Button variant="accent" disabled={busy} onClick={() => onAction('resume')}><Play className="h-4 w-4" aria-hidden="true" /> Resume</Button> : null}
-            {m.status === 'running' || m.status === 'paused' ? <Button variant="outline" disabled={busy} onClick={() => onAction('stop')}><Square className="h-4 w-4" aria-hidden="true" /> Stop</Button> : null}
+            {m.status === 'running' || m.status === 'paused' ? <Button variant="outline" disabled={busy} onClick={() => onAction('stop')} title="Cancels pending simulations. Simulations already with BRAIN can finish."><Square className="h-4 w-4" aria-hidden="true" /> Stop</Button> : null}
             {/* One click: a mission still going is stopped first, then moved to the trash. */}
-            <Button variant="danger" disabled={busy} onClick={() => onAction('delete')} title={m.status === 'running' || m.status === 'paused' ? 'Stops it, then moves it to the trash' : 'Moves it to the trash'}><Trash2 className="h-4 w-4" aria-hidden="true" /> Delete</Button>
+            <Button variant="danger" disabled={busy} onClick={() => onAction('delete')} title={m.status === 'running' || m.status === 'paused' ? 'Stops the mission and moves it to Trash' : undefined}><Trash2 className="h-4 w-4" aria-hidden="true" /> Move to Trash</Button>
           </div>
         </div>
         <Progress className="mt-5" value={budget ? (used / budget) * 100 : 0} label={`${fmtInt(used)} of ${fmtInt(budget)} simulations`} />

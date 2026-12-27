@@ -361,6 +361,28 @@ impl Core {
         *research.crew_for.lock().await = Some(user.to_string());
     }
 
+    pub(crate) async fn research_crew(&self, user: &str, store: &Arc<Store>) -> (Arc<dyn Crew>, String) {
+        self.ensure_crew(user, store, false).await;
+        let label = self
+            .research()
+            .crew_label
+            .lock()
+            .map(|label| label.clone())
+            .unwrap_or_else(|_| "rules".into());
+        (self.research().crew.clone(), label)
+    }
+
+    pub async fn research_mode(&self, mode: Option<&str>) -> CmdResult<String> {
+        let (cap, store) = self.gate().await?;
+        let key = pw_auto::ai::RESEARCH_MODE_KEY;
+        if let Some(mode) = mode {
+            if !matches!(mode, "rules" | "ai") { return Err(invalid("Unknown research mode")); }
+            store.set_meta(key, mode)?;
+            self.ensure_crew(cap.user_id(), &store, true).await;
+        }
+        Ok(store.meta(key)?.filter(|mode| mode == "ai").unwrap_or_else(|| "rules".into()))
+    }
+
     pub(crate) async fn engine(&self) -> CmdResult<(Engine, Arc<Store>)> {
         let (cap, store) = self.gate().await?;
         self.ensure_crew(cap.user_id(), &store, false).await;
@@ -565,6 +587,66 @@ impl Core {
     pub async fn mission_plan(&self, intent: &str) -> CmdResult<MissionDetail> {
         let (engine, _) = self.engine().await?;
         let id = engine.plan_mission(intent.trim()).await.map_err(engine_error)?;
+        self.mission_detail(&id).await
+    }
+
+    pub async fn quota_experiment(
+        &self,
+        goal: String,
+        scope: pw_store::catalog::ScopeKey,
+        budget: u32,
+    ) -> CmdResult<MissionDetail> {
+        let goal = goal.trim().to_string();
+        if goal.is_empty() || !(1..=1_000).contains(&budget) {
+            return Err(invalid("Enter a research goal and a budget of 1 to 1,000 simulations"));
+        }
+        let (_, store) = self.gate().await?;
+        let engine = Engine::new(store.clone(), self.session().clone(), self.governor().clone(), Arc::new(RuleCrew));
+        let quota = self.governor().quota();
+        let available = quota.remaining.map(|remaining| remaining.saturating_sub(quota.reserved).saturating_sub(quota.reserve_floor.unwrap_or(0)));
+        let cap = budget.min(available.unwrap_or(5));
+        if cap == 0 {
+            return Err(invalid("No research quota is available after reserved simulations"));
+        }
+        let id = tokio::task::spawn_blocking(move || {
+            if !store.scope_has_fields(&scope)? {
+                return Err(invalid("Sync the selected scope's fields in Data before planning"));
+            }
+            let intent = format!("{} D{} {} {goal}", scope.region, scope.delay, scope.universe);
+            let mut plan = pw_auto::recommend::plan(&store, &intent)?;
+            plan.campaigns.retain(|campaign| {
+                let s = &campaign.spec.scope;
+                s.instrument_type == scope.instrument_type && s.region == scope.region && s.delay == scope.delay && s.universe == scope.universe
+            });
+            plan.campaigns.truncate(cap.min(3) as usize);
+            if plan.campaigns.is_empty() {
+                return Err(invalid("No deterministic campaign matched this goal and scope"));
+            }
+            let size = plan.campaigns.len() as u32;
+            let initial: u32 = plan.campaigns.iter_mut().enumerate().map(|(index, campaign)| {
+                let assigned = cap / size + u32::from((index as u32) < cap % size);
+                let spec = &mut campaign.spec;
+                spec.use_ai = false;
+                spec.budget.ai_tokens = 0;
+                spec.budget.sims = u64::from(assigned);
+                spec.budget.sims_per_day = u64::from(assigned);
+                spec.wave_size = assigned.min(5) as usize;
+                spec.stop.shortlist_target = 1;
+                spec.stop.max_waves_without_progress = 2;
+                spec.refine.max_per_survivor = 1;
+                spec.wave_size as u32
+            }).sum();
+            plan.title = format!("Experiment · {} D{}", scope.region, scope.delay);
+            plan.summary = format!("{goal} · up to {cap} simulations, with at most {initial} in the opening waves");
+            plan.rationale.push("Start with small waves of compiled candidates. Stop each campaign at one shortlist entry, two waves without progress, or its budget. Review the result before expanding the experiment.".into());
+            if available.is_none() {
+                plan.warnings.push("BRAIN has not reported today's quota. The draft is limited to five simulations and the governor still controls dispatch.".into());
+            } else if cap < budget {
+                plan.warnings.push(format!("The requested budget was reduced from {budget} to {cap} after the existing quota reservations."));
+            }
+            plan.retotal();
+            engine.mission_from_plan(&goal, &plan).map_err(engine_error)
+        }).await.map_err(|e| invalid(e.to_string()))??;
         self.mission_detail(&id).await
     }
 
@@ -787,11 +869,23 @@ impl Core {
             .iter()
             .map(|s| TaskState::parse(s))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(store.tasks(&TaskFilter {
+        let compact = states.is_empty();
+        let mut tasks = store.tasks(&TaskFilter {
             states,
-            limit: Some(500),
+            limit: if compact { None } else { Some(500) },
             ..TaskFilter::default()
-        })?)
+        })?;
+        if compact {
+            for task in &mut tasks {
+                task.params = serde_json::Value::Null;
+                let count = task.checkpoint.get("pnlPending").and_then(serde_json::Value::as_array).map(Vec::len);
+                task.checkpoint = serde_json::json!({
+                    "pnlPendingCount": count,
+                    "result": task.checkpoint.get("result"),
+                });
+            }
+        }
+        Ok(tasks)
     }
 
     pub async fn task_view(&self, id: &str) -> CmdResult<TaskView> {
@@ -1232,8 +1326,12 @@ impl Core {
             pw_sync::AlphaSyncOptions {
                 full: true,
                 set: pw_sync::AlphaSet::Unsubmitted,
-                min_sharpe: Some(min_sharpe),
-                min_fitness: Some(min_fitness),
+                filter: pw_sync::AlphaFetchFilter {
+                    kind: Some(pw_brain::SimulationKind::Regular),
+                    min_sharpe: Some(min_sharpe),
+                    min_fitness: Some(min_fitness),
+                    ..Default::default()
+                },
                 skip_pnl: true,
                 ..pw_sync::AlphaSyncOptions::default()
             },
@@ -1313,7 +1411,9 @@ impl Core {
         explain: bool,
     ) -> CmdResult<OsmosisView> {
         let (cap, store) = self.gate().await?;
-        let comparison = pw_auto::osmosis::compare(&store, scope, options).map_err(osmosis_error)?;
+        let (local_store, scope, options) = (store.clone(), scope.clone(), options.clone());
+        let comparison = tokio::task::spawn_blocking(move || pw_auto::osmosis::compare(&local_store, &scope, &options))
+            .await.map_err(|e| invalid(e.to_string()))?.map_err(osmosis_error)?;
         let (explanation, explained_by) = if explain {
             self.ensure_crew(cap.user_id(), &store, false).await;
             let crew = &self.research().crew;
@@ -1336,8 +1436,11 @@ impl Core {
         options: &pw_auto::osmosis::Options,
     ) -> CmdResult<String> {
         let (_, store) = self.gate().await?;
-        let comparison = pw_auto::osmosis::compare(&store, scope, options).map_err(osmosis_error)?;
-        pw_auto::osmosis::save_plan(&store, &comparison, index, options).map_err(osmosis_error)
+        let (scope, options) = (scope.clone(), options.clone());
+        tokio::task::spawn_blocking(move || {
+            let comparison = pw_auto::osmosis::compare(&store, &scope, &options).map_err(osmosis_error)?;
+            pw_auto::osmosis::save_plan(&store, &comparison, index, &options).map_err(osmosis_error)
+        }).await.map_err(|e| invalid(e.to_string()))?
     }
 
     pub async fn osmosis_plans(&self) -> CmdResult<Vec<pw_store::knowledge::OsmosisPlan>> {
@@ -1358,7 +1461,7 @@ impl Core {
         report
     }
 
-    /// Clears every alpha holding points in a scope (step one of a new allocation).
+    /// Explicitly clears the live points in a scope.
     pub async fn osmosis_clear(
         &self,
         scope: &pw_store::catalog::ScopeKey,
@@ -1475,6 +1578,17 @@ mod tests {
         store
             .upsert_datasets(&usa, &[ds("pv1", "pv"), ds("fnd6", "fundamental")])
             .unwrap();
+
+        let experiment = core.quota_experiment("single-field alphas".into(), usa.clone(), 20).await.unwrap();
+        assert_eq!(experiment.mission.status, RunStatus::Draft);
+        assert!(experiment.plan.estimated_sims > 0 && experiment.plan.estimated_sims <= 20);
+        assert!(experiment.plan.campaigns.iter().all(|campaign| {
+            let spec = &campaign.spec;
+            !spec.use_ai && spec.budget.ai_tokens == 0 && spec.wave_size <= 5
+                && spec.scope.region == usa.region && spec.scope.universe == usa.universe
+                && spec.scope.delay == usa.delay && spec.scope.instrument_type == usa.instrument_type
+        }));
+        assert!(experiment.campaigns.is_empty(), "a draft sends no simulations");
 
         // Recommend, edit, start.
         let detail = core.mission_plan("").await.unwrap();

@@ -55,6 +55,20 @@ pub struct BatchDone {
 }
 
 impl BatchDone {
+    /// Highest absolute Sharpe among trusted results with both headline metrics.
+    pub fn best_trusted(&self, store: &Store) -> Option<(String, f64, f64)> {
+        self.finished.iter().filter_map(|(_, id)| {
+            let stats = store.alpha(id).ok()?.in_sample?;
+            let (sharpe, fitness) = (stats.sharpe?, stats.fitness?);
+            (sharpe.is_finite() && fitness.is_finite() && crate::judge::unreliable(&stats).is_none())
+                .then(|| (id.clone(), sharpe, fitness))
+        }).max_by(|a, b| {
+            a.1.abs().total_cmp(&b.1.abs())
+                .then_with(|| a.2.abs().total_cmp(&b.2.abs()))
+                .then_with(|| b.0.cmp(&a.0))
+        })
+    }
+
     /// The alpha with the largest absolute in-sample Sharpe, with that Sharpe (signed).
     pub fn best(&self, store: &Store) -> Option<(String, f64)> {
         self.finished

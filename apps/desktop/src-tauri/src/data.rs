@@ -211,10 +211,9 @@ impl Core {
             scope.delay,
             &scope.universe,
         );
-        Ok(store
-            .field_pool(&scope)?
+        tokio::task::spawn_blocking(move || Ok(store
+            .field_pool_for_datasets(&scope, &datasets)?
             .into_iter()
-            .filter(|f| datasets.is_empty() || f.dataset_id.as_ref().is_some_and(|d| datasets.contains(d)))
             .map(|f| {
                 let meaning = pw_auto::semantics::meaning(&f.id, f.description.as_deref());
                 ScopeField {
@@ -232,7 +231,9 @@ impl Core {
                     field: f,
                 }
             })
-            .collect())
+            .collect()))
+            .await
+            .map_err(|e| CommandError::new("internal", format!("field catalog: {e}")))?
     }
 
     /// Re-reads one dataset's fields from BRAIN for a scope — only that dataset, not the whole
@@ -264,6 +265,7 @@ impl Core {
             &mut requests,
         )
         .await?;
+        self.forget_catalog().await;
         self.flush_calls().await;
         Ok(n)
     }
@@ -289,18 +291,30 @@ impl Core {
 
     pub async fn data_overview(&self) -> CmdResult<DataOverview> {
         let (_, store) = self.gate().await?;
-        Ok(DataOverview {
-            access: store.access()?,
-            access_fetched_at: store.access_fetched_at()?,
-            scopes: store.scope_status()?,
-            alphas: store.alpha_count()?,
-            statuses: store.alpha_statuses()?,
-            pnl: store.series_coverage(pw_sync::pnl::PNL)?,
-            operators: store.catalog_stats()?.operators,
-            alphas_synced_until: store.meta(pw_sync::HIGH_WATER_KEY)?,
-            jobs: sync_tasks(&store, 30)?,
-            runner: self.data().status(),
-        })
+        let runner = self.data().status();
+        tokio::task::spawn_blocking(move || {
+            let mut jobs = sync_tasks(&store, 30)?;
+            for job in &mut jobs {
+                if let Some(checkpoint) = job.checkpoint.as_object_mut()
+                    && let Some(pending) = checkpoint.remove("pnlPending")
+                    && let Some(pending) = pending.as_array()
+                {
+                    checkpoint.insert("pnlPendingCount".into(), serde_json::json!(pending.len()));
+                }
+            }
+            Ok(DataOverview {
+                access: store.access()?,
+                access_fetched_at: store.access_fetched_at()?,
+                scopes: store.scope_status()?,
+                alphas: store.alpha_count()?,
+                statuses: store.alpha_statuses()?,
+                pnl: store.series_coverage(pw_sync::pnl::PNL)?,
+                operators: store.catalog_stats()?.operators,
+                alphas_synced_until: store.meta(pw_sync::HIGH_WATER_KEY)?,
+                jobs,
+                runner,
+            })
+        }).await.map_err(|e| invalid(e.to_string()))?
     }
 
     /// Queues a sync job (or returns the one already queued for it); the runner picks it up.

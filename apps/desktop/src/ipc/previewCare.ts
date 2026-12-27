@@ -4,7 +4,7 @@
 
 import type { Api, BackupInfo, BackupKind, BackupPolicy, CleanupPolicy, CleanupReport, DataCare, ExportKind, TagState } from './types';
 
-type CareApi = Pick<Api, 'dataCare' | 'backupNow' | 'backupPolicySet' | 'backupDelete' | 'cleanupGet' | 'cleanupSet' | 'cleanupNow' | 'keepAwakeGet' | 'keepAwakeSet' | 'backupRestore' | 'exportData' | 'revealFile' | 'tagState' | 'tagSet' | 'dataMove' | 'appRestart'>;
+type CareApi = Pick<Api, 'dataCare' | 'backupNow' | 'backupPolicySet' | 'backupDelete' | 'cleanupGet' | 'cleanupSet' | 'cleanupNow' | 'deleteLocalSimulations' | 'keepAwakeGet' | 'keepAwakeSet' | 'backupRestore' | 'exportData' | 'revealFile' | 'tagState' | 'tagSet' | 'dataMove' | 'appRestart'>;
 
 const DAY = 86_400_000;
 const FOLDER = '/home/you/.local/share/pitwall';
@@ -29,6 +29,7 @@ export function previewCare(gate: () => void): CareApi {
   let awake = true;
   let cleanup: CleanupPolicy = { enabled: true, minSharpe: 1, olderThanDays: 3 };
   let unpromising = 184;
+  let localSimulations = 280;
   let lastCleanup: CleanupReport | null = { alphas: 96, removed: [['daily PnL and other series', 96], ['submission checks', 812], ['API call log', 4120]], at: now - 9 * 3_600_000 };
   const prune = () => {
     const autos = sorted().filter((b) => b.kind === 'auto').slice(policy.keep);
@@ -98,19 +99,26 @@ export function previewCare(gate: () => void): CareApi {
     },
     async cleanupGet() {
       gate();
-      return { policy: cleanup, last: lastCleanup, unpromising };
+      return { policy: cleanup, last: lastCleanup, unpromising, localSimulations };
     },
     async cleanupSet(p) {
       gate();
       cleanup = { ...p };
-      unpromising = Math.round(184 * (p.minSharpe / 1) * (3 / Math.max(1, p.olderThanDays)));
-      return { policy: cleanup, last: lastCleanup, unpromising };
+      unpromising = Math.min(localSimulations, Math.round(184 * p.minSharpe * (3 / Math.max(1, p.olderThanDays))));
+      return { policy: cleanup, last: lastCleanup, unpromising, localSimulations };
     },
     async cleanupNow() {
       gate();
       lastCleanup = { alphas: unpromising, removed: [['daily PnL and other series', unpromising]], at: Date.now() };
       unpromising = 0;
       return lastCleanup;
+    },
+    async deleteLocalSimulations() {
+      gate();
+      const deleted = localSimulations;
+      localSimulations = 0;
+      unpromising = 0;
+      return deleted;
     },
     async backupDelete(name) {
       gate();

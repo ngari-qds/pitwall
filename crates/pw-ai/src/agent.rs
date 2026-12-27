@@ -34,6 +34,11 @@ pub struct AgentSpec {
 /// Runs the tools an agent calls. Errors go back to the model as tool errors.
 #[async_trait]
 pub trait ToolHost: Send + Sync {
+    /// Opt in only when independent calls can run concurrently without changing their meaning.
+    fn independent(&self, _name: &str) -> bool {
+        false
+    }
+
     async fn call(&self, name: &str, input: &Value) -> Result<Value, String>;
 }
 
@@ -116,6 +121,23 @@ fn preview(s: &str) -> String {
     s.chars().take(PREVIEW).collect()
 }
 
+async fn tool_result(host: &dyn ToolHost, spec: &AgentSpec, call: (&str, &str, &Value), spent: bool) -> Part {
+    let (id, name, input) = call;
+    let outcome = match spec.tools.iter().find(|tool| tool.name == name) {
+        _ if spent => Err(NO_ROUNDS_LEFT.to_string()),
+        None => Err(format!("{name} is not one of your tools")),
+        Some(tool) => match schema::validate(&tool.input_schema, input) {
+            Err(e) => Err(format!("invalid input: {e}")),
+            Ok(()) => host.call(name, input).await,
+        },
+    };
+    let (content, is_error) = match outcome {
+        Ok(value) => (value.to_string(), false),
+        Err(error) => (error, true),
+    };
+    Part::ToolResult { id: id.into(), content, is_error }
+}
+
 /// Runs `spec` on `input` with `model`.
 pub async fn run(
     provider: &dyn Provider,
@@ -142,14 +164,22 @@ pub async fn run(
     let mut rounds = 0usize;
     let mut repairs = 0;
     let mut last_preview = preview(input);
+    let call_limit = spec.max_tool_rounds.saturating_add(4);
     loop {
+        if calls as usize >= call_limit {
+            return Err(AiError::Invalid("Model did not finish within the request limit".into()));
+        }
+        let remaining = spec.token_budget.saturating_sub(usage.total());
+        if remaining == 0 {
+            return Err(AiError::Budget(spec.token_budget));
+        }
         let request = ChatRequest {
             model: model.id.clone(),
             system: system.clone(),
             turns: turns.clone(),
             tools: spec.tools.clone(),
             output_schema: searching.is_none().then(|| spec.output_schema.clone()),
-            max_tokens: spec.max_tokens,
+            max_tokens: spec.max_tokens.min(u32::try_from(remaining).unwrap_or(u32::MAX)),
             effort: Some(spec.effort),
             thinking: spec.thinking,
             web_search: searching,
@@ -206,32 +236,35 @@ pub async fn run(
                         spec.max_tool_rounds
                     )));
                 }
-                let mut results = Vec::new();
-                let mut names = Vec::new();
-                for part in &resp.parts {
-                    let Part::ToolCall { id, name, input } = part else {
-                        continue;
-                    };
-                    tool_calls += 1;
-                    names.push(name.clone());
-                    let outcome = match spec.tools.iter().find(|t| &t.name == name) {
-                        _ if spent => Err(NO_ROUNDS_LEFT.to_string()),
-                        None => Err(format!("{name} is not one of your tools")),
-                        Some(tool) => match schema::validate(&tool.input_schema, input) {
-                            Err(e) => Err(format!("invalid input: {e}")),
-                            Ok(()) => host.call(name, input).await,
-                        },
-                    };
-                    let (content, is_error) = match outcome {
-                        Ok(v) => (v.to_string(), false),
-                        Err(e) => (e, true),
-                    };
-                    results.push(Part::ToolResult {
-                        id: id.clone(),
-                        content,
-                        is_error,
-                    });
+                let call_parts: Vec<_> = resp.parts.iter().filter_map(|part| {
+                    match part {
+                        Part::ToolCall { id, name, input } => Some((id.as_str(), name.as_str(), input)),
+                        _ => None,
+                    }
+                }).collect();
+                let mut results = Vec::with_capacity(call_parts.len() + 1);
+                let mut remaining_calls = call_parts.as_slice();
+                while let Some((first, rest)) = remaining_calls.split_first() {
+                    let run = |call| tool_result(host, spec, call, spent);
+                    match remaining_calls {
+                        [a, b, c, rest @ ..] if !spent && [a, b, c].iter().all(|call| host.independent(call.1)) => {
+                            let (a, b, c) = tokio::join!(run(*a), run(*b), run(*c));
+                            results.extend([a, b, c]);
+                            remaining_calls = rest;
+                        }
+                        [a, b, rest @ ..] if !spent && host.independent(a.1) && host.independent(b.1) => {
+                            let (a, b) = tokio::join!(run(*a), run(*b));
+                            results.extend([a, b]);
+                            remaining_calls = rest;
+                        }
+                        _ => {
+                            results.push(run(*first).await);
+                            remaining_calls = rest;
+                        }
+                    }
                 }
+                tool_calls += call_parts.len() as u32;
+                let names: Vec<_> = call_parts.iter().map(|call| call.1).collect();
                 if rounds >= spec.max_tool_rounds {
                     results.push(Part::text(NO_ROUNDS_LEFT));
                 }
@@ -269,9 +302,14 @@ pub async fn run(
                     }
                     Err(e) if repairs == 0 => {
                         repairs += 1;
-                        turns.push(resp.turn());
+                        turns.push(Turn {
+                            role: Role::Assistant,
+                            parts: vec![Part::text(text.chars().take(6_000).collect::<String>())],
+                            raw: None,
+                        });
+                        let issue = preview(&e.to_string());
                         let ask = format!(
-                            "That answer does not follow the schema ({e}). Reply again with only the corrected JSON object."
+                            "The answer failed schema validation ({issue}). Return the corrected JSON object using the available evidence."
                         );
                         last_preview = preview(&ask);
                         turns.push(Turn::user(ask));

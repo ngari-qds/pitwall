@@ -8,7 +8,7 @@ export function AccentRule({ className }: { className?: string }) {
 
 export function SectionHeading({ title, eyebrow, action, as: Tag = 'h2', className }: { title: ReactNode; eyebrow?: ReactNode; action?: ReactNode; as?: 'h1' | 'h2' | 'h3'; className?: string }) {
   return (
-    <div className={cn('ah flex items-end justify-between gap-4', className)}>
+    <div className={cn('ah pw-section-heading flex flex-wrap items-end justify-between gap-3', className)}>
       <div>
         <AccentRule />
         <Tag className="font-display text-4xl font-bold uppercase leading-none tracking-wide text-hi">{title}</Tag>
@@ -26,13 +26,13 @@ export const PageHeaderExtra = createContext<ReactNode>(null);
 export function PageHeader({ title, subtitle, actions, className }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode; className?: string }) {
   const extra = useContext(PageHeaderExtra);
   return (
-    <div className={cn('ah flex flex-col gap-2 md:flex-row md:items-end md:justify-between', className)}>
+    <div className={cn('ah pw-page-header flex min-w-0 shrink-0 flex-col gap-2 md:flex-row md:items-center md:justify-between', className)}>
       <div className="min-w-0 md:flex-1">
         <h1 className="font-display text-3xl font-extrabold uppercase leading-none text-hi">{title}</h1>
-        {subtitle ? <p className="mt-1 truncate font-body text-[11px] uppercase tracking-widest text-lo">{subtitle}</p> : null}
+        {subtitle ? <p className="mt-1 font-body text-xs leading-snug text-lo">{subtitle}</p> : null}
       </div>
       {actions || extra ? (
-        <div className="flex flex-wrap items-center gap-2 md:shrink-0 md:flex-nowrap md:justify-end">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 md:justify-end">
           {actions}
           {extra}
         </div>

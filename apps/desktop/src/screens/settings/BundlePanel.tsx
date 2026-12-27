@@ -71,7 +71,7 @@ export function BundlePanel() {
   }
 
   return (
-    <Card className="mt-6 max-w-2xl p-5">
+    <Card className="w-full min-w-0 p-3">
       <p className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">Templates & settings</p>
       <p className="mt-1 text-sm text-md">
         One file with your templates, rulebook edits and settings (methods, budget, digest, concurrency, alpha tag, AI choices, what each screen remembers). API keys and your password are never in it.

@@ -188,16 +188,17 @@ fn book(rng: &mut Rng, usage: &HashMap<String, usize>, has: &dyn Fn(&str) -> boo
 /// correlation with itself (1.0). A reducer must drop that diagonal first, or `reduce_max` is
 /// always 1 (so `1 - reduce_max` is a dead 0) and `reduce_avg` is biased toward 1 — both describe
 /// the alpha as maximally crowded. `if_else(c == 1.0, nan, c)` removes the diagonal and the reduce
-/// operators then ignore the nan, so the weight reflects only the peer correlations. if_else is
+/// operators then ignore the nan. This also masks exact duplicate peers. The squared-correlation
+/// sum in the classic forms instead subtracts only the diagonal contribution. if_else is
 /// required for either reducer; without it there is no correct self_corr diversification here (the
 /// peer and risk ingredients still spread the combo).
 fn diversify(rng: &mut Rng, has: &dyn Fn(&str) -> bool) -> Option<String> {
-    if !has("if_else") {
+    if !has("if_else") || !has("self_corr") || !has("max") {
         return None;
     }
     let w = window(rng);
     let peers = format!("if_else(self_corr(s.returns, {w}) == 1.0, nan, self_corr(s.returns, {w}))");
-    if rng.below(2) == 0 && has("reduce_max") {
+    if has("reduce_max") && (!has("reduce_avg") || rng.below(2) == 0) {
         Some(format!("max(1 - reduce_max({peers}), 0)"))
     } else if has("reduce_avg") {
         Some(format!("max(1 - reduce_avg({peers}), 0)"))
@@ -206,30 +207,13 @@ fn diversify(rng: &mut Rng, has: &dyn Fn(&str) -> bool) -> Option<String> {
     }
 }
 
-/// Peer-relative reducers a combo may centre an alpha against the others with (least used first).
-const PEER_REDUCERS: &[&str] = &["reduce_avg", "reduce_sum"];
-
-/// A peer ingredient: an alpha that stands out from the others on a reduce-op measure weighs more.
-/// Built from reduce_* operators (never a group operator), so it adds a different, cross-alpha
-/// mechanism to the combo and spreads generation over more reduce operators.
-fn peer(rng: &mut Rng, usage: &HashMap<String, usize>, has: &dyn Fn(&str) -> bool) -> Option<String> {
-    let x = SIGNED[rng.below(SIGNED.len())];
-    let w = window(rng);
-    let reducer = least(rng, PEER_REDUCERS, |r| r, usage, has)?;
-    Some(match *reducer {
-        // Its share of the peers' total upside: a bigger slice weighs more.
-        "reduce_sum" => format!("max(ts_ir({x}, {w}), 0) / (reduce_sum(max(ts_ir({x}, {w}), 0)) + 0.0001)"),
-        // How far above the peer average it stands on the same signal.
-        _ => format!("max(ts_ir({x}, {w}) - reduce_avg(ts_ir({x}, {w})), 0)"),
-    })
-}
-
 /// The forms BRAIN's SuperAlpha documentation recommends, written in one line.
 fn classic(rng: &mut Rng) -> (String, &'static str) {
     let w = window(rng);
     let w2 = window(rng);
     let head = "s = generate_stats(alpha); r = s.returns; ";
-    match rng.below(8) {
+    let size = if crate::features::is_enabled("advanced-alpha") { 15 } else { 11 };
+    match rng.below(size) {
         0 => (format!("{head}1 / (ts_std_dev(r, {w}) + 0.0001)"), "invvol"),
         1 => (
             format!("{head}1 / (ts_std_dev(min(r, 0), {w}) + 0.0001)"),
@@ -261,6 +245,34 @@ fn classic(rng: &mut Rng) -> (String, &'static str) {
             format!("{head}rank(ts_ir(r, {w})) / (ts_std_dev(r, {w2}) + 0.0001)"),
             "rankir",
         ),
+        7 => (
+            format!("{head}c = self_corr(r, {w}); 1 / (1 + max(reduce_sum(c * c) - 1, 0))"),
+            "squared-peer-correlation",
+        ),
+        8 => (
+            format!("{head}max(ts_mean(r, {w}), 0) / (ts_std_dev(min(r, 0), {w}) + 0.0001)"),
+            "downside-adjusted-return",
+        ),
+        9 => (
+            format!("{head}ts_mean(r > 0, {w}) / (ts_std_dev(r, {w}) + 0.0001)"),
+            "risk-scaled-hit-rate",
+        ),
+        10 if size > 11 => (
+            format!("{head}1 / (0.0001 + max(ts_std_dev(r, {w}), ts_std_dev(r, {w2})))"),
+            "conservative-multihorizon-volatility",
+        ),
+        11 => (
+            format!("{head}max(min(ts_ir(r, {w}), ts_ir(r, {w2})), 0) / (0.0001 + ts_std_dev(r, {w2}))"),
+            "persistent-risk-adjusted-return",
+        ),
+        12 => (
+            format!("{head}c = self_corr(r, {w}); d = self_corr(r, {w2}); 1 / (1 + max(max(reduce_sum(c * c), reduce_sum(d * d)) - 1, 0))"),
+            "multihorizon-peer-crowding",
+        ),
+        13 => (
+            format!("{head}ts_mean(max(r, 0), {w}) / (0.0001 + ts_mean(abs(min(r, 0)), {w}))"),
+            "gain-loss-ratio",
+        ),
         _ => (
             format!("{head}1 / ((1 + abs(ts_mean(s.drawdown, {w}))) * (ts_std_dev(r, {w2}) + 0.0001))"),
             "drawdown",
@@ -275,15 +287,20 @@ pub fn combo(
     usage: &HashMap<String, usize>,
     has: &dyn Fn(&str) -> bool,
 ) -> Option<(String, String)> {
+    if !has("generate_stats") {
+        return None;
+    }
     // A third are the documented forms; the rest are programs of ingredients.
     if rng.below(3) == 0 {
         let (c, k) = classic(rng);
-        return Some((c, format!("classic:{k}")));
+        if crate::dossier::operators_used(&c).iter().all(|op| has(op)) {
+            return Some((c, format!("classic:{k}")));
+        }
     }
     let n = 1 + rng.below(3); // one, two or three ingredients
     let mut kinds: Vec<&'static str> = Vec::new();
     let mut parts: Vec<String> = Vec::new();
-    let menu: [&'static str; 5] = ["tilt", "risk", "book", "diversify", "peer"];
+    let menu = ["tilt", "risk", "book", "diversify"];
     let mut tries = 0;
     while parts.len() < n && tries < 20 {
         tries += 1;
@@ -295,7 +312,6 @@ pub fn combo(
             "tilt" => tilt(rng, usage, has),
             "risk" => risk(rng, usage, has),
             "book" => book(rng, usage, has),
-            "peer" => peer(rng, usage, has),
             _ => diversify(rng, has),
         };
         if let Some(p) = made {
@@ -307,7 +323,7 @@ pub fn combo(
         return None;
     }
     // A single tilt is scaled by risk, so a weight never just follows recent luck.
-    if parts.len() == 1 && kinds[0] == "tilt" {
+    if parts.len() == 1 && kinds[0] == "tilt" && has("ts_std_dev") {
         let w = window(rng);
         let text = format!(
             "s = generate_stats(alpha); {} / (ts_std_dev(s.returns, {w}) + 0.0001)",
@@ -333,6 +349,50 @@ pub fn combo(
     Some((text, format!("mix:{}", kinds.join("+"))))
 }
 
+/// Generated reducers must operate on correlation data, including through prior assignments.
+pub fn correlation_reducers(expression: &str) -> bool {
+    use pw_fx::ast::{Expr, ExprKind, StmtKind};
+    fn uses_correlation(expr: &Expr, bindings: &HashSet<String>) -> bool {
+        let mut found = false;
+        expr.walk(&mut |node| {
+            found |= node.call_name() == Some("self_corr")
+                || matches!(&node.kind, ExprKind::Ident(id) if bindings.contains(id));
+        });
+        found
+    }
+
+    let parsed = pw_fx::parse(expression);
+    let mut bindings = HashSet::new();
+    for statement in &parsed.program.stmts {
+        let (expr, binding) = match &statement.kind {
+            StmtKind::Assign { name, value } => (value, Some(&name.name)),
+            StmtKind::Expr(value) => (value, None),
+            StmtKind::Error => return false,
+        };
+        let mut valid = true;
+        expr.walk(&mut |node| {
+            if let ExprKind::Call { callee, args } = &node.kind
+                && callee.name.starts_with("reduce_")
+            {
+                valid &= args
+                    .first()
+                    .is_some_and(|arg| uses_correlation(&arg.value, &bindings));
+            }
+        });
+        if !valid {
+            return false;
+        }
+        if let Some(name) = binding {
+            if uses_correlation(expr, &bindings) {
+                bindings.insert(name.clone());
+            } else {
+                bindings.remove(name);
+            }
+        }
+    }
+    true
+}
+
 /// New combos not written before (by skeleton), at most `want`, each compiling as a combo with the
 /// account's operators when `check` is given.
 pub fn fresh(
@@ -351,13 +411,58 @@ pub fn fresh(
         let Some((c, kind)) = combo(rng, &usage, has) else {
             continue;
         };
-        if c.contains("turnover") || !seen.insert(skeleton(&c)) || !check(&c) {
+        if c.contains("turnover") || !correlation_reducers(&c) || !check(&c) || !seen.insert(skeleton(&c)) {
             continue;
         }
         for op in crate::dossier::operators_used(&c) {
             *usage.entry(op).or_default() += 4;
         }
         out.push((c, kind));
+    }
+    out
+}
+
+/// Correlation-aware weights with independent time-series quality and risk ingredients.
+pub fn fresh_diversifying(
+    rng: &mut Rng,
+    want: usize,
+    used: &[String],
+    has: &dyn Fn(&str) -> bool,
+    check: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    if !has("generate_stats") || !has("self_corr") {
+        return Vec::new();
+    }
+    let mut seen: HashSet<_> = used.iter().map(|combo| skeleton(combo)).collect();
+    let mut usage = usage(used.iter().map(String::as_str));
+    let mut out = Vec::new();
+    for i in 0..want * 60 {
+        let diversity = if i % 3 == 0 && has("reduce_sum") && has("max") {
+            let short = [63, 126, 189][rng.below(3)];
+            let long = [252, 378, 504][rng.below(3)];
+            Some(format!("1 / (1 + max(max(reduce_sum(self_corr(s.returns, {short}) * self_corr(s.returns, {short})), reduce_sum(self_corr(s.returns, {long}) * self_corr(s.returns, {long}))) - 1, 0))"))
+        } else {
+            diversify(rng, has)
+        };
+        let (Some(diversity), Some(risk), Some(quality)) =
+            (diversity, risk(rng, &usage, has), tilt(rng, &usage, has))
+        else { continue };
+        let joined = match i % 3 {
+            0 => "0.001 + diversity * risk * quality",
+            1 => "risk * (0.001 + diversity * (1 + quality))",
+            _ => "0.001 + diversity * (risk + quality) / 2",
+        };
+        let text = format!("s = generate_stats(alpha); diversity = {diversity}; risk = {risk}; quality = {quality}; {joined}");
+        let operators = crate::dossier::operators_used(&text);
+        if operators.iter().all(|op| has(op) && !crate::opref::blacklisted(op))
+            && correlation_reducers(&text) && check(&text) && seen.insert(skeleton(&text))
+        {
+            for op in operators {
+                *usage.entry(op).or_default() += 4;
+            }
+            out.push(text);
+            if out.len() >= want { break; }
+        }
     }
     out
 }
@@ -377,6 +482,33 @@ mod tests {
             skeleton("ts_ir(s.returns, 63)")
         );
         assert_eq!(skeleton("ts_rank2(x, 5)"), "ts_rank2(x,#)");
+    }
+
+    #[test]
+    fn advanced_lab_weights_compile_and_use_correlation_risk_and_quality() {
+        let check = |text: &str| pw_fx::check(text, &pw_fx::NoCatalog, &pw_fx::CheckOptions {
+            scope: pw_fx::Scope::Combo,
+            ..Default::default()
+        }).is_simulatable();
+        let mut rng = Rng::new(27);
+        let weights = fresh_diversifying(&mut rng, 10, &[], &|_| true, &check);
+        assert_eq!(weights.len(), 10);
+        assert!(weights.iter().all(|text| check(text) && correlation_reducers(text)
+            && text.contains("self_corr") && text.contains("risk =") && text.contains("quality =")));
+        assert!(weights.iter().any(|text| text.contains("reduce_sum")));
+        let mut rng = Rng::new(27);
+        let another = fresh_diversifying(&mut rng, 10, &weights, &|_| true, &check);
+        assert!(another.iter().all(|text| !weights.iter().any(|old| skeleton(text) == skeleton(old))));
+    }
+
+    #[test]
+    fn generated_reducers_require_a_correlation_input() {
+        assert!(correlation_reducers(
+            "s = generate_stats(alpha); c = self_corr(s.returns, 252); reduce_max(if_else(c == 1, nan, c))"
+        ));
+        assert!(!correlation_reducers(
+            "s = generate_stats(alpha); c = self_corr(s.returns, 252); reduce_avg(ts_ir(s.returns, 252))"
+        ));
     }
 
     #[test]

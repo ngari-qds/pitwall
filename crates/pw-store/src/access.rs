@@ -2,6 +2,8 @@
 //! the catalog is stored for each scope. Nothing here is assumed: an account sees only its own
 //! regions, delays, universes and neutralizations.
 
+use std::collections::HashMap;
+
 use pw_brain::SettingsSchema;
 use rusqlite::params;
 use serde::Serialize;
@@ -165,6 +167,23 @@ impl Store {
             }
         }
         let conn = self.read();
+        // The normalized predicates in the per-scope form cannot use alpha_by_scope.
+        // Group once so opening Data does not rescan the entire alpha mirror for every scope.
+        let mut alpha_stmt = conn.prepare(
+            "SELECT upper(COALESCE(a.instrument_type, 'EQUITY')), upper(a.region), a.delay, upper(a.universe),
+                    COUNT(*), COUNT(s.alpha_id)
+             FROM alpha a LEFT JOIN alpha_series s ON s.alpha_id = a.alpha_id AND s.name = 'pnl'
+             WHERE a.region IS NOT NULL AND a.delay IS NOT NULL AND a.universe IS NOT NULL
+             GROUP BY 1, 2, 3, 4",
+        )?;
+        let alpha_counts = alpha_stmt
+            .query_map([], |r| {
+                Ok((
+                    (r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?),
+                    (r.get::<_, i64>(4)?, r.get::<_, i64>(5)?),
+                ))
+            })?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
         let mut out = Vec::new();
         for scope in scopes {
             let p = params![scope.instrument_type, scope.region, scope.delay, scope.universe];
@@ -188,14 +207,10 @@ impl Store {
             let categories = stmt
                 .query_map(p, |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            let (alphas, with_pnl): (i64, i64) = conn.query_row(
-                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN s.alpha_id IS NULL THEN 0 ELSE 1 END), 0)
-                 FROM alpha a LEFT JOIN alpha_series s ON s.alpha_id = a.alpha_id AND s.name = 'pnl'
-                 WHERE upper(COALESCE(a.instrument_type, 'EQUITY')) = ?1 AND upper(a.region) = ?2 AND a.delay = ?3
-                   AND upper(a.universe) = ?4",
-                p,
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
+            let (alphas, with_pnl) = alpha_counts
+                .get(&(scope.instrument_type.clone(), scope.region.clone(), i64::from(scope.delay), scope.universe.clone()))
+                .copied()
+                .unwrap_or_default();
             out.push(ScopeStatus {
                 label: scope.label(),
                 scope,
@@ -249,7 +264,22 @@ mod tests {
             vec!["COUNTRY"]
         );
         assert_eq!(s.settings_schema().unwrap().unwrap(), schema);
-        assert_eq!(s.scope_status().unwrap().len(), 2);
+        s.tx(|tx| {
+            tx.execute_batch(
+                "INSERT INTO alpha (alpha_id, instrument_type, region, delay, universe, raw_json, synced_at) VALUES
+                    ('legacy', NULL, 'eur', 1, 'top1200', '{}', 0),
+                    ('current', 'EQUITY', 'EUR', 1, 'TOP1200', '{}', 0),
+                    ('other', 'FUTURES', 'EUR', 1, 'TOP1200', '{}', 0);
+                 INSERT INTO alpha_series (alpha_id, name, first_day, last_day, points, days, data, source, fetched_at)
+                    VALUES ('legacy', 'pnl', 1, 1, 1, zeroblob(4), zeroblob(8), 'test', 1),
+                           ('current', 'turnover', 1, 1, 1, zeroblob(4), zeroblob(8), 'test', 1);",
+            )?;
+            Ok(())
+        }).unwrap();
+        let scopes = s.scope_status().unwrap();
+        assert_eq!(scopes.len(), 2);
+        let covered = scopes.iter().find(|s| s.scope.universe == "TOP1200").unwrap();
+        assert_eq!((covered.alphas, covered.alphas_with_pnl), (2, 1));
         assert!(s.access_fetched_at().unwrap().is_some());
     }
 }

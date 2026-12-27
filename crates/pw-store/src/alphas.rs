@@ -137,6 +137,9 @@ pub struct AlphaFilter {
     pub delay: Option<i64>,
     pub universe: Option<String>,
     pub status: Option<String>,
+    pub submitted_only: bool,
+    pub submitted_from: Option<String>,
+    pub submitted_through: Option<String>,
     pub family_hash: Option<String>,
     pub min_sharpe: Option<f64>,
     pub min_fitness: Option<f64>,
@@ -263,6 +266,11 @@ fn kind_name(a: &Alpha) -> Option<String> {
 fn upsert_one(tx: &Transaction<'_>, a: &Alpha, hashes: Option<&CodeHashes>, now: i64) -> Result<()> {
     let s = a.settings.as_ref();
     let code = |c: &Option<pw_brain::Code>| c.as_ref().and_then(|c| c.code.clone());
+    let mut raw = serde_json::to_value(a).map_err(|e| crate::StoreError::Invalid(e.to_string()))?;
+    if let Some(count) = a.operator_count() {
+        if !raw["regular"].is_object() { raw["regular"] = serde_json::json!({}); }
+        raw["regular"]["operatorCount"] = serde_json::json!(count);
+    }
     tx.execute(
         "INSERT INTO alpha (alpha_id, type, instrument_type, region, delay, universe, neutralization, language,
             settings_json, code, selection, combo, canonical_hash, family_hash, status, date_created,
@@ -272,14 +280,23 @@ fn upsert_one(tx: &Transaction<'_>, a: &Alpha, hashes: Option<&CodeHashes>, now:
          ON CONFLICT (alpha_id) DO UPDATE SET
             type = excluded.type, instrument_type = excluded.instrument_type, region = excluded.region,
             delay = excluded.delay, universe = excluded.universe, neutralization = excluded.neutralization,
-            language = excluded.language, settings_json = excluded.settings_json, code = excluded.code,
-            selection = excluded.selection, combo = excluded.combo,
+            language = COALESCE(excluded.language, alpha.language), settings_json = excluded.settings_json,
+            code = COALESCE(excluded.code, alpha.code), selection = COALESCE(excluded.selection, alpha.selection),
+            combo = COALESCE(excluded.combo, alpha.combo),
             canonical_hash = COALESCE(excluded.canonical_hash, alpha.canonical_hash),
             family_hash = COALESCE(excluded.family_hash, alpha.family_hash),
             status = excluded.status, date_created = excluded.date_created,
-            date_submitted = excluded.date_submitted, os_start_date = excluded.os_start_date,
+            date_submitted = COALESCE(excluded.date_submitted, alpha.date_submitted), os_start_date = excluded.os_start_date,
             name = excluded.name, color = excluded.color, category = excluded.category,
-            tags_json = excluded.tags_json, raw_json = excluded.raw_json, synced_at = excluded.synced_at",
+            tags_json = excluded.tags_json, raw_json = CASE
+                WHEN json_extract(excluded.raw_json, '$.regular.operatorCount') IS NULL
+                     AND json_extract(alpha.raw_json, '$.regular.operatorCount') IS NOT NULL
+                     AND (excluded.code IS NULL OR excluded.code = alpha.code)
+                THEN json_patch(excluded.raw_json, json_object('regular',
+                    json_patch(CASE WHEN json_type(excluded.raw_json, '$.regular') = 'object'
+                                    THEN json_extract(excluded.raw_json, '$.regular') ELSE '{}' END,
+                        json_object('operatorCount', json_extract(alpha.raw_json, '$.regular.operatorCount')))))
+                ELSE excluded.raw_json END, synced_at = excluded.synced_at",
         params![
             a.id,
             kind_name(a),
@@ -303,7 +320,7 @@ fn upsert_one(tx: &Transaction<'_>, a: &Alpha, hashes: Option<&CodeHashes>, now:
             a.color,
             a.category,
             to_json(&a.tags)?,
-            to_json(a)?,
+            to_json(&raw)?,
             now
         ],
     )?;
@@ -509,8 +526,8 @@ impl Store {
         sql.push_str(match f.order {
             AlphaOrder::Newest => " ORDER BY a.date_created DESC, a.alpha_id",
             AlphaOrder::Oldest => " ORDER BY a.date_created ASC, a.alpha_id",
-            AlphaOrder::SharpeDesc => " ORDER BY m.sharpe IS NULL, m.sharpe DESC, a.alpha_id",
-            AlphaOrder::FitnessDesc => " ORDER BY m.fitness IS NULL, m.fitness DESC, a.alpha_id",
+            AlphaOrder::SharpeDesc => " ORDER BY m.sharpe IS NULL, m.sharpe DESC, m.fitness IS NULL, m.fitness DESC, m.turnover IS NULL, m.turnover ASC, a.date_created DESC, a.alpha_id",
+            AlphaOrder::FitnessDesc => " ORDER BY m.fitness IS NULL, m.fitness DESC, m.sharpe IS NULL, m.sharpe DESC, m.turnover IS NULL, m.turnover ASC, a.date_created DESC, a.alpha_id",
         });
         sql.push_str(&format!(
             " LIMIT {} OFFSET {}",
@@ -747,6 +764,9 @@ impl Store {
 /// The filter's conditions (after `WHERE 1 = 1`) and their arguments, for listing and counting.
 fn alpha_conditions(f: &AlphaFilter) -> Result<(String, Vec<SqlValue>)> {
     let mut sql = String::new();
+    if f.submitted_only {
+        sql.push_str(" AND NULLIF(a.date_submitted, '') IS NOT NULL");
+    }
     let mut args: Vec<SqlValue> = Vec::new();
     let mut push = |clause: &str, v: SqlValue| {
         args.push(v);
@@ -770,6 +790,12 @@ fn alpha_conditions(f: &AlphaFilter) -> Result<(String, Vec<SqlValue>)> {
     }
     if let Some(v) = &f.status {
         push(" AND a.status = ?", SqlValue::Text(v.clone()));
+    }
+    if let Some(v) = &f.submitted_from {
+        push(" AND substr(a.date_submitted, 1, 10) >= ?", SqlValue::Text(v.clone()));
+    }
+    if let Some(v) = &f.submitted_through {
+        push(" AND substr(a.date_submitted, 1, 10) <= ?", SqlValue::Text(v.clone()));
     }
     if let Some(v) = &f.family_hash {
         push(" AND a.family_hash = ?", SqlValue::Text(v.clone()));

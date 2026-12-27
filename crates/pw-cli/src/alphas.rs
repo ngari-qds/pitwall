@@ -473,6 +473,7 @@ pub async fn run(env: &Env, cmd: &AlphasCommand) -> Result<Outcome, Outcome> {
                 },
                 limit: Some(*limit),
                 offset: None,
+                ..Default::default()
             };
             let rows = ctx.store.alphas(&filter).map_err(|e| failure(e.into()))?;
             let num = |v: Option<f64>, d: usize| v.map_or_else(|| "—".to_string(), |x| format!("{x:.d$}"));

@@ -1,7 +1,7 @@
 //! Missions, campaigns, candidates, the funnel trail, the journal and bandit posteriors
 //! (docs/AUTOMATION.md). The spec and plan contents are owned by `pw-auto`; here they are JSON.
 //!
-//! Deleting: a draft goes outright; anything that ran goes to the trash (`deleted_at`) and can be
+//! Deleting: a mission goes to the trash (`deleted_at`) and can be
 //! restored until it is purged. A purge removes the campaign, its candidates, gate records,
 //! journal and bandit state. Trials are never deleted: they keep a `trial_campaign` label naming
 //! the campaign.
@@ -469,30 +469,28 @@ impl Store {
             "UPDATE mission SET status = ?2, task_id = COALESCE(?3, task_id), updated_at = ?4,
                 started_at = CASE WHEN ?5 THEN COALESCE(started_at, ?4) ELSE started_at END,
                 finished_at = CASE WHEN ?6 THEN ?4 ELSE finished_at END
-             WHERE id = ?1",
+             WHERE id = ?1 AND deleted_at IS NULL AND (status <> 'stopped' OR ?2 = 'stopped')",
             params![id, status.as_str(), task_id, now, started, finished],
         )?;
         if n == 0 {
-            return Err(StoreError::NotFound(format!("mission {id}")));
+            self.mission(id)?;
         }
         Ok(())
     }
 
-    /// A draft is deleted outright; otherwise the mission goes to the trash.
+    /// Moves a mission to the trash, including a plan that has never been started.
     pub fn delete_mission(&self, id: &str) -> Result<()> {
-        let m = self.mission(id)?;
-        if m.status == RunStatus::Running {
-            return Err(StoreError::Refused(
-                "pause or stop the mission before deleting it".into(),
-            ));
-        }
-        if m.status == RunStatus::Draft && m.started_at.is_none() {
-            return self.purge_mission(id);
-        }
-        self.conn().execute(
-            "UPDATE mission SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1",
+        let changed = self.conn().execute(
+            "UPDATE mission SET deleted_at = COALESCE(deleted_at, ?2), updated_at = ?2
+             WHERE id = ?1 AND status NOT IN ('running', 'paused')",
             params![id, now_ms()],
         )?;
+        if changed == 0 {
+            self.mission(id)?;
+            return Err(StoreError::Refused(
+                "stop the mission before moving it to Trash".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -506,17 +504,23 @@ impl Store {
 
     /// Removes a mission and purges its campaigns. Trials stay.
     pub fn purge_mission(&self, id: &str) -> Result<()> {
-        let campaigns: Vec<String> = {
-            let conn = self.conn();
-            let mut stmt = conn.prepare("SELECT id FROM campaign WHERE mission_id = ?1")?;
-            stmt.query_map([id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?
-        };
-        for c in campaigns {
-            self.purge_campaign(&c)?;
-        }
-        self.conn().execute("DELETE FROM mission WHERE id = ?1", [id])?;
-        Ok(())
+        self.tx(|tx| {
+            let trashed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mission WHERE id = ?1 AND deleted_at IS NOT NULL)",
+                [id], |row| row.get(0),
+            )?;
+            if !trashed {
+                return Err(StoreError::Refused("move the mission to Trash before permanently deleting it".into()));
+            }
+            tx.execute(
+                "DELETE FROM task WHERE id IN (SELECT task_id FROM campaign WHERE mission_id = ?1)
+                    OR (kind = 'campaign' AND subject_id IN (SELECT id FROM campaign WHERE mission_id = ?1))",
+                [id],
+            )?;
+            tx.execute("DELETE FROM campaign WHERE mission_id = ?1", [id]).refusable()?;
+            tx.execute("DELETE FROM mission WHERE id = ?1", [id]).refusable()?;
+            Ok(())
+        })
     }
 
     // ── Campaigns ────────────────────────────────────────────────────────────────────────────────
@@ -699,11 +703,14 @@ impl Store {
             "UPDATE campaign SET status = ?2, stop_reason = COALESCE(?3, stop_reason), updated_at = ?4,
                 started_at = CASE WHEN ?5 THEN COALESCE(started_at, ?4) ELSE started_at END,
                 finished_at = CASE WHEN ?6 THEN ?4 ELSE finished_at END
-             WHERE id = ?1",
+             WHERE id = ?1 AND deleted_at IS NULL AND (status <> 'stopped' OR ?2 = 'stopped')
+               AND (?2 = 'stopped' OR NOT EXISTS (
+                   SELECT 1 FROM mission m WHERE m.id = campaign.mission_id
+                   AND (m.status = 'stopped' OR m.deleted_at IS NOT NULL)))",
             params![id, status.as_str(), stop_reason, now, started, finished],
         )?;
         if n == 0 {
-            return Err(StoreError::NotFound(format!("campaign {id}")));
+            self.campaign(id)?;
         }
         Ok(())
     }
@@ -1515,7 +1522,7 @@ mod tests {
     }
 
     #[test]
-    fn drafts_are_deleted_outright_and_arms_learn() {
+    fn drafts_can_be_restored_or_purged_from_trash_and_arms_learn() {
         let s = store();
         let m = s
             .create_mission("", "recommended", &json!({}), "recommender")
@@ -1532,9 +1539,63 @@ mod tests {
         s.reward_arm(&c, "a", false).unwrap();
         let arm = &s.arms(&c).unwrap()[0];
         assert_eq!((arm.alpha, arm.beta, arm.pulls, arm.rewards), (2.0, 2.0, 3, 1));
+        assert!(s.purge_mission(&m).is_err());
         s.delete_mission(&m).unwrap();
+        assert!(s.missions(false).unwrap().is_empty());
+        assert_eq!(s.missions(true).unwrap()[0].id, m);
+        s.restore_mission(&m).unwrap();
+        assert_eq!(s.missions(false).unwrap()[0].status, RunStatus::Draft);
+        s.delete_mission(&m).unwrap();
+        s.purge_mission(&m).unwrap();
+        assert!(s.missions(true).unwrap().is_empty());
         assert!(matches!(s.mission(&m), Err(StoreError::NotFound(_))));
         assert!(matches!(s.campaign(&c), Err(StoreError::NotFound(_))));
+    }
+
+    #[test]
+    fn stopped_mission_blocks_late_worker_writes_and_dispatch() {
+        use crate::tasks::{NewTask, TaskState};
+
+        let s = store();
+        let mission = s.create_mission("stop test", "asked", &json!({}), "rules").unwrap();
+        let campaign = s.create_campaign("test", "", "regular", Some(&mission), None, &json!({}), 1).unwrap();
+        s.set_mission_status(&mission, RunStatus::Running, None).unwrap();
+        s.set_campaign_status(&campaign, RunStatus::Running, None).unwrap();
+        let task = s.create_task(&NewTask {
+            kind: "campaign".into(), title: "test".into(), subject_id: Some(campaign.clone()),
+            ..NewTask::default()
+        }).unwrap();
+        s.set_campaign_task(&campaign, &task).unwrap();
+        s.claim_task_id(&task, "interrupted", -1).unwrap().unwrap();
+        s.conn().execute_batch(
+            "INSERT INTO expression (id, canonical_hash, family_hash, canonical_text, source_text, created_at)
+             VALUES ('e1', 'c', 'f', 'x', 'x', 1);
+             INSERT INTO trial (id, expression_id, settings_json, request_hash, kind, origin, created_at, updated_at)
+             VALUES ('t1', 'e1', '{}', 'r1', 'selection', 'auto', 1, 1);",
+        ).unwrap();
+        s.label_trial("t1", &campaign, "test", None).unwrap();
+        let job = s.enqueue("Regular", &["t1".into()], &json!([{}]), 0).unwrap();
+        s.set_mission_status(&mission, RunStatus::Stopped, None).unwrap();
+        assert!(s.recover_tasks().unwrap().is_empty());
+        assert!(s.heartbeat_task(&task, "interrupted", 100, None, None).is_err());
+        assert!(s.claim_next(now_ms()).unwrap().is_none());
+        s.set_mission_status(&mission, RunStatus::Completed, None).unwrap();
+        assert_eq!(s.mission(&mission).unwrap().status, RunStatus::Stopped);
+        s.set_campaign_status(&campaign, RunStatus::Stopped, None).unwrap();
+        s.set_campaign_status(&campaign, RunStatus::Running, None).unwrap();
+        assert_eq!(s.campaign(&campaign).unwrap().status, RunStatus::Stopped);
+        s.cancel_task(&task).unwrap();
+        assert!(s.retry_task(&task).is_err());
+        assert_eq!(s.task(&task).unwrap().state, TaskState::Cancelled);
+        assert_eq!(s.cancel_campaign_jobs(&campaign).unwrap(), 1);
+        assert_eq!(s.job(&job).unwrap().state, "cancelled");
+        s.delete_mission(&mission).unwrap();
+        s.restore_mission(&mission).unwrap();
+        assert_eq!(s.mission(&mission).unwrap().status, RunStatus::Stopped);
+        s.delete_mission(&mission).unwrap();
+        s.purge_mission(&mission).unwrap();
+        assert_eq!(s.campaign_trial_count(&campaign).unwrap(), 1);
+        assert!(s.task(&task).is_err());
     }
 }
 

@@ -38,6 +38,7 @@ export const CHANGE_TONE: Record<CatalogChange['kind'], 'success' | 'danger' | '
 
 function DatasetList({ cards, selected, onSelect }: { cards: DatasetCard[]; selected: string | null; onSelect: (id: string) => void }) {
   const [query, setQuery] = useState('');
+  const [datasetPage, setDatasetPage] = useState(0);
   const [category, setCategory] = useRemembered<string>('data.datasets.category', '');
   const [sort, setSort] = useRemembered<Sort>('data.datasets.sort', 'crowding');
   const [minValue, setMinValue] = useRemembered<string>('data.datasets.minValue', '');
@@ -61,14 +62,15 @@ function DatasetList({ cards, selected, onSelect }: { cards: DatasetCard[]; sele
           return b.newFields - a.newFields;
       }
     });
+  const page = Math.min(datasetPage, Math.max(0, Math.ceil(shown.length / 6) - 1));
   return (
-    <div className="grid gap-3">
+    <div className="grid gap-2">
       <div className="relative">
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-lo" aria-hidden="true" />
-        <Input className="pl-9" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search datasets" aria-label="Search datasets" />
+        <Input className="pl-9" value={query} onChange={(e) => { setQuery(e.target.value); setDatasetPage(0); }} placeholder="Search datasets" aria-label="Search datasets" />
       </div>
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_5rem] gap-2">
-        <NativeSelect value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Category">
+        <NativeSelect value={category} onChange={(e) => { setCategory(e.target.value); setDatasetPage(0); }} aria-label="Category">
           <option value="">Every category</option>
           {categories.map((c) => (
             <option key={c} value={c}>
@@ -85,8 +87,8 @@ function DatasetList({ cards, selected, onSelect }: { cards: DatasetCard[]; sele
         </NativeSelect>
         <Input type="number" step={0.1} value={minValue} onChange={(e) => setMinValue(e.target.value)} placeholder="value ≥" aria-label="Value score at least" title="Only datasets whose value score is at least this" />
       </div>
-      <ul className="grid max-h-[65vh] gap-2 overflow-y-auto pr-1">
-        {shown.map((c) => (
+      <ul className="grid gap-1">
+        {shown.slice(page * 6, (page + 1) * 6).map((c) => (
           <li key={c.id}>
             <button type="button" onClick={() => onSelect(c.id)} className={cn('ah-focus-ring grid w-full gap-1 border p-3 text-left', selected === c.id ? 'border-accent bg-accent/5' : 'border-border hover:border-border-hi')}>
               <span className="flex items-start justify-between gap-2">
@@ -109,8 +111,17 @@ function DatasetList({ cards, selected, onSelect }: { cards: DatasetCard[]; sele
         ))}
         {shown.length === 0 ? <li className="text-sm text-lo">No dataset matches.</li> : null}
       </ul>
+      {shown.length > 6 ? <Pages page={page} size={6} total={shown.length} onPage={setDatasetPage} /> : null}
     </div>
   );
+}
+
+function Pages({ page, size, total, onPage }: { page: number; size: number; total: number; onPage: (page: number) => void }) {
+  return <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-lo">
+    <Button size="sm" variant="ghost" disabled={!page} onClick={() => onPage(page - 1)}>Previous</Button>
+    <span>{page * size + 1}–{Math.min(total, (page + 1) * size)} of {total}</span>
+    <Button size="sm" variant="ghost" disabled={(page + 1) * size >= total} onClick={() => onPage(page + 1)}>Next</Button>
+  </div>;
 }
 
 const KINDS: FieldKindOfData[] = ['change', 'price', 'size', 'ratio', 'score', 'count', 'flag', 'level', 'timestamp', 'category'];
@@ -157,6 +168,8 @@ function ReadsAs({ p, onSet }: { p: FieldProfileView | undefined; onSet: (kind: 
 
 function FieldsTable({ page, scope }: { page: DatasetPage; scope: string }) {
   const [query, setQuery] = useState('');
+  const [fieldPage, setFieldPage] = useState(0);
+  const [fieldType, setFieldType] = useState('');
   const [mine, setMine] = useState<'all' | 'mine' | 'unused'>('all');
   const [open, setOpen] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<Map<string, FieldProfileView>>(new Map());
@@ -187,14 +200,18 @@ function FieldsTable({ page, scope }: { page: DatasetPage; scope: string }) {
     }
   };
   const q = query.trim().toLowerCase();
-  const rows = page.fields.filter((f) => (!q || `${f.id} ${f.description ?? ''}`.toLowerCase().includes(q)) && (mine === 'all' || (mine === 'mine' ? f.usage.alphas > 0 : f.usage.alphas === 0)));
+  const rows = page.fields.filter((f) => (!fieldType || f.kind.toUpperCase() === fieldType) && (!q || `${f.id} ${f.description ?? ''}`.toLowerCase().includes(q)) && (mine === 'all' || (mine === 'mine' ? f.usage.alphas > 0 : f.usage.alphas === 0)));
+  const shownPage = Math.min(fieldPage, Math.max(0, Math.ceil(rows.length / 12) - 1));
   return (
-    <div className="grid gap-3">
+    <div className="grid gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <Input className="min-w-0 flex-1 basis-48" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter fields" aria-label="Filter fields" />
+        <Input className="min-w-0 flex-1 basis-48" value={query} onChange={(e) => { setQuery(e.target.value); setFieldPage(0); }} placeholder="Filter fields" aria-label="Filter fields" />
+        <NativeSelect className="w-auto" aria-label="Field type" value={fieldType} onChange={(e) => { setFieldType(e.target.value); setFieldPage(0); }}>
+          <option value="">All types</option><option value="MATRIX">Matrix</option><option value="VECTOR">Vector</option><option value="GROUP">Group</option>
+        </NativeSelect>
         <div className="flex gap-1" role="radiogroup" aria-label="Your use">
           {(['all', 'mine', 'unused'] as const).map((m) => (
-            <button key={m} type="button" role="radio" aria-checked={mine === m} onClick={() => setMine(m)} className={cn('ah-focus-ring border px-2 py-1 font-body text-[10px] font-semibold uppercase tracking-widest', mine === m ? 'border-accent bg-accent/10 text-accent-ink' : 'border-border text-lo hover:border-border-hi')}>
+            <button key={m} type="button" role="radio" aria-checked={mine === m} onClick={() => { setMine(m); setFieldPage(0); }} className={cn('ah-focus-ring border px-2 py-1 font-body text-[10px] font-semibold uppercase tracking-widest', mine === m ? 'border-accent bg-accent/10 text-accent-ink' : 'border-border text-lo hover:border-border-hi')}>
               {m === 'all' ? 'All' : m === 'mine' ? 'Used by you' : 'Never used by you'}
             </button>
           ))}
@@ -219,7 +236,7 @@ function FieldsTable({ page, scope }: { page: DatasetPage; scope: string }) {
             </tr>
           </thead>
           <tbody>
-            {rows.map((f) => {
+            {rows.slice(shownPage * 12, (shownPage + 1) * 12).map((f) => {
               const cov = f.coverage[scope] ?? null;
               return (
                 <Fragment key={f.id}>
@@ -268,6 +285,7 @@ function FieldsTable({ page, scope }: { page: DatasetPage; scope: string }) {
           </tbody>
         </table>
       </div>
+      {rows.length > 12 ? <Pages page={shownPage} size={12} total={rows.length} onPage={setFieldPage} /> : null}
     </div>
   );
 }

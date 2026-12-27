@@ -52,20 +52,6 @@ export function sendToLadder(fields: string[], settings?: Partial<SimSettings>) 
   window.dispatchEvent(new CustomEvent('pw:workbench-draft'));
 }
 
-/** Opens an expression in the Workbench's Operator Ladder, ready to genetically engineer. */
-export function sendToLadderExpression(expression: string, settings?: Partial<SimSettings>) {
-  if (settings) mergeSimContext('REGULAR', settings);
-  remember('workbench.ladder.source', 'expression');
-  try {
-    const raw = window.localStorage.getItem('pw.workbench.ladder.engineer');
-    remember('workbench.ladder.engineer', { ...(raw ? JSON.parse(raw) : {}), expression });
-  } catch {
-    remember('workbench.ladder.engineer', { expression });
-  }
-  put(DRAFT_KEYS.mode, 'ladder');
-  window.dispatchEvent(new CustomEvent('pw:workbench-draft'));
-}
-
 /** Opens a Python alpha in the Workbench's Python bench, with the lookback it needs. */
 export function sendToPythonBench(code: string, lookback?: number) {
   put('workbench.python.source', code);

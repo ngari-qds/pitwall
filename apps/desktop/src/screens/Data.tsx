@@ -1,16 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Button, Callout, Card, Checkbox, ErrorState, PageHeader, Skeleton, Tabs, cn } from '@pitwall/ui';
-import { Activity, ArrowLeftRight, Database, Gem, History, Layers, LayoutGrid, Rocket, Search, Sigma, Trophy, X } from 'lucide-react';
-import { api, errorMessage, type DataOverview, type ScopeStatus, type SyncJob, type TaskAction } from '../ipc';
+import { ArrowLeftRight, Database, Gem, History, Layers, LayoutGrid, Rocket, Search, Sigma, Trophy } from 'lucide-react';
+import { api, errorMessage, type DataOverview, type ScopeStatus, type SyncJob } from '../ipc';
 import { fmtAgo, fmtInt } from '../lib/format';
 import { openTask } from '../lib/jobs';
 import { ActionPanel } from './data/ActionPanel';
 import { FetchAlphas } from './data/FetchAlphas';
 import { FieldSearch } from './data/FieldSearch';
-import { JobRow, Jobs } from './data/Jobs';
 import { ScopeGrid } from './data/ScopeGrid';
 import { useRemembered } from '../lib/useRemembered';
-import { take } from '../lib/intent';
+import { openQueue, take } from '../lib/intent';
 import { Datasets } from './data/Datasets';
 import { Operators } from './data/Operators';
 import { UntappedFields } from './data/UntappedFields';
@@ -20,7 +19,7 @@ import { Transfer } from './data/Transfer';
 import { ScreenGuide } from '../components/ScreenGuide';
 import { useScreenActive } from '../lib/screenActive';
 
-type Tab = 'overview' | 'datasets' | 'operators' | 'changes' | 'transfer' | 'scopes' | 'jobs' | 'search' | 'untapped' | 'record';
+type Tab = 'overview' | 'datasets' | 'operators' | 'changes' | 'transfer' | 'scopes' | 'search' | 'untapped' | 'record';
 
 /**
  * The Data screen: what this account may use (as BRAIN reports it), how much of the catalog and of
@@ -28,9 +27,19 @@ type Tab = 'overview' | 'datasets' | 'operators' | 'changes' | 'transfer' | 'sco
  * cancel. A sync button whose job is already queued or running shows that job instead of adding
  * another. Nothing needs the command line.
  */
-export function Data({ onOpenWorkbench }: { onOpenWorkbench?: () => void } = {}) {
+export function Data({ onOpenWorkbench, accountId = 'preview' }: { onOpenWorkbench?: () => void; accountId?: string } = {}) {
   const screenActive = useScreenActive();
-  const [tab, setTab] = useRemembered<Tab>('data.tab', 'overview');
+  const [storedTab, setTab] = useRemembered<Tab>('data.tab', 'overview');
+  const tab = storedTab === ('jobs' as string) ? 'overview' : storedTab;
+  useEffect(() => {
+    const open = () => {
+      const target = take<'overview' | 'scopes'>('data.open');
+      if (target) setTab(target === ('jobs' as string) ? 'overview' : target);
+    };
+    open();
+    window.addEventListener('pw:data-open', open);
+    return () => window.removeEventListener('pw:data-open', open);
+  }, [setTab]);
   // A field opened from elsewhere (the command palette): Search fields, with it searched.
   const [searched, setSearched] = useState<{ query: string; at: number } | null>(() => {
     const q = take<string>('data.search');
@@ -51,17 +60,29 @@ export function Data({ onOpenWorkbench }: { onOpenWorkbench?: () => void } = {})
   const [busy, setBusy] = useState(false);
   const [fields, setFields] = useState(true);
   const [notice, setNotice] = useState<{ tone: 'success' | 'danger' | 'accent'; text: string } | null>(null);
-  const [flash, setFlash] = useState<{ id: string; at: number } | null>(null);
   const [customize, setCustomize] = useState(false);
+  const inFlight = useRef(false);
+  const refreshQueued = useRef(false);
 
-  const load = useCallback(() => {
-    api
-      .dataOverview()
-      .then((d) => {
-        setData(d);
-        setError(null);
-      })
-      .catch((e) => setError(errorMessage(e)));
+  const load = useCallback(async (afterMutation = false) => {
+    if (inFlight.current) {
+      if (afterMutation) refreshQueued.current = true;
+      return;
+    }
+    inFlight.current = true;
+    try {
+      do {
+        refreshQueued.current = false;
+        try {
+          setData(await api.dataOverview());
+          setError(null);
+        } catch (e) {
+          setError(errorMessage(e));
+        }
+      } while (refreshQueued.current);
+    } finally {
+      inFlight.current = false;
+    }
   }, []);
 
   const active = data?.jobs.some((t) => t.state === 'running' || t.state === 'queued') ?? false;
@@ -72,21 +93,12 @@ export function Data({ onOpenWorkbench }: { onOpenWorkbench?: () => void } = {})
     return () => clearInterval(id);
   }, [load, active, screenActive]);
 
-  // A flashed job keeps its highlight for a moment, then stays shown until dismissed.
-  const [pulse, setPulse] = useState(false);
-  useEffect(() => {
-    if (!flash) return;
-    setPulse(true);
-    const id = setTimeout(() => setPulse(false), 2400);
-    return () => clearTimeout(id);
-  }, [flash]);
-
   const run = async (what: () => Promise<unknown>, done?: string) => {
     setBusy(true);
     try {
       await what();
       setNotice(done ? { tone: 'success', text: done } : null);
-      load();
+      void load(true);
     } catch (e) {
       setNotice({ tone: 'danger', text: errorMessage(e) });
     } finally {
@@ -98,32 +110,29 @@ export function Data({ onOpenWorkbench }: { onOpenWorkbench?: () => void } = {})
   const runJob = async (job: SyncJob) => {
     const existing = data ? openTask(data.jobs, job) : undefined;
     if (existing) {
-      setFlash({ id: existing.id, at: Date.now() });
-      setNotice({ tone: 'accent', text: `Already ${existing.state === 'paused' ? 'paused' : existing.state}: showing it instead of queuing it again.` });
+      openQueue('now');
       return;
     }
     setBusy(true);
     try {
-      const id = await api.syncQueue(job);
-      setFlash({ id, at: Date.now() });
+      await api.syncQueue(job);
+      openQueue('now');
       setNotice(null);
-      load();
+      void load(true);
     } catch (e) {
       setNotice({ tone: 'danger', text: errorMessage(e) });
     } finally {
       setBusy(false);
     }
   };
-  const taskAction = (id: string, a: TaskAction) => run(() => api.taskAction(id, a));
 
-  if (error && !data) return <ErrorState title="Could not load the data overview" body={error} onRetry={load} />;
-  if (!data) return <Skeleton className="h-96" />;
-
-  const accessible = data.access.reduce((n, a) => n + a.universes.length, 0);
-  const regions = [...new Set(data.access.map((a) => a.region))];
-  const missing = data.scopes.filter((s) => s.datasets === 0).length;
-  const flashed = flash ? data.jobs.find((t) => t.id === flash.id) : undefined;
-  const running = data.jobs.filter((j) => j.state === 'running');
+  const accessible = data?.access.reduce((n, a) => n + a.universes.length, 0) ?? 0;
+  const regions = [...new Set(data?.access.map((a) => a.region))];
+  const missing = data?.scopes.filter((s) => s.datasets === 0).length ?? 0;
+  const missingFields = data?.scopes.filter((s) => s.fields === 0).length ?? 0;
+  const missingPnl = data ? Math.max(0, data.pnl.alphas - data.pnl.withSeries) : 0;
+  const running = data?.jobs.filter((j) => j.state === 'running') ?? [];
+  const needsOverview = tab === 'overview' || tab === 'scopes' || tab === 'search' || tab === 'transfer';
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
@@ -141,7 +150,6 @@ export function Data({ onOpenWorkbench }: { onOpenWorkbench?: () => void } = {})
           { value: 'untapped', label: 'Untapped', icon: Gem },
           { value: 'operators', label: 'Operators', icon: Sigma },
           { value: 'changes', label: 'Changes', icon: History },
-          { value: 'jobs', label: 'Jobs', icon: Activity, badge: active ? <Badge variant="accent">running</Badge> : data.jobs.some((j) => j.state === 'failed') ? <Badge variant="danger">failed</Badge> : undefined },
           { value: 'transfer', label: 'Transfer', icon: ArrowLeftRight },
         ]}
       />
@@ -155,25 +163,12 @@ export function Data({ onOpenWorkbench }: { onOpenWorkbench?: () => void } = {})
         </Callout>
       ) : null}
 
-      {flashed && tab !== 'jobs' ? (
-        <Card className="shrink-0 p-4">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <span className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">This job</span>
-            <span className="flex items-center gap-1">
-              <Button size="sm" variant="ghost" onClick={() => setTab('jobs')}>All jobs</Button>
-              <Button size="icon" variant="ghost" onClick={() => setFlash(null)} aria-label="Hide this job"><X className="h-4 w-4" aria-hidden="true" /></Button>
-            </span>
-          </div>
-          <JobRow task={flashed} busy={busy} onAction={taskAction} flash={pulse} />
-        </Card>
-      ) : null}
-
       <div className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto pr-1">
-      {tab === 'search' ? (
+      {needsOverview && !data ? error ? <ErrorState title="Could not load account data" body={error} onRetry={() => void load()} /> : <div role="status" aria-label="Loading account data" className="grid gap-2"><Skeleton className="h-24" /><Skeleton className="h-40" /></div> : null}
+      {tab === 'search' && data ? (
         <FieldSearch key={searched?.at ?? 0} initialQuery={searched?.query ?? ''} scopes={data.scopes} onSyncFields={(s: ScopeStatus) => runJob({ job: 'catalog', scopes: [s.scope], fields: true, mode: { kind: 'all' }, datasets: [] })} />
       ) : null}
-      {tab === 'jobs' ? <Jobs jobs={data.jobs} busy={busy} onAction={taskAction} flashId={pulse ? flash?.id : null} /> : null}
-      {tab === 'scopes' ? <ScopeGrid data={data} busy={busy} onRun={runJob} /> : null}
+      {tab === 'scopes' && data ? <ScopeGrid data={data} busy={busy} onRun={runJob} /> : null}
       {tab === 'datasets' ? <Datasets /> : null}
       {tab === 'operators' ? <Operators /> : null}
       {tab === 'untapped' || tab === 'record' ? (
@@ -194,8 +189,8 @@ export function Data({ onOpenWorkbench }: { onOpenWorkbench?: () => void } = {})
         </div>
       ) : null}
       {tab === 'changes' ? <Changes /> : null}
-      {tab === 'transfer' ? <Transfer scopes={data.scopes} /> : null}
-      {tab === 'overview' ? (
+      {tab === 'transfer' && data ? <Transfer scopes={data.scopes} accountId={accountId} /> : null}
+      {tab === 'overview' && data ? (
         <>
           <Card className="p-5">
             <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_auto]">
@@ -237,6 +232,16 @@ export function Data({ onOpenWorkbench }: { onOpenWorkbench?: () => void } = {})
                 “Sync everything” asks BRAIN what this account may use, downloads the catalog of every scope it offers, and fetches your submitted alphas with their daily PnL. Unsubmitted alphas are fetched only when you ask (below). It runs in the background and resumes after a restart.
               </Callout>
             ) : null}
+          </Card>
+          <Card className="grid gap-2 p-4">
+            <h2 className="text-sm font-semibold text-hi">Research data readiness</h2>
+            {!data.accessFetchedAt ? <p className="text-xs text-lo">Sync account access to identify the scopes Pitwall can use.</p> : <p className="text-xs text-lo">{fmtInt(data.scopes.length - missingFields)} of {fmtInt(data.scopes.length)} synced scopes have fields for local research.</p>}
+            <p className="text-xs text-lo">{data.alphasSyncedUntil ? `${fmtInt(missingPnl)} mirrored alphas are missing daily PnL for correlation and portfolio analysis.` : 'Fetch submitted alphas and their daily PnL for portfolio analysis.'}</p>
+            <div className="flex flex-wrap gap-2">
+              {missingFields > 0 ? <Button size="sm" variant="outline" onClick={() => setTab('scopes')}>Find missing fields</Button> : null}
+              {missingPnl > 0 ? <Button size="sm" variant="outline" disabled={busy} onClick={() => runJob({ job: 'pnl', limit: null, alphaIds: [], scope: {}, refresh: false })}>Fetch missing PnL</Button> : null}
+              {data.jobs.length > 0 ? <Button size="sm" variant="ghost" onClick={() => openQueue('now')}>Open sync jobs</Button> : null}
+            </div>
           </Card>
           <ActionPanel data={data} busy={busy} onRun={runJob} onCustomize={() => setCustomize(true)} />
           <FetchAlphas data={data} busy={busy} onRun={runJob} open={customize} onOpenChange={setCustomize} />

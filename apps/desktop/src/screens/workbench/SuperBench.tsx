@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Badge, Button, Callout, Card, Checkbox, Input, KeyValue, Panel, StepNav, Stepper, Textarea, cn, useStep, type Step } from '@pitwall/ui';
-import { Bot, Layers, ListChecks, Play, Plus, Search, Sparkles, X } from 'lucide-react';
+import { Badge, Button, Callout, Card, Checkbox, Input, KeyValue, NativeSelect, Panel, StepNav, Stepper, Textarea, cn, useStep, type Step } from '@pitwall/ui';
+import { Layers, ListChecks, Play, Plus, Search, Sparkles, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api, errorMessage, type AlphaRow, type Ensemble, type ManualTrial, type SelectionCount, type SimSettings, type SuperExpansion, type SuperVocabulary, type WrittenDraft } from '../../ipc';
-import { useCrew } from '../../components/AiNotice';
 import { useRemembered } from '../../lib/useRemembered';
 import { choicesOf, useSettingsForm } from '../../lib/useSettingsForm';
 import { DRAFT_KEYS } from '../../lib/workbenchDraft';
-import { WRITE_DONE, lastWrite, markPlaced, startWrite } from '../../lib/aiWrites';
+import { WRITE_DONE, lastWrite, markPlaced } from '../../lib/aiWrites';
 import { remember, runJob, useJob } from '../../lib/kept';
 import { SettingsPanel, settingsSummary } from '../race/SettingsPanel';
 import { SubmitReview } from '../race/SubmitReview';
@@ -25,6 +24,28 @@ interface VarRow {
   paired: boolean;
 }
 
+interface CountEvidence {
+  queryKey: string;
+  checkedAt: string;
+  counts: SelectionCount[];
+  kept: string[];
+}
+
+const COUNT_EVIDENCE_KEY = 'workbench.super.countEvidence';
+
+function countQueryKey(settings: SimSettings, selections: string[]): string {
+  // BRAIN's super-selection route accepts these inputs. Universe, neutralization and
+  // test period affect the simulation but cannot be supplied to this preview route.
+  return JSON.stringify([
+    settings.instrumentType,
+    settings.region,
+    settings.delay,
+    settings.selectionHandling ?? 'POSITIVE',
+    settings.selectionLimit ?? 1000,
+    selections,
+  ]);
+}
+
 const VAR = /\{([A-Za-z0-9_]+)\}/g;
 const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean);
 const list = (text: string) => text.split(',').map((v) => v.trim()).filter(Boolean);
@@ -36,32 +57,6 @@ function parts(t: ManualTrial): { selection: string; combo: string } {
   return { selection: sel, combo };
 }
 
-/** A selection's `&&` parts, dropping blanks and any existing `own`. */
-const andParts = (selection: string) => selection.split('&&').map((p) => p.trim()).filter((p) => p && p !== 'own');
-
-/**
- * A selection made self (`own && …`, only your own alphas) or non-self (no `own`), mirroring the
- * backend `with_own`. A non-self rewrite of a bare `own` leaves nothing, so that line is dropped.
- */
-function withOwn(selection: string, own: boolean): string {
-  const rest = andParts(selection);
-  if (own) return rest.length ? `own && ${rest.join(' && ')}` : 'own';
-  return rest.join(' && ');
-}
-
-/** Every template line made self or non-self; emptied lines (a bare `own` turned non-self) drop out. */
-const applyOwn = (templates: string, own: boolean) => lines(templates).map((l) => withOwn(l, own)).filter(Boolean).join('\n');
-
-/** Whether the templates are all self (every line keeps `own`), all non-self (none does), or mixed. */
-function ownMode(templates: string): 'self' | 'nonself' | 'mixed' {
-  const ls = lines(templates);
-  if (!ls.length) return 'mixed';
-  const withOwnCount = ls.filter((l) => l.split('&&').some((p) => p.trim() === 'own')).length;
-  if (withOwnCount === ls.length) return 'self';
-  if (withOwnCount === 0) return 'nonself';
-  return 'mixed';
-}
-
 /**
  * The SuperAlpha lab, step by step the way ACE Studio runs SuperAlphas: the scope and SuperAlpha
  * settings; selections written from your alphas' properties (templates with `{variables}` expand
@@ -71,6 +66,8 @@ function ownMode(templates: string): 'self' | 'nonself' | 'mixed' {
  */
 export function SuperBench({ onOpenQueue }: { onOpenQueue?: () => void }) {
   const [step, setStep] = useStep('workbench.super', STEPS);
+  const currentStep = useRef(step);
+  currentStep.current = step;
   // The scope and settings you research in, shared with the other benches and remembered.
   const [settings, setSettings] = useSimContext('SUPER');
   const [templates, setTemplates] = useRemembered('workbench.super.templates', 'own && category == "{category}"');
@@ -79,8 +76,7 @@ export function SuperBench({ onOpenQueue }: { onOpenQueue?: () => void }) {
   // What the templates expand to, BRAIN's counts and what you keep: kept across leaving the lab,
   // and a count that lands while you are elsewhere is here when you come back.
   const [expansion, setExpansion] = useRemembered<SuperExpansion | null>('workbench.super.expansion', null);
-  const [counts, setCounts] = useRemembered<SelectionCount[] | null>('workbench.super.counts', null);
-  const [kept, setKept] = useRemembered<string[]>('workbench.super.kept', []);
+  const [countEvidence, setCountEvidence] = useRemembered<CountEvidence | null>(COUNT_EVIDENCE_KEY, null);
   const [universes, setUniverses] = useState<string[]>([]);
   const [neutralizations, setNeutralizations] = useState<string[]>([]);
   const [label, setLabel] = useRemembered('workbench.super.label', '');
@@ -101,12 +97,12 @@ export function SuperBench({ onOpenQueue }: { onOpenQueue?: () => void }) {
       window.localStorage.removeItem(`pw.${DRAFT_KEYS.selection}`);
       window.localStorage.removeItem(`pw.${DRAFT_KEYS.combo}`);
       setExpansion(null);
-      setCounts(null);
+      setCountEvidence(null);
       setStep('selections');
     } catch {
       // Nothing to take.
     }
-  }, [setTemplates, setCombos, setStep]);
+  }, [setTemplates, setCombos, setCountEvidence, setStep]);
   useEffect(() => {
     takeDraft();
     window.addEventListener('pw:workbench-draft', takeDraft);
@@ -119,11 +115,12 @@ export function SuperBench({ onOpenQueue }: { onOpenQueue?: () => void }) {
     (ds: WrittenDraft[]) => {
       const pairs = ds.filter((d) => d.selection && d.combo).map((d) => [d.selection as string, d.combo as string] as const);
       if (!pairs.length) return 0;
-      setTemplates((t) => {
-        const have = lines(t);
-        const add = pairs.map(([s]) => s).filter((s, i, all) => !have.includes(s) && all.indexOf(s) === i);
-        return add.length ? [t.trimEnd(), ...add].filter(Boolean).join('\n') : t;
-      });
+      const changingSelections = currentStep.current === 'scope' || currentStep.current === 'selections';
+      if (changingSelections) {
+        setTemplates([...new Set(pairs.map(([selection]) => selection))].join('\n'));
+        setExpansion(null);
+        setCountEvidence(null);
+      }
       setCombos((c) => {
         const have = lines(c);
         const add = pairs.map(([, k]) => k).filter((k, i, all) => !have.includes(k) && all.indexOf(k) === i);
@@ -131,11 +128,9 @@ export function SuperBench({ onOpenQueue }: { onOpenQueue?: () => void }) {
         const base = c.trim() && c.trim() !== '1' ? [c.trimEnd()] : [];
         return [...base, ...add].join('\n');
       });
-      setExpansion(null);
-      setCounts(null);
       return pairs.length;
     },
-    [setTemplates, setCombos],
+    [setTemplates, setCombos, setCountEvidence],
   );
   const takeWritten = useCallback(() => {
     const w = lastWrite('superalpha');
@@ -143,10 +138,9 @@ export function SuperBench({ onOpenQueue }: { onOpenQueue?: () => void }) {
     const n = placeWritten(w.drafts);
     markPlaced('superalpha');
     if (n) {
-      setStep('selections');
-      toast.success(`${n} SuperAlpha draft(s) from the AI Engineer added to Selections; their combos are under Combos & sweep`, { id: 'aiwrite-superalpha' });
+      toast.success(`${n} SuperAlpha draft(s) received. Review the generated combos before running.`, { id: 'aiwrite-superalpha' });
     }
-  }, [placeWritten, setStep]);
+  }, [placeWritten]);
   useEffect(() => {
     takeWritten();
     const onDone = (e: Event) => {
@@ -157,6 +151,10 @@ export function SuperBench({ onOpenQueue }: { onOpenQueue?: () => void }) {
   }, [takeWritten]);
 
   const selections = useMemo(() => (expansion ? expansion.selections.filter((s) => s.ok).map((s) => s.expression) : []), [expansion]);
+  const queryKey = settings ? countQueryKey(settings, selections) : null;
+  const evidence = queryKey === countEvidence?.queryKey ? countEvidence : null;
+  const counts = evidence?.counts ?? null;
+  const kept = evidence?.kept ?? [];
   const chosen = counts ? selections.filter((s) => kept.includes(s)) : selections;
   const comboList = lines(combos).length ? lines(combos) : ['1'];
   const sweepU = universes.length ? universes : settings ? [settings.universe] : [];
@@ -181,46 +179,48 @@ export function SuperBench({ onOpenQueue }: { onOpenQueue?: () => void }) {
           onTemplates={(t) => {
             setTemplates(t);
             setExpansion(null);
-            setCounts(null);
+            setCountEvidence(null);
           }}
           vars={vars}
           onVars={(v) => {
             setVars(v);
             setExpansion(null);
-            setCounts(null);
+            setCountEvidence(null);
           }}
           expansion={expansion}
           onExpansion={(e) => {
             setExpansion(e);
-            setCounts(null);
+            setCountEvidence(null);
           }}
           onLoad={(a) => {
             setTemplates(a.selection ?? '');
             setCombos(a.combo ?? '1');
             setExpansion(null);
-            setCounts(null);
+            setCountEvidence(null);
           }}
           onEnsemble={(selection, combo) => {
             setTemplates(selection);
             setCombos(combo);
             setExpansion(null);
-            setCounts(null);
+            setCountEvidence(null);
           }}
           settings={settings}
           onBack={() => setStep('scope')}
           onNext={() => setStep('count')}
         />
       ) : null}
-      {step === 'count' && settings ? (
+      {step === 'count' && settings && queryKey !== null ? (
         <CountStep
           settings={settings}
           selections={selections}
+          queryKey={queryKey}
+          checkedAt={evidence?.checkedAt}
           counts={counts}
           kept={kept}
           min={vocab?.minComponents ?? 10}
-          onKept={setKept}
+          onKept={(nextKept) => setCountEvidence((current) => current?.queryKey === queryKey ? { ...current, kept: nextKept } : current)}
           onSkip={() => {
-            setCounts(null);
+            setCountEvidence(null);
             setStep('combos');
           }}
           onBack={() => setStep('selections')}
@@ -319,61 +319,6 @@ function Pool({ settings }: { settings: SimSettings | null }) {
 
 // ── Step 2: selections ────────────────────────────────────────────────────────────────────────
 
-/**
- * The "Generate" control shared by the Selections and Combos steps. With no AI provider connected it
- * writes a fresh batch from your account's record (the rules) on a single click — the only engine
- * there is. With a provider connected it asks first, every click, whether this batch is written by
- * AI or from your record: you choose, the system never silently decides or falls back. A request in
- * flight shows a spinner and a second start is blocked.
- */
-function GenerateControl({ settings, onRules, onAi }: { settings: SimSettings | null; onRules: () => Promise<void>; onAi: () => Promise<void> }) {
-  const { crew } = useCrew();
-  const hasProvider = !!crew && !crew.toLowerCase().startsWith('rules');
-  const [busy, setBusy] = useState(false);
-  const [choosing, setChoosing] = useState(false);
-
-  async function run(which: 'rules' | 'ai') {
-    setChoosing(false);
-    setBusy(true);
-    try {
-      await (which === 'ai' ? onAi() : onRules());
-    } catch {
-      // onRules / onAi surface their own errors.
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (!settings) return null;
-  if (!hasProvider) {
-    return (
-      <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" loading={busy} onClick={() => void run('rules')} title="Write a fresh batch from your account's record and vocabulary — no AI needed">
-        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" /> Generate
-      </Button>
-    );
-  }
-  if (choosing) {
-    return (
-      <span className="inline-flex items-center gap-1" role="group" aria-label="Write this batch with AI or from your record">
-        <Button size="sm" variant="accent" className="h-7 px-2 text-[11px]" loading={busy} onClick={() => void run('ai')} title={crew ?? undefined}>
-          <Bot className="h-3.5 w-3.5" aria-hidden="true" /> Use AI
-        </Button>
-        <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" loading={busy} onClick={() => void run('rules')} title="Write from your account's record — no AI">
-          From record
-        </Button>
-        <Button size="sm" variant="ghost" className="h-7 px-2 text-[11px]" disabled={busy} onClick={() => setChoosing(false)}>
-          Cancel
-        </Button>
-      </span>
-    );
-  }
-  return (
-    <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" loading={busy} onClick={() => setChoosing(true)} title="Generate a fresh batch — you'll choose AI or your account's record">
-      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" /> Generate
-    </Button>
-  );
-}
-
 function SelectionsStep({
   vocab,
   templates,
@@ -405,27 +350,29 @@ function SelectionsStep({
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState('');
 
-  // Write fresh selections from your account's record and vocabulary — no AI. Appends to the box.
+  const [ownership, setOwnership] = useRemembered<'self' | 'nonself'>('workbench.super.selectionOwnership', 'self');
+  const [pool, setPool] = useRemembered<'atom' | 'powerPool' | 'both'>('workbench.super.selectionPool', 'both');
+
   async function generate() {
-    if (!settings) return;
+    if (!settings || busy) return;
+    setBusy(true);
     try {
-      const r = await api.superSuggest(settings, ownMode(templates) !== 'nonself', 10);
-      if (!r.selections.length) {
-        toast.error('No fresh selections to write here — your record may be thin in this scope, or the vocabulary is exhausted');
+      const { selections } = await api.superSuggest(settings, ownership === 'self', 10, pool);
+      if (!selections.length) {
+        toast.error('No unused selection for this pool compiled against the account catalog.');
         return;
       }
-      onTemplates(templates.trim() ? `${templates.trimEnd()}\n${r.selections.join('\n')}` : r.selections.join('\n'));
-      toast.success(`${r.selections.length} selection(s) written from your record`);
+      onTemplates(selections.join('\n'));
+      onExpansion({ selections: selections.map((expression) => ({ expression, ok: true, error: null })), truncated: false, error: null });
+      toast.success(`${selections.length} selections replaced. Check their component counts next.`);
+      onNext();
     } catch (e) {
       toast.error(errorMessage(e));
+    } finally {
+      setBusy(false);
     }
   }
-  // The AI Engineer writes selection+combo pairs; the parent's WRITE_DONE listener lands them (the
-  // selection here, its combo under Combos & sweep), even if you move on while it runs.
-  async function aiGenerate() {
-    if (!settings) return;
-    await startWrite('superalpha', { kind: 'superalpha', settings, idea: '', count: 10, own: ownMode(templates) !== 'nonself' }, 'added to Selections — their combos under Combos & sweep');
-  }
+
   const used = useMemo(() => [...new Set([...templates.matchAll(VAR)].map((m) => m[1]))], [templates]);
   // Every {variable} the templates use gets a row; values for a known property are offered.
   useEffect(() => {
@@ -452,7 +399,6 @@ function SelectionsStep({
 
   const attrs = (vocab?.attributes ?? []).filter((a) => !filter || a.name.includes(filter.toLowerCase()) || a.help.toLowerCase().includes(filter.toLowerCase()));
   const ok = expansion?.selections.filter((s) => s.ok).length ?? 0;
-  const ownState = ownMode(templates);
   return (
     <div className="grid gap-4">
       <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
@@ -462,15 +408,15 @@ function SelectionsStep({
               <p className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">Selections · one per line · {'{name}'} takes values below</p>
               <span className="flex flex-wrap items-center gap-1">
                 <span className="inline-flex overflow-hidden rounded border border-border" role="radiogroup" aria-label="Self or non-self SuperAlphas">
-                  {([['self', 'Self', 'Only your own alphas: every selection keeps `own`'], ['nonself', 'Non-self', "No `own` condition: other people's alphas too"]] as const).map(([v, text, title]) => (
+                  {([['self', 'Self', 'Only your own alphas: every selection keeps `own`'], ['nonself', 'Non-self', "Only alphas other researchers own"]] as const).map(([v, text, title]) => (
                     <button
                       key={v}
                       type="button"
                       role="radio"
-                      aria-checked={ownState === v}
+                      aria-checked={ownership === v}
                       title={title}
-                      onClick={() => onTemplates(applyOwn(templates, v === 'self'))}
-                      className={cn('px-2 py-1 font-body text-[11px] font-semibold uppercase tracking-widest', ownState === v ? 'bg-accent/15 text-accent-ink' : 'text-lo hover:text-hi')}
+                      onClick={() => setOwnership(v)}
+                      className={cn('px-2 py-1 font-body text-[11px] font-semibold uppercase tracking-widest', ownership === v ? 'bg-accent/15 text-accent-ink' : 'text-lo hover:text-hi')}
                     >
                       {text}
                     </button>
@@ -482,7 +428,13 @@ function SelectionsStep({
                     <span className="truncate">{e}</span>
                   </button>
                 ))}
-                <GenerateControl settings={settings} onRules={generate} onAi={aiGenerate} />
+                <NativeSelect value={pool} className="min-h-7 w-auto py-0 text-xs" aria-label="SuperAlpha component pool"
+                  onChange={(event) => setPool(event.target.value as typeof pool)}>
+                  <option value="atom">Atom</option><option value="powerPool">Power Pool</option><option value="both">Atom or Power Pool</option>
+                </NativeSelect>
+                <Button size="sm" variant="outline" loading={busy} disabled={!settings || busy} onClick={generate}>
+                  <Sparkles className="h-3.5 w-3.5" /> Generate and count
+                </Button>
               </span>
             </div>
             <Textarea ref={ref} rows={5} className="font-data text-xs" value={templates} onChange={(e) => onTemplates(e.target.value)} spellCheck={false} aria-label="Selection templates" placeholder={'own && category == "{category}"\nown && turnover < 0.3 && self_correlation <= 0.6'} />
@@ -698,6 +650,8 @@ function YourSuperAlphas({ onLoad }: { onLoad: (a: AlphaRow) => void }) {
 function CountStep({
   settings,
   selections,
+  queryKey,
+  checkedAt,
   counts,
   kept,
   min,
@@ -708,6 +662,8 @@ function CountStep({
 }: {
   settings: SimSettings;
   selections: string[];
+  queryKey: string;
+  checkedAt?: string;
   counts: SelectionCount[] | null;
   kept: string[];
   min: number;
@@ -721,8 +677,12 @@ function CountStep({
     toast.loading(`BRAIN is counting ${selections.length} selection(s): at most 40 s each, 3 minutes in all`, { id: 'super-count' });
     try {
       await runJob('super.count', () => api.superCount(settings, selections), (c) => {
-        remember('workbench.super.counts', c);
-        remember('workbench.super.kept', c.filter((x) => x.usable).map((x) => x.selection));
+        remember<CountEvidence>(COUNT_EVIDENCE_KEY, {
+          queryKey,
+          checkedAt: new Date().toISOString(),
+          counts: c,
+          kept: c.filter((x) => x.usable).map((x) => x.selection),
+        });
         const missing = c.filter((x) => x.count == null);
         if (missing.length === c.length && c.length) toast.error(`BRAIN counted none: ${missing[0].message}`, { id: 'super-count', duration: 10000 });
         else if (missing.length) toast(`${c.length - missing.length} counted; ${missing.length} not: ${missing[0].message}`, { id: 'super-count', duration: 8000 });
@@ -739,12 +699,13 @@ function CountStep({
       <Card className="min-w-0 p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs text-md">
-            BRAIN counts how many of your alphas in {settings.region} · D{settings.delay} each selection picks ({String(settings.selectionHandling ?? 'POSITIVE').toLowerCase()}, limit {String(settings.selectionLimit ?? '—')}). Under {min} makes a thin SuperAlpha. Counting spends no simulations.
+            BRAIN previews {settings.instrumentType} · {settings.region} · D{settings.delay} ({String(settings.selectionHandling ?? 'POSITIVE').toLowerCase()}, limit {String(settings.selectionLimit ?? 1000)}). Under {min} makes a thin SuperAlpha. Counting spends no simulations.
           </p>
           <Button size="sm" variant={counts ? 'outline' : 'accent'} loading={busy} onClick={count} disabled={!selections.length}>
             <Sparkles className="h-3.5 w-3.5" aria-hidden="true" /> {counts ? 'Count again' : `Ask BRAIN (${Math.min(selections.length, 60)})`}
           </Button>
         </div>
+        {checkedAt ? <p className="mb-2 text-xs text-lo">Checked {new Date(checkedAt).toLocaleString()}</p> : null}
         {rows ? (
           <ul className="grid max-h-[46vh] gap-1 overflow-y-auto pr-1">
             {rows.map((c) => {
@@ -827,24 +788,25 @@ function CombosStep({
   onNext: () => void;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
-  // Write fresh combo expressions from BRAIN's recommended forms — no AI. Appends to the box.
+  const [generating, setGenerating] = useState(false);
   async function generate() {
+    if (generating) return;
+    setGenerating(true);
     try {
-      const r = await api.superSuggest(settings, true, 10);
-      if (!r.combos.length) {
-        toast.error('No fresh combos to write right now — the vocabulary may be exhausted for your account');
+      const result = await api.superSuggest(settings, true, 10, undefined, true);
+      const existing = new Set(lines(combos));
+      const fresh = result.combos.filter((combo) => !existing.has(combo));
+      if (!fresh.length) {
+        toast.error('No new correlation-aware combo compiled with your available operators.');
         return;
       }
-      onCombos(combos.trim() ? `${combos.trimEnd()}\n${r.combos.join('\n')}` : r.combos.join('\n'));
-      toast.success(`${r.combos.length} combo(s) written`);
+      onCombos([...(combos.trim() === '1' ? [] : lines(combos)), ...fresh].join('\n'));
+      toast.success(`${fresh.length} correlation-aware combos added`);
     } catch (e) {
       toast.error(errorMessage(e));
+    } finally {
+      setGenerating(false);
     }
-  }
-  // The AI Engineer writes selection+combo pairs; the parent lands each combo here (and its
-  // selection under Selections) through its WRITE_DONE listener, even while you move on.
-  async function aiGenerate() {
-    await startWrite('superalpha', { kind: 'superalpha', settings, idea: '', count: 10, own: true }, 'combos added under Combos & sweep — their selections under Selections');
   }
   const form = useSettingsForm({ alphaType: 'SUPER', instrumentType: settings.instrumentType, region: settings.region, delay: settings.delay, universe: settings.universe });
   const allU = form?.universes.length ? form.universes : [settings.universe];
@@ -855,7 +817,9 @@ function CombosStep({
         <Card className="min-w-0 p-5">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <p className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">Combos · one per line · `1` weights the picked alphas equally</p>
-            <GenerateControl settings={settings} onRules={generate} onAi={aiGenerate} />
+            <Button size="sm" variant="outline" loading={generating} disabled={generating} onClick={generate}>
+              <Sparkles className="h-3.5 w-3.5" /> Generate correlation-aware combos
+            </Button>
           </div>
           <Textarea ref={ref} rows={5} className="font-data text-xs" value={combos} onChange={(e) => onCombos(e.target.value)} spellCheck={false} aria-label="Combo expressions" />
           <div className="mt-3 grid gap-2">

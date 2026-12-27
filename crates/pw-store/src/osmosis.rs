@@ -1,18 +1,49 @@
 //! What Osmosis allocation needs from the alpha mirror: submitted alphas per scope with their OS
 //! start, turnover, investability ratio and current points.
 
-use rusqlite::params;
-use serde::Serialize;
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::catalog::ScopeKey;
 use crate::{Result, Store};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllocationReview {
+    pub snapshot: BTreeMap<String, i64>,
+    pub expected: BTreeMap<String, i64>,
+    pub in_flight: Option<(String, u32)>,
+    pub completed_writes: Vec<(String, u32)>,
+    pub verified: bool,
+}
+
+pub struct OsmosisLease<'a> {
+    store: &'a Store,
+    scope: String,
+    owner: String,
+}
+
+impl OsmosisLease<'_> {
+    pub fn renew(&self) -> Result<()> {
+        let n = self.store.conn().execute("UPDATE osmosis_scope_lease SET expires_at = ?3 WHERE scope = ?1 AND owner = ?2", params![self.scope, self.owner, crate::now_ms() + 900_000])?;
+        if n == 0 { return Err(crate::StoreError::Refused("Osmosis write lease was lost; review the live holdings again".into())); }
+        Ok(())
+    }
+}
+
+impl Drop for OsmosisLease<'_> {
+    fn drop(&mut self) {
+        let _ = self.store.conn().execute("DELETE FROM osmosis_scope_lease WHERE scope = ?1 AND owner = ?2", params![self.scope, self.owner]);
+    }
+}
 
 /// A submitted alpha as the allocator sees it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OsmosisAlpha {
     pub alpha_id: String,
-    /// `YYYY-MM-DD`, from BRAIN's OS start date, else the submission date.
+    /// `YYYY-MM-DD`, from BRAIN's OS start date.
     pub os_start: Option<String>,
     pub sharpe: Option<f64>,
     pub turnover: Option<f64>,
@@ -56,6 +87,32 @@ pub fn osmosis_label(scope: &ScopeKey) -> String {
 }
 
 impl Store {
+    pub fn osmosis_lease(&self, scope: &ScopeKey) -> Result<OsmosisLease<'_>> {
+        let scope = format!("{}|{}|{}", scope.instrument_type, scope.region, scope.delay);
+        let owner = crate::new_id();
+        let now = crate::now_ms();
+        let n = self.conn().execute("INSERT INTO osmosis_scope_lease (scope,owner,expires_at) VALUES (?1,?2,?3)
+            ON CONFLICT(scope) DO UPDATE SET owner=excluded.owner, expires_at=excluded.expires_at WHERE expires_at <= ?4",
+            params![scope, owner, now + 900_000, now])?;
+        if n == 0 { return Err(crate::StoreError::Refused("This scope already has an Osmosis operation in progress".into())); }
+        Ok(OsmosisLease { store: self, scope, owner })
+    }
+
+    pub fn osmosis_review(&self, plan_id: &str) -> Result<Option<AllocationReview>> {
+        let json: Option<String> = self.read().query_row("SELECT progress_json FROM osmosis_review WHERE plan_id = ?1", [plan_id], |r| r.get(0)).optional()?;
+        json.map(|value| crate::from_json(&value)).transpose()
+    }
+
+    pub fn save_osmosis_review(&self, plan_id: &str, review: &AllocationReview) -> Result<()> {
+        let updated = self.conn().execute("INSERT INTO osmosis_review (plan_id,progress_json)
+            SELECT id, ?2 FROM osmosis_plan WHERE id = ?1 AND deleted_at IS NULL AND status = 'draft'
+            ON CONFLICT(plan_id) DO UPDATE SET progress_json=excluded.progress_json", params![plan_id, crate::to_json(review)?])?;
+        if updated == 0 {
+            return Err(crate::StoreError::Refused("Only an open draft can be reviewed or applied".into()));
+        }
+        Ok(())
+    }
+
     /// Scopes (region and delay, every universe in them) that hold submitted alphas.
     pub fn osmosis_scopes(&self, pnl_series: &str) -> Result<Vec<OsmosisScope>> {
         let conn = self.read();
@@ -70,6 +127,8 @@ impl Store {
                     SUM(upper(COALESCE(a.type, 'REGULAR')) = 'SUPER' AND s.alpha_id IS NOT NULL)
              FROM alpha a LEFT JOIN alpha_series s ON s.alpha_id = a.alpha_id AND s.name = ?1
              WHERE a.status = 'ACTIVE' AND a.region IS NOT NULL AND a.delay IS NOT NULL
+               AND replace(upper(trim(COALESCE(json_extract(a.raw_json, '$.settings.simulationMode'), ''))), '-', '_') NOT IN ('FAST', 'FAST_D1')
+               AND NOT EXISTS (SELECT 1 FROM json_each(a.tags_json) WHERE replace(upper(trim(value)), '-', '_') = 'FAST_D1')
              GROUP BY 1, 2, 3 ORDER BY COUNT(*) DESC",
         )?;
         let rows = stmt
@@ -109,7 +168,7 @@ impl Store {
     pub fn osmosis_alphas(&self, scope: &ScopeKey, pnl_series: &str) -> Result<Vec<OsmosisAlpha>> {
         let conn = self.read();
         let mut stmt = conn.prepare(
-            "SELECT a.alpha_id, COALESCE(a.os_start_date, substr(a.date_submitted, 1, 10)),
+            "SELECT a.alpha_id, a.os_start_date,
                     m.sharpe, m.turnover, ic.sharpe,
                     CAST(json_extract(a.raw_json, '$.osmosisPoints') AS INTEGER),
                     s.alpha_id IS NOT NULL,
@@ -122,7 +181,8 @@ impl Store {
                AND (?3 = '' OR upper(a.universe) = ?3)
                AND upper(COALESCE(a.instrument_type, 'EQUITY')) = ?4
                -- Fast-D1 (fast-simulation) alphas cannot hold osmosis points; BRAIN rejects them.
-               AND upper(COALESCE(json_extract(a.raw_json, '$.settings.simulationMode'), '')) != 'FAST'
+               AND replace(upper(trim(COALESCE(json_extract(a.raw_json, '$.settings.simulationMode'), ''))), '-', '_') NOT IN ('FAST', 'FAST_D1')
+               AND NOT EXISTS (SELECT 1 FROM json_each(a.tags_json) WHERE replace(upper(trim(value)), '-', '_') = 'FAST_D1')
              ORDER BY upper(COALESCE(a.type, 'REGULAR')) = 'SUPER', a.alpha_id",
         )?;
         let rows = stmt

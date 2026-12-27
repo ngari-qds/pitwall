@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Badge, Card, EmptyState, PageHeader, Skeleton, Tabs } from '@pitwall/ui';
+import { Badge, Button, Card, EmptyState, PageHeader, Skeleton, Tabs } from '@pitwall/ui';
 import { Activity, ClipboardList, Eye, FileText, Lock, ScrollText } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api, errorMessage, type HypothesisDraft, type HypothesisView, type LedgerOverview } from '../ipc';
@@ -15,6 +15,9 @@ import { Decide, STATUS_OF, type Action } from './research/Decide';
 import { Unfiled } from './research/Unfiled';
 import { ScreenGuide } from '../components/ScreenGuide';
 import { useScreenActive } from '../lib/screenActive';
+import { Drawer } from '../components/Drawer';
+import { WebResearch } from './research/WebResearch';
+import { CommunityNotes } from './research/CommunityNotes';
 
 type Tab = 'plan' | 'trials' | 'integrity' | 'log';
 const NEW = '@new';
@@ -31,6 +34,8 @@ export function Research() {
   const [view, setView] = useState<HypothesisView | null>(null);
   const [tab, setTab] = useRemembered<Tab>('research.tab', 'plan');
   const [busy, setBusy] = useState(false);
+  const [webOpen, setWebOpen] = useState(false);
+  const [communityOpen, setCommunityOpen] = useState(false);
 
   const loadOverview = useCallback(() => {
     api
@@ -136,7 +141,17 @@ export function Research() {
   const h = view?.hypothesis;
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
-      <PageHeader title="Research" subtitle="Hypotheses written before simulating, every try counted, held-out periods sealed, decisions with reasons" />
+      <PageHeader title="Research" subtitle="Hypotheses written before simulating, every try counted, held-out periods sealed, decisions with reasons"
+        actions={<div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" onClick={() => setWebOpen(true)}>Web research</Button>
+          <Button size="sm" variant="outline" onClick={() => setCommunityOpen(true)}>Community drafts</Button>
+        </div>} />
+      <Drawer open={webOpen} title="Web research" onClose={() => setWebOpen(false)}>
+        <WebResearch />
+      </Drawer>
+      <Drawer open={communityOpen} title="Community drafts" onClose={() => setCommunityOpen(false)}>
+        <CommunityNotes />
+      </Drawer>
       <ScreenGuide id="research" steps={['Write a hypothesis before simulating', 'Seal its plan and held-out period', 'Simulate under it, then decide with the integrity numbers']} />
       <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[18rem_minmax(0,1fr)] 2xl:grid-cols-[22rem_minmax(0,1fr)]">
         <Card className="flex min-h-0 flex-col p-4">

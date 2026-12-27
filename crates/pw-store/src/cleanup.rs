@@ -64,6 +64,11 @@ const UNPROMISING: &str = "SELECT a.alpha_id FROM alpha a
        AND NOT EXISTS (SELECT 1 FROM alpha_metric m WHERE m.alpha_id = a.alpha_id AND m.period = 'is'
                        AND m.sharpe IS NOT NULL AND ABS(m.sharpe) >= ?2)";
 
+const LOCAL_SIMULATIONS: &str = "SELECT a.alpha_id FROM alpha a
+    WHERE a.date_submitted IS NULL
+      AND (UPPER(a.status) = 'UNSUBMITTED' OR (a.status IS NULL AND EXISTS (
+          SELECT 1 FROM trial t WHERE t.alpha_id = a.alpha_id AND t.state = 'done')))";
+
 /// Bulky rows about an alpha: table, the column naming the alpha, and what they are.
 const BULKY: &[(&str, &str, &str)] = &[
     ("alpha_series", "alpha_id", "daily PnL and other series"),
@@ -77,6 +82,23 @@ const BULKY: &[(&str, &str, &str)] = &[
 ];
 
 impl Store {
+    pub fn local_simulation_count(&self) -> Result<u64> {
+        Ok(self.read().query_row(
+            &format!("SELECT COUNT(*) FROM ({LOCAL_SIMULATIONS})"),
+            [], |row| row.get::<_, i64>(0),
+        )? as u64)
+    }
+
+    /// Removes local simulation records while keeping the trial ledger and all submitted alphas.
+    pub fn delete_local_simulations(&self) -> Result<u64> {
+        self.tx(|tx| {
+            for column in ["alpha_a", "alpha_b"] {
+                tx.execute(&format!("DELETE FROM correlation WHERE {column} IN ({LOCAL_SIMULATIONS})"), [])?;
+            }
+            Ok(tx.execute(&format!("DELETE FROM alpha WHERE alpha_id IN ({LOCAL_SIMULATIONS})"), [])? as u64)
+        })
+    }
+
     pub fn cleanup_policy(&self) -> Result<CleanupPolicy> {
         let mut p: CleanupPolicy = self
             .meta(POLICY_KEY)?
@@ -232,6 +254,26 @@ mod tests {
         )
         .unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    }
+
+    #[test]
+    fn deleting_local_simulations_preserves_submissions_and_trial_history() {
+        let store = Store::open_in_memory().unwrap();
+        alpha(&store, "LOCAL", "UNSUBMITTED", 2.0);
+        alpha(&store, "LIVE", "ACTIVE", 2.0);
+        alpha(&store, "DATED", "UNSUBMITTED", 2.0);
+        alpha(&store, "OLD", "DECOMMISSIONED", 2.0);
+        store.conn().execute(
+            "UPDATE alpha SET date_submitted = '2026-12-01' WHERE alpha_id = 'DATED'", [],
+        ).unwrap();
+        let pnl = crate::series::Series::new(vec![1, 2, 3], vec![0.1, -0.2, 0.3]).unwrap();
+        store.put_series("LOCAL", "pnl", &pnl, "daily-pnl").unwrap();
+        assert_eq!(store.local_simulation_count().unwrap(), 1);
+        assert_eq!(store.delete_local_simulations().unwrap(), 1);
+        assert_eq!(store.alpha_count().unwrap(), 3);
+        assert_eq!(store.local_simulation_count().unwrap(), 0);
+        assert!(store.series("LOCAL", "pnl").unwrap().is_none());
+        assert_eq!(store.trial("t-LOCAL").unwrap().alpha_id.as_deref(), Some("LOCAL"));
     }
 
     #[test]

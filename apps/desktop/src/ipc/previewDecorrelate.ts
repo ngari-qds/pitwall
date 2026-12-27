@@ -1,6 +1,6 @@
 import type { AlphaRow, Anatomy, Api, DecorrelateOriginal, DecorrelateRow, DecorrelateVariant, GeneticSite, GeneticSpec, ReworkGoal, SimSettings } from './types';
 
-type DecorrelateApi = Pick<Api, 'decorrelateCandidates' | 'decorrelatePlan' | 'decorrelateCompare' | 'decorrelateChecks' | 'decorrelateGenetic'>;
+type DecorrelateApi = Pick<Api, 'decorrelateCandidates' | 'decorrelatePlan' | 'decorrelateCompare' | 'decorrelateChecks' | 'decorrelateGenetic' | 'decorrelateFieldSwaps'>;
 
 /** The label the variants of an alpha are queued under, as in the desktop app. */
 export const decorrelateLabel = (alphaId: string, goal: ReworkGoal = 'correlation') => (goal === 'correlation' ? `decorrelate · ${alphaId}` : `${goal} · ${alphaId}`);
@@ -182,9 +182,10 @@ export function previewGenetic(expression: string, spec: GeneticSpec): Decorrela
   const swap = (e: string, s: GeneticSite, to: string) => {
     const timeSeries = familyOf(to) === 'Time Series';
     const group = familyOf(to) === 'Group';
-    const at = e.indexOf(`${s.operator}(`);
-    if (at < 0) return e;
-    const argStart = at + s.operator.length + 1;
+    const match = [...expression.matchAll(/\b[A-Za-z_]\w*\s*\(/g)][s.index];
+    if (!match) return e;
+    const at = match.index;
+    const argStart = at + match[0].length;
     let depth = 0, end = argStart;
     for (let i = argStart; i < e.length; i++) {
       if (e[i] === '(') depth++;
@@ -217,6 +218,23 @@ export function previewGenetic(expression: string, spec: GeneticSpec): Decorrela
         changes.unshift(`${s.operator} → ${o}`);
       }
       keep(e, changes.join('; '));
+    }
+  }
+  return [...out, ...previewFieldSwaps(expression, spec.swapFields ?? [], seen)];
+}
+
+function previewFieldSwaps(expression: string, fields: string[], seen = new Set([expression])): DecorrelateVariant[] {
+  const own = previewFields(expression);
+  const out: DecorrelateVariant[] = [];
+  for (const from of own) {
+    for (const field of fields) {
+      const to = field.trim();
+      if (!/^[a-z_]\w*$/i.test(to) || own.includes(to)) continue;
+      const code = expression.replace(new RegExp(`\\b${from}\\b`, 'g'), to);
+      if (seen.has(code)) continue;
+      seen.add(code);
+      out.push({ kind: 'field', method: 'field', expression: code, change: `${from} → ${to}`,
+        why: 'Evaluate the same structure using another field' });
     }
   }
   return out;
@@ -258,6 +276,10 @@ export function previewDecorrelate(gate: () => void, alphas: () => AlphaRow[], r
     async decorrelateGenetic(alphaId, _goal, spec) {
       gate();
       return previewGenetic(original(alphaId.trim()).expression, spec);
+    },
+    async decorrelateFieldSwaps(alphaId, fields) {
+      gate();
+      return previewFieldSwaps(original(alphaId.trim()).expression, fields);
     },
     async decorrelateCompare(alphaId, fetch, goal = 'correlation') {
       gate();

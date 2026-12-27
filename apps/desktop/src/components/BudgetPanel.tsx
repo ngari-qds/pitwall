@@ -44,7 +44,7 @@ export function BudgetPanel() {
     }
   }
   return (
-    <div className="mt-6 grid min-w-0 max-w-lg gap-3 border-t border-border pt-5">
+    <div className="grid w-full min-w-0 gap-3">
       <div>
         <h3 className="flex items-center gap-1.5 font-display text-sm font-bold uppercase tracking-wide text-hi">
           <Wallet className="h-4 w-4 text-accent-ink" aria-hidden="true" /> Daily campaign budget

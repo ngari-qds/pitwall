@@ -286,34 +286,10 @@ that cuts it is queued at once (smoothed, neutralized by a finer group, its extr
 `winsorize(x, std=3)`, the truncation halved), not only the one the bandit likes best. The repair is
 a candidate of its own whose arm (`r:kind:action`) learns which repair works for which failure.
 
-**Breeding your own expression** (Workbench → Ladder → *Your expression*). Instead of fields, rung
-0 can start from an expression you write. Its data field is swapped for others, systematically:
-the fields you choose in the picker, else every field your field rule lets in, in the order the
-Ladder suggests them (untouched first, then value score, then coverage), never a group, a
-bookkeeping field or one of another type. With *Lookbacks by cadence*, a swapped-in field's
-lookbacks move to its own windows at the same place in the set (daily 5 → quarterly 63, daily 21 →
-quarterly 252, sparse event data in between), so sparse data gets windows it can fill; the data
-check still moves anything that would not suit the data either way, and says so. Its operators are
-replaced by genetic engineering (below), only by operators of the chosen set (every operator, your
-best, your usual, unused this quarter). *One change each* makes each expression differ from yours in
-one gene, field and operator expressions in turn; *every change at once* swaps the field and
-replaces the operators together. **Which operators** are engineered is yours to choose, as in the
-Decorrelate bench: the operators written in your expression appear as chips (*Engineer*), and
-picking some replaces only those, the rest left as written (none picked: every operator in it);
-`Engineer.only_ops` carries the names, `GeneticSpec.replace_ops` applies them. A bred rung has **no
-more expressions than the chosen set has operators**, the same cost as a rung built from fields. A
-bred rung is simulated, judged and wrapped like any rung (`ladder::engineered_rung`,
-`RungRequest.engineer`). The Ladder's field picker also has a **Sample** button that picks any
-number of eligible data fields at random, for a quick rung 0 over many fields. (From the command
-line a sample size of bred expressions is still available: `pitwall ladder rung --breed … --sample
-N`, `Engineer.sample`.)
+**Starting a Ladder.** Choose fields for rung 0 and eligible operators to wrap the best expressions on later rungs. Rework an existing Alpha in Workbench → Decorrelate.
 
-**Shuffled order, everywhere.** Nothing is simulated operator after operator. Every rung (rung 0,
-bred or from fields, and every rung that wraps the best) is put in a shuffled order when it is
-built; each operator's first form still comes before any second one, and the order is seeded by the
-rung and its expressions, so a campaign that plans the rung again gets the same order. Whatever runs
-first, or alone when a budget or a campaign's pace cuts a rung short, is a fair sample of every
-operator. Every batch of simulations is also shuffled as it goes into BRAIN multi-simulations, from
+**Shuffled order, everywhere.** A field sweep puts each operator's first form before its second.
+The order is seeded by the rung and its expressions. Every batch of simulations is also shuffled as it goes into BRAIN multi-simulations, from
 the Workbench (Ladder, Decorrelate, templates, sweeps) and from campaigns alike
 (`race::queue_linked`, the engine's queueing, `Rng::shuffle`).
 

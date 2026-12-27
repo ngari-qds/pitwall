@@ -39,7 +39,7 @@ function missing(d: DataOverview, needs: Need[]): Need[] {
  */
 export function ScreenGuide({ id, steps, needs = [], className }: { id: string; steps: string[]; needs?: Need[]; className?: string }) {
   const screenActive = useScreenActive();
-  const [open, setOpen] = useRemembered(`guide.${id}`, true);
+  const [open, setOpen] = useRemembered(`guide.${id}`, false);
   const [gaps, setGaps] = useState<Need[]>([]);
   const [running, setRunning] = useState<Set<string>>(new Set());
   const key = needs.join(',');

@@ -40,12 +40,15 @@ function when(ms: number) {
  * now or daily, and a restore that first snapshots the current state, so it can be undone.
  */
 export function DataCarePanel({ info }: { info: AppInfo | null }) {
+  const [section, setSection] = useState<'backups' | 'storage' | 'cleanup'>('backups');
+  const [backupPage, setBackupPage] = useState(0);
   const [care, setCare] = useState<DataCare | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [cleanup, setCleanup] = useState<CleanupView | null>(null);
+  const [confirmSimulationDelete, setConfirmSimulationDelete] = useState(false);
   const [what, setWhat] = useRemembered<ExportKind>('settings.export.what', 'alphas');
   const [format, setFormat] = useRemembered<ExportFormat>('settings.export.format', 'csv');
   const [exported, setExported] = useState<Exported | null>(null);
@@ -89,6 +92,21 @@ export function DataCarePanel({ info }: { info: AppInfo | null }) {
       load();
     } catch (e) {
       toast.error(errorMessage(e), { id: 'cleanup' });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function deleteSimulations() {
+    setBusy('local-simulations');
+    try {
+      const count = await api.deleteLocalSimulations();
+      setConfirmSimulationDelete(false);
+      setCleanup((current) => current && { ...current, unpromising: 0, localSimulations: 0 });
+      toast.success(`Deleted ${count.toLocaleString()} local simulation results.`);
+      load();
+    } catch (e) {
+      toast.error(errorMessage(e));
     } finally {
       setBusy(null);
     }
@@ -260,12 +278,89 @@ export function DataCarePanel({ info }: { info: AppInfo | null }) {
     </div>
   ) : null;
 
+  const page = Math.min(backupPage, Math.max(0, Math.ceil((care?.backups.length ?? 0) / 5) - 1));
   return (
-    <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-      <div className="grid min-w-0 content-start gap-4">
-        {facts}
-        {policyRow}
-        {cleanupRow}
+    <div className="grid min-w-0 gap-2">
+      <div className="border border-border bg-s1 p-3">{facts}</div>
+      <div className="flex flex-wrap gap-1" role="group" aria-label="Data care sections">
+        {(['backups', 'storage', 'cleanup'] as const).map((key) => <Button key={key} size="sm" variant={section === key ? 'accent' : 'outline'} aria-pressed={section === key} onClick={() => setSection(key)}>
+          {key === 'backups' ? 'Backups' : key === 'storage' ? 'Storage & export' : 'Clean-up & reset'}
+        </Button>)}
+      </div>
+      {section === 'cleanup' ? <div className="grid min-w-0 items-start gap-2 xl:grid-cols-2">
+        <div className="grid gap-3 border border-border bg-s1 p-3">{cleanupRow}
+        {cleanup ? (
+          <div className="grid gap-2 border-t border-line pt-3">
+            <p className="text-sm font-medium text-hi">Local simulation results</p>
+            <p className="text-xs text-md">
+              {cleanup.localSimulations.toLocaleString()} unsubmitted results on this device. Submitted alphas, BRAIN records, and the local trial history are preserved.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {confirmSimulationDelete ? (
+                <>
+                  <Button size="sm" variant="danger" loading={busy === 'local-simulations'} disabled={busy !== null} onClick={deleteSimulations}>Permanently delete all local results</Button>
+                  <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setConfirmSimulationDelete(false)}>Cancel</Button>
+                </>
+              ) : (
+                <Button size="sm" variant="outline" disabled={busy !== null || !cleanup.localSimulations} onClick={() => setConfirmSimulationDelete(true)}><Trash2 className="h-4 w-4" aria-hidden="true" /> Delete all local simulation results</Button>
+              )}
+            </div>
+          </div>
+        ) : null}</div>
+        <div className="grid gap-3 border border-border bg-s1 p-3">        <div className="grid min-w-0 gap-2 border-t border-border pt-4">
+          <span className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">Reset: start over as a new system</span>
+          {resetting ? (
+            <div className="grid gap-2 border border-danger/50 bg-danger/5 p-2.5">
+              <p className="text-xs text-md">
+                Removes everything Pitwall keeps for this account: alphas, simulations and their results, hypotheses and trials, missions, campaigns, templates, notes, the catalog, settings and every <b>backup</b> and <b>export</b>. Running work is stopped first. Nothing is backed up, so it cannot be undone. You stay signed in; your alphas on BRAIN are not touched.
+              </p>
+              <Checkbox label="Also forget the AI providers and their keys" checked={forgetAi} onChange={(e) => setForgetAi(e.target.checked)} />
+              <Input aria-label="Type RESET to confirm" placeholder="type RESET" value={resetWord} onChange={(e) => setResetWord(e.target.value)} className="font-data text-xs" />
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="fire" loading={busy === 'reset'} disabled={resetWord.trim() !== 'RESET' || (busy !== null && busy !== 'reset')} onClick={resetAll}>
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> Reset everything
+                </Button>
+                <Button size="sm" variant="ghost" disabled={busy === 'reset'} onClick={() => setResetting(false)}>
+                  Keep it
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <span>
+              <Button size="sm" variant="ghost" disabled={!care} onClick={() => setResetting(true)}>
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> Reset everything…
+              </Button>
+            </span>
+          )}
+        </div>
+        <div className="grid min-w-0 gap-2 border-t border-border pt-4">
+          <span className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">Remove this account&apos;s data</span>
+          {wiping && care ? (
+            <div className="grid gap-2 border border-danger/40 bg-danger/5 p-2.5">
+              <p className="text-xs text-md">
+                Everything kept on this computer for <span className="font-data text-hi">{care.account}</span> is removed for good: research records, backups ({care.backups.length}), the remembered sign-in and password. Your alphas on BRAIN stay. Export what you want to keep first.
+              </p>
+              <Input aria-label="Type the account id to confirm" placeholder={`type ${care.account}`} value={wipeId} onChange={(e) => setWipeId(e.target.value)} className="font-data text-xs" />
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="fire" loading={busy === 'wipe'} disabled={wipeId.trim() !== care.account || (busy !== null && busy !== 'wipe')} onClick={wipe}>
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Remove for good
+                </Button>
+                <Button size="sm" variant="ghost" disabled={busy === 'wipe'} onClick={() => setWiping(false)}>
+                  Keep it
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <span>
+              <Button size="sm" variant="ghost" disabled={!care} onClick={() => setWiping(true)}>
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Remove from this computer…
+              </Button>
+            </span>
+          )}
+        </div>
+</div>
+      </div> : null}
+      {section === 'storage' ? <div className="grid min-w-0 gap-3 border border-border bg-s1 p-3">
         <div className="grid min-w-0 gap-1 text-xs">
           <span className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">Data folder</span>
           <span className="break-all font-data text-md">{care?.folder ?? info?.home ?? '…'}</span>
@@ -278,12 +373,6 @@ export function DataCarePanel({ info }: { info: AppInfo | null }) {
         ) : care ? (
           <p className="text-[11px] text-lo">The data folder is not in a folder a sync service copies.</p>
         ) : null}
-        <div className="grid justify-items-start gap-2">
-          <Button variant="accent" loading={busy === 'backup'} disabled={!care || (busy !== null && busy !== 'backup')} onClick={backUp}>
-            <DatabaseBackup className="h-4 w-4" aria-hidden="true" /> Back up now
-          </Button>
-          <span className="text-[11px] text-lo">A consistent copy, taken while Pitwall keeps working. Pitwall also backs up once a day on its own.</span>
-        </div>
         <div className="grid min-w-0 gap-2 border-t border-border pt-4">
           <span className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">Export</span>
           <div className="flex flex-wrap items-center gap-2">
@@ -356,59 +445,17 @@ export function DataCarePanel({ info }: { info: AppInfo | null }) {
             </span>
           )}
         </div>
-        <div className="grid min-w-0 gap-2 border-t border-border pt-4">
-          <span className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">Reset: start over as a new system</span>
-          {resetting ? (
-            <div className="grid gap-2 border border-danger/50 bg-danger/5 p-2.5">
-              <p className="text-xs text-md">
-                Removes everything Pitwall keeps for this account: alphas, simulations and their results, hypotheses and trials, missions, campaigns, templates, notes, the catalog, settings and every <b>backup</b> and <b>export</b>. Running work is stopped first. Nothing is backed up, so it cannot be undone. You stay signed in; your alphas on BRAIN are not touched.
-              </p>
-              <Checkbox label="Also forget the AI providers and their keys" checked={forgetAi} onChange={(e) => setForgetAi(e.target.checked)} />
-              <Input aria-label="Type RESET to confirm" placeholder="type RESET" value={resetWord} onChange={(e) => setResetWord(e.target.value)} className="font-data text-xs" />
-              <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="fire" loading={busy === 'reset'} disabled={resetWord.trim() !== 'RESET' || (busy !== null && busy !== 'reset')} onClick={resetAll}>
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> Reset everything
-                </Button>
-                <Button size="sm" variant="ghost" disabled={busy === 'reset'} onClick={() => setResetting(false)}>
-                  Keep it
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <span>
-              <Button size="sm" variant="ghost" disabled={!care} onClick={() => setResetting(true)}>
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> Reset everything…
-              </Button>
-            </span>
-          )}
+      </div> : null}
+      {section === 'backups' ? <div className="grid items-start gap-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+        <div className="grid gap-3 border border-border bg-s1 p-3">{policyRow}
+        <div className="grid justify-items-start gap-2">
+          <Button variant="accent" loading={busy === 'backup'} disabled={!care || (busy !== null && busy !== 'backup')} onClick={backUp}>
+            <DatabaseBackup className="h-4 w-4" aria-hidden="true" /> Back up now
+          </Button>
+          <span className="text-[11px] text-lo">A consistent copy, taken while Pitwall keeps working. Pitwall also backs up once a day on its own.</span>
         </div>
-        <div className="grid min-w-0 gap-2 border-t border-border pt-4">
-          <span className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">Remove this account&apos;s data</span>
-          {wiping && care ? (
-            <div className="grid gap-2 border border-danger/40 bg-danger/5 p-2.5">
-              <p className="text-xs text-md">
-                Everything kept on this computer for <span className="font-data text-hi">{care.account}</span> is removed for good: research records, backups ({care.backups.length}), the remembered sign-in and password. Your alphas on BRAIN stay. Export what you want to keep first.
-              </p>
-              <Input aria-label="Type the account id to confirm" placeholder={`type ${care.account}`} value={wipeId} onChange={(e) => setWipeId(e.target.value)} className="font-data text-xs" />
-              <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="fire" loading={busy === 'wipe'} disabled={wipeId.trim() !== care.account || (busy !== null && busy !== 'wipe')} onClick={wipe}>
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Remove for good
-                </Button>
-                <Button size="sm" variant="ghost" disabled={busy === 'wipe'} onClick={() => setWiping(false)}>
-                  Keep it
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <span>
-              <Button size="sm" variant="ghost" disabled={!care} onClick={() => setWiping(true)}>
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Remove from this computer…
-              </Button>
-            </span>
-          )}
         </div>
-      </div>
-      <div className="grid min-w-0 content-start gap-2">
+      <div className="grid min-w-0 content-start gap-2 border border-border bg-s1 p-3">
         <div className="flex items-center justify-between gap-2">
           <p className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">Backups{care ? ` · ${care.backups.length}` : ''}</p>
           {care?.backups.length ? (
@@ -421,8 +468,8 @@ export function DataCarePanel({ info }: { info: AppInfo | null }) {
         {!care && !error ? <Skeleton className="h-64" /> : null}
         {care && !care.backups.length ? <p className="text-sm text-md">No backups yet. With automatic backups on, the first is written a minute after you sign in.</p> : null}
         {care && care.backups.length ? (
-          <ul className="grid max-h-[52vh] gap-1.5 overflow-y-auto pr-1">
-            {care.backups.map((b) => {
+          <ul className="grid gap-1.5">
+            {care.backups.slice(page * 5, (page + 1) * 5).map((b) => {
               const k = KIND[b.kind];
               const asking = confirm === b.name;
               return (
@@ -479,7 +526,12 @@ export function DataCarePanel({ info }: { info: AppInfo | null }) {
             })}
           </ul>
         ) : null}
-      </div>
+        {care && care.backups.length > 5 ? <div className="flex items-center justify-end gap-2 text-xs text-lo">
+          <Button size="sm" variant="ghost" disabled={!page} onClick={() => setBackupPage(page - 1)}>Previous</Button>
+          <span>{page * 5 + 1}–{Math.min(care.backups.length, (page + 1) * 5)} of {care.backups.length}</span>
+          <Button size="sm" variant="ghost" disabled={(page + 1) * 5 >= care.backups.length} onClick={() => setBackupPage(page + 1)}>Next</Button>
+        </div> : null}
+      </div></div> : null}
     </div>
   );
 }

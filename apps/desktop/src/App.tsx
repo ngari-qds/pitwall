@@ -1,34 +1,37 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import toast, { Toaster } from 'react-hot-toast';
-import { PageHeaderExtra, toastOptions } from '@pitwall/ui';
-import { api, errorMessage, type AppInfo, type HomeSummary, type LicenseStatus, type SessionState } from './ipc';
+import { toastOptions } from '@pitwall/ui';
+import { api, errorMessage, inTauri, type AppInfo, type HomeSummary, type LicenseStatus, type SessionState } from './ipc';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppBar, SCREENS, type Screen } from './components/AppBar';
 import { Backdrop } from './components/Backdrop';
 import { CommandPalette } from './components/CommandPalette';
-import { MusicChip, useMusicWake } from './components/MusicChip';
+import { WindowBar } from './components/WindowBar';
 import { WindowGuard } from './components/WindowGuard';
 import { ToastLimit, showNotice } from './lib/notices';
 import { PotentialAlphaStack } from './components/PotentialAlpha';
 import { Gate, LicenseGate, noteSessionActive } from './screens/Gate';
 import { Home } from './screens/Home';
-import { Workbench } from './screens/Workbench';
 import { Queue } from './screens/Queue';
-import { Alphas } from './screens/Alphas';
-import { Data } from './screens/Data';
-import { Settings } from './screens/Settings';
-import { MissionControl } from './screens/MissionControl';
-import { Portfolio } from './screens/Portfolio';
-import { Research } from './screens/Research';
 import { useSession } from './lib/useSession';
 import { useRemembered } from './lib/useRemembered';
 import { ScreenActive } from './lib/screenActive';
 import { checkForUpdate, updatesSupported } from './lib/updater';
+import { setResearchMode } from './lib/researchMode';
 import { FloatingView } from './components/FloatingView';
 import { floatingWindowId } from './lib/floatingWindow';
 
+const Workbench = lazy(() => import('./screens/Workbench').then((module) => ({ default: module.Workbench })));
+const Alphas = lazy(() => import('./screens/Alphas').then((module) => ({ default: module.Alphas })));
+const Data = lazy(() => import('./screens/Data').then((module) => ({ default: module.Data })));
+const Settings = lazy(() => import('./screens/Settings').then((module) => ({ default: module.Settings })));
+const MissionControl = lazy(() => import('./screens/MissionControl').then((module) => ({ default: module.MissionControl })));
+const Portfolio = lazy(() => import('./screens/Portfolio').then((module) => ({ default: module.Portfolio })));
+const Research = lazy(() => import('./screens/Research').then((module) => ({ default: module.Research })));
+
 export function App() {
   const session = useSession();
+  const [collapsed, setCollapsed] = useRemembered('nav.collapsed', false);
   const [info, setInfo] = useState<AppInfo | null>(null);
   useEffect(() => {
     api.appInfo().then(setInfo);
@@ -50,21 +53,24 @@ export function App() {
     );
   }
   return (
-    <>
+    <div className="flex h-full min-h-0 flex-col">
+      {inTauri || session.state === 'active' ? <WindowBar collapsed={collapsed} onToggle={licensed && session.state === 'active' ? () => setCollapsed(!collapsed) : undefined} /> : null}
+      <div className="min-h-0 flex-1">
       {session.state !== 'active' ? (
         <Gate session={session} />
       ) : !license ? (
         <Gate session={{ state: 'restoring' }} />
       ) : licensed ? (
-        <Shell session={session} preview={info?.preview ?? false} />
+        <Shell session={session} preview={info?.preview ?? false} collapsed={collapsed} />
       ) : (
         <LicenseGate status={license} onChange={setLicense} />
       )}
+      </div>
       <Toaster position="top-center" toastOptions={toastOptions} />
       <ToastLimit />
       <PotentialAlphaStack />
       <WindowGuard />
-    </>
+    </div>
   );
 }
 
@@ -107,7 +113,12 @@ function useLicense(active: boolean): [LicenseStatus | null, (s: LicenseStatus) 
 }
 
 /** The signed-in application. Nothing here renders without an active session. */
-function Shell({ session, preview }: { session: Extract<SessionState, { state: 'active' }>; preview: boolean }) {
+function Shell({ session, preview, collapsed }: { session: Extract<SessionState, { state: 'active' }>; preview: boolean; collapsed: boolean }) {
+  useEffect(() => {
+    let active = true;
+    api.researchMode().then((mode) => { if (active) setResearchMode(mode); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [session.userId]);
   // A reload (or a restart) opens the screen you were on, not the Pit Wall.
   const [stored, setScreen] = useRemembered<Screen>('screen', 'home');
   const screen: Screen = SCREENS.some((s) => s.id === stored) ? stored : 'home';
@@ -116,7 +127,6 @@ function Shell({ session, preview }: { session: Extract<SessionState, { state: '
     setVisited((v) => (v.has(screen) ? v : new Set(v).add(screen)));
   }, [screen]);
   const [palette, setPalette] = useState(false);
-  useMusicWake();
   const [summary, setSummary] = useState<HomeSummary>();
   const [error, setError] = useState<string | null>(null);
 
@@ -210,28 +220,29 @@ function Shell({ session, preview }: { session: Extract<SessionState, { state: '
 
   return (
     <div className="flex h-full">
-      <AppBar screen={screen} onNavigate={setScreen} onSearch={() => setPalette(true)} session={session} quota={summary?.quota} preview={preview} />
+      <AppBar screen={screen} onNavigate={setScreen} onSearch={() => setPalette(true)} session={session} quota={summary?.quota} preview={preview} collapsed={collapsed} />
       <CommandPalette open={palette} onClose={() => setPalette(false)} onNavigate={setScreen} />
-      <PageHeaderExtra.Provider value={<MusicChip />}>
       <div className="relative min-w-0 flex-1 bg-base">
       <Backdrop />
-      <main className="relative h-full overflow-y-auto">
-        <div className="mx-auto h-full w-full max-w-[1760px] px-5 py-4 lg:px-8">
+      <main className="pw-terminal relative h-full overflow-y-auto overflow-x-hidden">
+        <div className="h-full w-full min-w-0 px-3 py-3 lg:px-4 xl:px-5">
           {/* A screen stays mounted once visited, hidden while another shows: unsaved work, open
               steps and results survive switching screens; its polling pauses while hidden. */}
-          {SCREENS.filter((s) => visited.has(s.id)).map(({ id }) => (
-            <div key={id} hidden={id !== screen} className="h-full">
+          {SCREENS.filter((s) => s.id === screen || visited.has(s.id)).map(({ id }) => (
+            <div key={id} hidden={id !== screen} className="h-full min-w-0" data-workspace={id}>
               <ScreenActive.Provider value={id === screen}>
                 <ErrorBoundary name={SCREENS.find((s) => s.id === id)?.label ?? 'This screen'}>
+                <Suspense fallback={<p className="p-4 text-sm text-lo" role="status">Opening {SCREENS.find((s) => s.id === id)?.label ?? 'screen'}…</p>}>
                 {id === 'home' ? <Home session={session} summary={summary} error={error} onRetry={refresh} onNavigate={setScreen} /> : null}
                 {id === 'missions' ? <MissionControl /> : null}
                 {id === 'workbench' ? <Workbench onOpenQueue={() => setScreen('queue')} onOpenMissions={() => setScreen('missions')} /> : null}
                 {id === 'research' ? <Research /> : null}
                 {id === 'queue' ? <Queue /> : null}
-                {id === 'alphas' ? <Alphas syncedUntil={summary?.alphasSyncedUntil} pnl={summary?.pnl} onSynced={refresh} onOpenWorkbench={() => setScreen('workbench')} /> : null}
+                {id === 'alphas' ? <Alphas key={session.userId} accountId={session.userId} syncedUntil={summary?.alphasSyncedUntil} pnl={summary?.pnl} onSynced={refresh} onOpenWorkbench={() => setScreen('workbench')} /> : null}
                 {id === 'portfolio' ? <Portfolio /> : null}
-                {id === 'data' ? <Data onOpenWorkbench={() => setScreen('workbench')} /> : null}
+                {id === 'data' ? <Data key={session.userId} accountId={session.userId} onOpenWorkbench={() => setScreen('workbench')} /> : null}
                 {id === 'settings' ? <Settings session={session} /> : null}
+                </Suspense>
                 </ErrorBoundary>
               </ScreenActive.Provider>
             </div>
@@ -239,7 +250,6 @@ function Shell({ session, preview }: { session: Extract<SessionState, { state: '
         </div>
       </main>
       </div>
-      </PageHeaderExtra.Provider>
     </div>
   );
 }

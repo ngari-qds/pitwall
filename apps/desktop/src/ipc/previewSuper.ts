@@ -122,10 +122,22 @@ export function previewSuper(gate: () => void, check: (source: string) => FxRepo
           return { selection, count, message: '', usable: count >= 10 };
         });
     },
-    async superSuggest(settings: SimSettings, own: boolean, count: number): Promise<{ selections: string[]; combos: string[] }> {
+    async superSuggest(settings: SimSettings, own: boolean, count: number, pool?: 'atom' | 'powerPool' | 'both', combosOnly?: boolean): Promise<{ selections: string[]; combos: string[] }> {
       gate();
       await new Promise((r) => setTimeout(r, 500));
       const n = Math.max(1, Math.min(count, 60));
+      if (combosOnly) {
+        const combos = [63, 126, 252, 378, 504].slice(0, n).map((w) =>
+          `s = generate_stats(alpha); c = self_corr(s.returns, ${w}); p = if_else(c == 1, nan, c); (0.001 + max(1 - reduce_max(p), 0)) * sigmoid(ts_ir(s.returns, ${w})) / (1 + ts_std_dev(s.returns, 126))`);
+        return { selections: [], combos };
+      }
+      if (pool) {
+        const atom = 'in(classifications, "ATOM")';
+        const power = 'in(classifications, "POWER_POOL")';
+        const condition = pool === 'atom' ? atom : pool === 'powerPool' ? power : `(${atom} || ${power})`;
+        const selections = Array.from({ length: n }, (_, i) => `(${own ? 'own' : '!own'} && ${condition} && turnover < ${(0.15 + 0.03 * i).toFixed(2)}) * (1 - self_correlation)`);
+        return { selections, combos: [] };
+      }
       const pre = own ? 'own && ' : '';
       const fields = ['sharpe', 'fitness', 'returns', 'margin', 'drawdown', 'turnover', 'self_corr'];
       const selections = Array.from({ length: n }, (_, i) => `(${pre}${fields[(hash(`${settings.region}${i}`)) % fields.length]} > 0.${5 + (i % 4)}) * rank(fitness)`);

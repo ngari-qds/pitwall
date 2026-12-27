@@ -64,6 +64,24 @@ pub struct SpcRun {
     pub searched: bool,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpcModel {
+    pub provider: String,
+    pub model: String,
+    pub can_search: bool,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicResearch {
+    pub provider: String,
+    pub model: String,
+    pub searches: u64,
+    pub report: serde_json::Value,
+}
+
 /// What the engine asks of the crew. Every method has a sensible answer without AI.
 #[async_trait]
 pub trait Crew: Send + Sync {
@@ -150,8 +168,17 @@ pub trait Crew: Send + Sync {
     async fn spc_review(&self, _facts: &serde_json::Value) -> Result<serde_json::Value, String> {
         Err("the reviewer pass needs an AI provider (Settings → AI & crew)".into())
     }
-    async fn spc_run(&self, _prompt: &str, _search: bool) -> Result<SpcRun, String> {
+    async fn spc_run(&self, prompt: &str, search: bool) -> Result<SpcRun, String> {
+        self.spc_run_on(prompt, search, None).await
+    }
+    async fn spc_run_on(&self, _prompt: &str, _search: bool, _selected: Option<(&str, &str)>) -> Result<SpcRun, String> {
         Err("no AI provider is connected (Settings → AI & crew)".into())
+    }
+    fn spc_models(&self) -> Vec<SpcModel> {
+        Vec::new()
+    }
+    async fn public_research(&self, _question: &str, _selected: (&str, &str), _sources: &[crate::web::Page], _search: bool) -> Result<PublicResearch, String> {
+        Err("no web-enabled AI provider is connected".into())
     }
     /// Whether the Engineer's provider can search the web for an SPC run.
     fn spc_can_search(&self) -> bool {
@@ -479,8 +506,14 @@ impl Crew for CrewSlot {
     async fn spc_review(&self, facts: &serde_json::Value) -> Result<serde_json::Value, String> {
         self.get().spc_review(facts).await
     }
-    async fn spc_run(&self, prompt: &str, search: bool) -> Result<SpcRun, String> {
-        self.get().spc_run(prompt, search).await
+    async fn spc_run_on(&self, prompt: &str, search: bool, selected: Option<(&str, &str)>) -> Result<SpcRun, String> {
+        self.get().spc_run_on(prompt, search, selected).await
+    }
+    fn spc_models(&self) -> Vec<SpcModel> {
+        self.get().spc_models()
+    }
+    async fn public_research(&self, question: &str, selected: (&str, &str), sources: &[crate::web::Page], search: bool) -> Result<PublicResearch, String> {
+        self.get().public_research(question, selected, sources, search).await
     }
     fn spc_can_search(&self) -> bool {
         self.get().spc_can_search()

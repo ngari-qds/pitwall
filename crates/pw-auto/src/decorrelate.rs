@@ -273,6 +273,7 @@ pub struct Plan {
     /// Its operator calls and the data it reads: what genetic engineering replaces, and the only
     /// data any variant may read.
     pub anatomy: crate::genetic::Anatomy,
+    pub replacement_kinds: Vec<pw_fx::FieldKind>,
     /// The field the rewrites pair the alpha with (its own, chosen or the one it reads most).
     pub field: Option<String>,
 }
@@ -366,6 +367,98 @@ fn rewrites(
             .fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)))
     });
     let mut out: Vec<Rewrite> = Vec::new();
+    let operand = crate::oprules::operand(&f);
+    for (method, expression, change) in [
+        (
+            "relative change",
+            format!("{operand} / ts_delay({operand}, 21) - 1"),
+            "ts_delay",
+        ),
+        (
+            "deviation from mean",
+            format!("{operand} - ts_mean({operand}, 21)"),
+            "ts_mean",
+        ),
+        (
+            "relative to mean",
+            format!("{operand} / ts_mean({operand}, 63) - 1"),
+            "ts_mean",
+        ),
+        (
+            "deviation from median",
+            format!("{operand} - ts_median({operand}, 63)"),
+            "ts_median",
+        ),
+        (
+            "short versus long mean",
+            format!("ts_mean({operand}, 10) - ts_mean({operand}, 63)"),
+            "ts_mean",
+        ),
+        (
+            "local downside deviation",
+            format!("{operand} / ts_std_dev(min({operand}, 0), 63)"),
+            "ts_std_dev",
+        ),
+        (
+            "volatility change",
+            format!("ts_std_dev({operand}, 10) - ts_std_dev({operand}, 63)"),
+            "ts_std_dev",
+        ),
+        (
+            "change over volatility",
+            format!("ts_delta({operand}, 21) / ts_std_dev({operand}, 63)"),
+            "ts_std_dev",
+        ),
+        (
+            "bounded change",
+            format!("ts_delta({operand}, 21) / (1 + abs(ts_delta({operand}, 21)))"),
+            "ts_delta",
+        ),
+        (
+            "scale-free change",
+            format!("({operand} - ts_delay({operand}, 21)) / (abs({operand}) + abs(ts_delay({operand}, 21)) + 0.0001)"),
+            "ts_delay",
+        ),
+        (
+            "difference acceleration",
+            format!("ts_delta(ts_delta({operand}, 10), 10)"),
+            "ts_delta",
+        ),
+        (
+            "absolute activity surprise",
+            format!("abs({operand}) - ts_mean(abs({operand}), 21)"),
+            "ts_mean",
+        ),
+        (
+            "volatility compression",
+            format!("ts_std_dev({operand}, 10) / (ts_std_dev({operand}, 63) + 0.0001) - 1"),
+            "ts_std_dev",
+        ),
+        (
+            "median-normalized deviation",
+            format!("({operand} - ts_median({operand}, 63)) / (abs(ts_median({operand}, 63)) + 0.0001)"),
+            "ts_median",
+        ),
+        (
+            "historical innovation",
+            format!("({operand} - ts_mean({operand}, 63)) / (ts_std_dev({operand}, 63) + 0.0001)"),
+            "ts_std_dev",
+        ),
+    ] {
+        if crate::features::is_locked("advanced-alpha")
+            && matches!(method, "bounded change" | "scale-free change" | "historical innovation")
+        {
+            continue;
+        }
+        if listed.operators.contains_key(change) {
+            out.push((
+                format!("{head}{expression}"),
+                "arithmetic",
+                method.into(),
+                "Compare the signal with its own history to change the exposures that drive it".into(),
+            ));
+        }
+    }
     let mut add = |text: String, kind: &'static str, change: String, why: String| {
         out.push((format!("{head}{text}"), kind, change, why));
     };
@@ -610,6 +703,41 @@ pub fn variants(
     goal_variants(expression, catalog, descriptions, Goal::Correlation, None)
 }
 
+/// Removes one operator occurrence while preserving its first positional input and the rest
+/// of the program. The caller checks the result against the scope catalog.
+fn ablations(expression: &str) -> Vec<Rewrite> {
+    use pw_fx::ast::{ExprKind, StmtKind};
+    if crate::features::is_locked("advanced-alpha") {
+        return Vec::new();
+    }
+    let parsed = pw_fx::parse(expression);
+    if pw_fx::diagnostic::has_errors(&parsed.diagnostics) {
+        return Vec::new();
+    }
+    let mut variants = Vec::new();
+    for stmt in &parsed.program.stmts {
+        let value = match &stmt.kind {
+            StmtKind::Assign { value, .. } | StmtKind::Expr(value) => value,
+            StmtKind::Error => continue,
+        };
+        value.walk(&mut |node| {
+            let ExprKind::Call { callee, args } = &node.kind else { return; };
+            let Some(arg) = args.first().filter(|arg| arg.name.is_none()) else { return; };
+            if variants.len() >= 64 { return; }
+            let mut changed = expression.to_owned();
+            let operand = pw_fx::printer::format_expr(&arg.value);
+            changed.replace_range(node.span.start..node.span.end, &format!("({operand})"));
+            variants.push((
+                changed,
+                "ablation",
+                format!("Remove {} at column {}", callee.name, callee.span.start + 1),
+                "Measure how this occurrence contributes to the signal and its correlation.".into(),
+            ));
+        });
+    }
+    variants
+}
+
 /// The field the rewrites pair an alpha with: `chosen` when the alpha reads it, else the field it
 /// reads most.
 pub fn own_field(expression: &str, catalog: &dyn Catalog, chosen: Option<&str>) -> Option<String> {
@@ -684,6 +812,7 @@ pub fn goal_variants(
         Goal::Correlation => rewrites(expression, catalog, descriptions, own.as_deref())
             .into_iter()
             .map(|r| (r, "rewrite"))
+            .chain(catalog.knows_operators().then(|| ablations(expression)).into_iter().flatten().map(|r| (r, "rewrite")))
             .chain(wraps(expression, catalog).into_iter().map(|r| (r, "wrap")))
             .collect(),
         Goal::Turnover => goal_wraps(expression, catalog, TURNOVER_CUTTERS, goal)
@@ -733,7 +862,7 @@ pub fn genetic_variants(
 
 /// Datafield engineering: the alpha's structure carried onto other data. Each field the alpha reads
 /// is swapped for every provided field of the same kind (a vector field for a vector field, a
-/// matrix for a matrix), giving one offspring per field — the same idea on fresh data, other days'
+/// matrix for a matrix), giving one variant per compatible pair — the same idea on fresh data, other days'
 /// PnL. Unlike every other variant these read the new field, not the alpha's own, so each is checked
 /// against an allowed set that holds the swapped-in field rather than through [`checked`]; it is
 /// still written with its keywords, simulatable in the scope, and dedup'd against what came before.
@@ -754,7 +883,10 @@ pub fn field_swap_variants(
         let from_kind = kind_of(from);
         for to in fields {
             let to = to.trim();
-            if to.is_empty() || to == from.as_str() || own.iter().any(|f| f.as_str() == to) {
+            let mut chars = to.chars();
+            let identifier = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !identifier || own.iter().any(|f| f.as_str() == to) {
                 continue;
             }
             // Same kind only: a vector field for a vector field, a matrix for a matrix. When either
@@ -884,21 +1016,20 @@ pub fn plan_for(
         .into_iter()
         .filter_map(|o| o.description.map(|d| (o.name, d)))
         .collect();
-    let (mut variants, anatomy, field) = match &original.settings {
-        Some(s) => {
-            let scoped = crate::catalog::ScopedCatalog::new(store, catalog, s)?;
-            (
-                goal_variants(&original.expression, &scoped, &descriptions, goal, field),
-                crate::genetic::anatomy(&original.expression, &scoped),
-                own_field(&original.expression, &scoped, field),
-            )
+    let scoped = original.settings.as_ref().map(|s| crate::catalog::ScopedCatalog::new(store, catalog, s)).transpose()?;
+    let catalog = scoped.as_ref().map_or(catalog, |scoped| scoped as &dyn Catalog);
+    let mut variants = goal_variants(&original.expression, catalog, &descriptions, goal, field);
+    let anatomy = crate::genetic::anatomy(&original.expression, catalog);
+    let field = own_field(&original.expression, catalog, field);
+    let mut replacement_kinds = Vec::new();
+    for id in &anatomy.fields {
+        if let Some(info) = catalog.field(id)
+            && matches!(info.kind, pw_fx::FieldKind::Matrix | pw_fx::FieldKind::Vector)
+            && !replacement_kinds.contains(&info.kind)
+        {
+            replacement_kinds.push(info.kind);
         }
-        None => (
-            goal_variants(&original.expression, catalog, &descriptions, goal, field),
-            crate::genetic::anatomy(&original.expression, catalog),
-            own_field(&original.expression, catalog, field),
-        ),
-    };
+    }
     if let Some(s) = &original.settings {
         let offered = store.neutralizations_for(&s.instrument_type, &s.region, s.delay)?;
         for (settings, change, why) in goal_settings(s, goal, &offered) {
@@ -916,6 +1047,7 @@ pub fn plan_for(
         original,
         variants,
         anatomy,
+        replacement_kinds,
         field,
     })
 }
@@ -936,6 +1068,30 @@ pub fn genetic_for(
         }
         None => genetic_variants(&original.expression, catalog, spec, goal),
     })
+}
+
+/// Field substitutions for a saved alpha, checked against its simulation scope.
+pub fn field_swaps_for(
+    store: &Store,
+    catalog: &dyn Catalog,
+    alpha_id: &str,
+    fields: &[String],
+) -> pw_store::Result<Vec<Variant>> {
+    let original = original(store, alpha_id)?;
+    let scoped = original
+        .settings
+        .as_ref()
+        .map(|settings| crate::catalog::ScopedCatalog::new(store, catalog, settings))
+        .transpose()?;
+    let catalog = scoped
+        .as_ref()
+        .map_or(catalog, |scoped| scoped as &dyn Catalog);
+    Ok(field_swap_variants(
+        &original.expression,
+        catalog,
+        fields,
+        &mut HashSet::new(),
+    ))
 }
 
 /// Promising alphas to work on: your unsubmitted regular alphas, best Sharpe first.
@@ -989,6 +1145,7 @@ pub struct Compared {
     pub open_checks: Vec<String>,
     /// Correlation of its daily PnL with the original's.
     pub rho_original: Option<f64>,
+    pub pnl_dependence: Option<pw_quant::correlation::PnlDependence>,
     /// Its strongest correlation with a live alpha.
     pub max_live_rho: Option<f64>,
     pub max_live_with: Option<String>,
@@ -1039,11 +1196,7 @@ pub fn compare_for(store: &Store, alpha_id: &str, goal: Goal) -> pw_store::Resul
         missing.push(alpha_id.to_string());
     }
     let mut rows = Vec::new();
-    for t in store
-        .manual_trials(5_000)?
-        .into_iter()
-        .filter(|t| t.label.as_deref() == Some(label.as_str()))
-    {
+    for t in store.manual_trials_for_label(Some(&label), 5_000)? {
         let mut row = Compared {
             trial_id: t.id.clone(),
             alpha_id: t.alpha_id.clone(),
@@ -1059,6 +1212,7 @@ pub fn compare_for(store: &Store, alpha_id: &str, goal: Goal) -> pw_store::Resul
             failed_checks: Vec::new(),
             open_checks: Vec::new(),
             rho_original: None,
+            pnl_dependence: None,
             max_live_rho: None,
             max_live_with: None,
             needs_pnl: false,
@@ -1079,6 +1233,9 @@ pub fn compare_for(store: &Store, alpha_id: &str, goal: Goal) -> pw_store::Resul
             match store.series(id, pw_sync::pnl::PNL)? {
                 Some(s) => {
                     if let Some(o) = &own {
+                        if goal == Goal::Correlation {
+                            row.pnl_dependence = pw_quant::correlation::dated_dependence(&s.days, &s.values, &o.days, &o.values);
+                        }
                         row.rho_original = pw_quant::correlation::dated_pearson(
                             &s.days,
                             &s.values,
@@ -1161,6 +1318,15 @@ pub async fn check_passing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ablation_changes_one_occurrence_and_preserves_assignments() {
+        let variants = ablations("x = rank(close); rank(x) + rank(volume)");
+        assert_eq!(variants.len(), 3);
+        assert_eq!(variants[0].0, "x = (close); rank(x) + rank(volume)");
+        assert_eq!(variants[1].0, "x = rank(close); (x) + rank(volume)");
+        assert_eq!(variants[2].0, "x = rank(close); rank(x) + (volume)");
+    }
 
     fn account() -> pw_fx::MemoryCatalog {
         let mut c = pw_fx::MemoryCatalog::default();
@@ -1268,6 +1434,7 @@ mod tests {
             "open".to_string(),
             "nws_vec".to_string(),
             "close".to_string(),
+            "volume+open".to_string(),
         ];
         let v = field_swap_variants("rank(ts_delta(close, 5))", &c, &fields, &mut seen);
         // One per matrix field the alpha does not already read: volume and open. The vector field is
@@ -1503,7 +1670,7 @@ mod tests {
             assert!(kinds.contains(k), "{k} missing: {v:#?}");
         }
         assert!(
-            v.iter().all(|x| x.expression.contains("ts_delta(close")),
+            v.iter().filter(|x| x.kind != "ablation").all(|x| x.expression.contains("ts_delta(close")),
             "the idea is kept"
         );
         // Its own data only: no returns, volume or size brought in.
@@ -1563,6 +1730,7 @@ mod tests {
         assert!(
             !a.is_empty()
                 && a.iter()
+                    .filter(|x| x.kind != "ablation")
                     .all(|x| x.expression.starts_with("m = ts_mean(returns, 10);")),
             "{a:#?}"
         );

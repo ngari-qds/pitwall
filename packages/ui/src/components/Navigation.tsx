@@ -17,7 +17,7 @@ type IconType = ComponentType<{ className?: string }>;
 /** Text tabs with a 2px underline; the row sits on a hairline. Controlled. */
 export function Tabs<T extends string>({ tabs, value, onChange, className, label = 'Sections' }: { tabs: { value: T; label: ReactNode; icon?: IconType; badge?: ReactNode }[]; value: T; onChange: (value: T) => void; className?: string; label?: string }) {
   return (
-    <div className={cn('ah flex flex-wrap gap-x-4 border-b border-border xl:gap-x-5', className)} role="tablist" aria-label={label}>
+    <div className={cn('ah pw-tabs flex min-w-0 flex-wrap gap-x-4 border-b border-border xl:gap-x-5', className)} role="tablist" aria-label={label}>
       {tabs.map(({ value: key, label: text, icon: Icon, badge }) => (
         <button
           key={key}

@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Badge, Button, Callout, Card, Checkbox, Field, Input, NativeSelect, SectionHeading, StepNav, Stepper, Textarea, cn } from '@pitwall/ui';
+import { SpcRemotePanel } from './SpcRemotePanel';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { Badge, Button, Callout, Card, Checkbox, Field, Input, NativeSelect, StepNav, Stepper, Textarea, cn } from '@pitwall/ui';
 import { AlertTriangle, CheckCircle2, ClipboardCopy, Play, Plus, Save, SearchCheck, Sparkles, Trash2, XCircle } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { api, errorMessage, type SpcInstrument, type SpcOverview, type SpcPromptDraft, type SpcView } from '../../ipc';
+import { invoke } from '@tauri-apps/api/core';
+import { api, errorMessage, inTauri, type SpcInstrument, type SpcOverview, type SpcPromptDraft, type SpcRemote, type SpcRunRecord, type SpcView } from '../../ipc';
+import { useCrew } from '../../components/AiNotice';
 
 type Step = 'prompt' | 'run' | 'submit';
 
@@ -13,6 +16,30 @@ const STATUS: Record<string, { label: string; variant: 'neutral' | 'accent' | 's
 };
 
 const EMPTY: SpcPromptDraft = { id: null, name: '', thesis: '', promptText: '', region: null, sector: null, frequency: 'Weekly', weight: 0.5 };
+
+const CHAT_SERVICES = [
+  { id: 'chatgpt', label: 'ChatGPT', url: 'https://chatgpt.com/' },
+  { id: 'claude', label: 'Claude', url: 'https://claude.ai/new' },
+  { id: 'gemini', label: 'Gemini', url: 'https://gemini.google.com/app' },
+] as const;
+
+function openChat(service: (typeof CHAT_SERVICES)[number], prompt: string) {
+  copy('Prompt', prompt);
+  if (inTauri) void invoke('open_spc_chat', { service: service.id }).catch((e) => toast.error(errorMessage(e)));
+  else window.open(service.url, '_blank', 'noopener,noreferrer');
+}
+
+function exactSample(source: string | null | undefined) {
+  if (!source) return false;
+  try {
+    const value: unknown = JSON.parse(source);
+    return Array.isArray(value) && value.length > 0 && value.every((row) =>
+      row && typeof row === 'object' && Object.keys(row).length === 7
+      && ['company_name', 'ticker', 'isin', 'mic'].every((key) => typeof row[key] === 'string')
+      && Number.isSafeInteger(row.investment_horizon)
+      && Number.isFinite(row.confidence_score) && Number.isFinite(row.return_prediction));
+  } catch { return false; }
+}
 
 /** How a listing check reads, in a word and an icon. */
 function Listing({ i }: { i: SpcInstrument }) {
@@ -51,14 +78,10 @@ function CopyRow({ label, value, mono }: { label: string; value: string; mono?: 
   );
 }
 
-/**
- * SPC prompts: a written thesis an LLM turns into a long/short portfolio of global equities, run
- * daily by the competition. Your AI Engineer writes each new one unlike every prompt you have (other
- * mechanisms, other companies, segments not yet covered), runs it the way the competition does, and
- * the output is checked as the competition validates it. Everything to submit is laid out to copy;
- * Pitwall never submits for you.
- */
-export function SpcBench() {
+/** Shared SPC draft, validation and submission workspace for Workbench and Portfolio. */
+export function SpcBench({ competition = false }: { competition?: boolean } = {}) {
+  const [remote, setRemote] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
   const [o, setO] = useState<SpcOverview | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<SpcPromptDraft>(EMPTY);
@@ -70,19 +93,62 @@ export function SpcBench() {
   const [pasted, setPasted] = useState('');
   const [model, setModel] = useState('');
   const [version, setVersion] = useState('');
+  const [runProvider, setRunProvider] = useState('');
+  const [runModel, setRunModel] = useState('');
+  const [history, setHistory] = useState<SpcRunRecord[]>([]);
+  const modelList = useId();
   const [search, setSearch] = useState(true);
   const [figiKey, setFigiKey] = useState('');
+  const [form, setForm] = useState<SpcRemote['form'] | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formAttempt, setFormAttempt] = useState(0);
 
   const load = useCallback(() => {
-    api.spcOverview().then(setO).catch((e) => toast.error(errorMessage(e)));
+    api.spcOverview().then((next) => {
+      setO((previous) => ({
+        ...next,
+        prompts: next.prompts.map((view) => {
+          const latest = previous?.prompts.find((candidate) => candidate.prompt.id === view.prompt.id && candidate.prompt.updatedAt === view.prompt.updatedAt);
+          if (!latest) return view;
+          return {
+            ...view,
+            lastRun: latest.lastRun,
+            stability: latest.stability,
+            reviewed: latest.reviewed,
+            check: view.check && latest.check ? { ...view.check, warnings: [...new Set([...view.check.warnings, ...latest.check.warnings])] } : view.check,
+          };
+        }),
+      }));
+    }).catch((e) => toast.error(errorMessage(e)));
   }, []);
   useEffect(load, [load]);
+  const needsForm = competition || step !== 'prompt';
+  useEffect(() => {
+    if (!needsForm) return;
+    let live = true;
+    setFormError(null);
+    api.spcRemote(0).then((response) => { if (live) setForm(response.form); })
+      .catch((e) => { if (live) setFormError(errorMessage(e)); });
+    return () => { live = false; };
+  }, [needsForm, formAttempt]);
 
   const current: SpcView | null = useMemo(() => o?.prompts.find((p) => p.prompt.id === selected) ?? null, [o, selected]);
+  const updatedAt = current?.prompt.updatedAt;
+  useEffect(() => {
+    setHistory([]);
+    if (!selected || step !== 'run') return;
+    let alive = true;
+    api.spcRunHistory(selected).then((runs) => { if (alive) setHistory(runs); })
+      .catch((e) => { if (alive) toast.error(errorMessage(e), { id: 'spc-history' }); });
+    return () => { alive = false; };
+  }, [selected, step, updatedAt]);
   const pick = (v: SpcView | null) => {
     setSelected(v?.prompt.id ?? null);
     setDraft(v ? { id: v.prompt.id, name: v.prompt.name, thesis: v.prompt.thesis, promptText: v.prompt.promptText, region: v.prompt.region, sector: v.prompt.sector, frequency: v.prompt.frequency, weight: v.prompt.weight } : EMPTY);
     setPasted('');
+    setModel(v?.prompt.model ?? '');
+    setVersion(v?.prompt.modelVersion ?? '');
+    setConfirmed(false);
   };
   const kept = (v: SpcView) => {
     setO((x) => (x ? { ...x, prompts: [v, ...x.prompts.filter((p) => p.prompt.id !== v.prompt.id)] } : x));
@@ -103,7 +169,19 @@ export function SpcBench() {
     }
   }
 
-  const ai = !!o && !o.crew.startsWith('rules');
+  const { ai } = useCrew();
+  const executionModels = o?.executionModels ?? [];
+  const providers = [...new Set(executionModels.map((choice) => choice.provider))].sort();
+  const providerModels = executionModels.filter((choice) => choice.provider === runProvider);
+  const execution = runProvider
+    ? providerModels.find((choice) => choice.model === runModel)
+    : executionModels.find((choice) => choice.isDefault);
+  const canSearch = execution?.canSearch ?? (!runProvider && !!o?.canSearch);
+  const modelFamilies = form?.modelFamily?.choices ?? [];
+  const modelOptions = modelFamilies.flatMap((family) => family.items);
+  const savedModel = current?.prompt.modelVersion;
+  const modelAccepted = !!savedModel && modelOptions.some((item) => item.value === savedModel);
+  const rawSampleAccepted = exactSample(current?.prompt.outputJson);
   const c = o?.coverage;
   const dirty = !!current && (draft.name !== current.prompt.name || draft.thesis !== current.prompt.thesis || draft.promptText !== current.prompt.promptText || draft.region !== current.prompt.region || draft.sector !== current.prompt.sector || draft.frequency !== current.prompt.frequency || draft.weight !== current.prompt.weight);
   const check = current?.check;
@@ -112,49 +190,62 @@ export function SpcBench() {
     : (check?.positions ?? []).map((p) => ({ isin: p.isin, ticker: p.ticker, mic: p.mic, company: p.company_name, confidence: p.confidence_score, horizon: p.investment_horizon, ret: p.return_prediction, sector: check?.sectors[p.isin] ?? null, listing: null, listingDetail: null }));
   const notFound = rows.filter((r) => r.listing === 'notFound').length;
   const checkedListings = rows.some((r) => r.listing);
-  const searching = search && !!o?.canSearch;
+  const wrongListings = rows.filter((row) => row.listing === 'otherExchange').length;
+  const tooFew = !!current && ['rules', 'ai'].includes(current.prompt.source) && (check?.positions.length ?? 0) < 3;
+  const searching = search;
   const steps = [
     { id: 'prompt', title: 'Prompt', summary: current ? `${current.chars.toLocaleString()} / 10,000 characters` : 'write or generate one', done: !!current },
     { id: 'run', title: 'Run & check', summary: check ? (check.problems.length ? `${check.problems.length} problem(s)` : `${check.positions.length} positions pass`) : 'not run yet', disabled: !current, done: !!check && !check.problems.length },
-    { id: 'submit', title: 'Submit', summary: current?.prompt.status === 'submitted' ? 'marked submitted' : 'copy each field', disabled: !current || !check || check.problems.length > 0, done: current?.prompt.status === 'submitted' },
+    { id: 'submit', title: 'Submit', summary: current?.prompt.status === 'submitted' ? 'submitted' : 'review and submit', disabled: !current || !check?.positions.length || check.problems.length > 0, done: current?.prompt.status === 'submitted' },
   ];
 
+  if (remote) return <div className="grid h-full content-start gap-3 overflow-y-auto text-hi">
+    <div><Button variant="outline" size="sm" onClick={() => setRemote(false)}>Back to prompt drafts</Button></div>
+    <SpcRemotePanel />
+  </div>;
+
   return (
-    <div className="grid h-full min-h-0 gap-4 xl:grid-cols-[20rem_minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 gap-4 text-hi lg:grid-cols-[19rem_minmax(0,1fr)]">
       <Card className="flex min-h-0 flex-col gap-3 p-4">
+        <div className="grid gap-1.5">
+          <Button variant="outline" size="sm" onClick={() => setRemote(true)}>View BRAIN submissions</Button>
+          {competition ? <p className="text-xs text-md" role="status">{formError ? 'BRAIN forms are unavailable. Local drafts are available.' : modelOptions.length ? 'BRAIN submission form loaded' : form ? 'BRAIN returned no submission models' : 'Checking BRAIN access…'}</p> : null}
+        </div>
         <div className="flex shrink-0 items-start justify-between gap-2">
-          <SectionHeading as="h3" title="SPC prompts" eyebrow="Never repeated" className="[&_h3]:text-xl [&_.ah-accent-rule]:mb-3" />
-          <Button size="sm" variant="outline" onClick={() => { pick(null); setStep('prompt'); }} title="Write one yourself">
+          <h3 className="text-lg font-semibold text-hi">Prompt drafts</h3>
+          <Button size="sm" variant="outline" onClick={() => { pick(null); setConfirmed(false);
+    setStep('prompt'); }} title="Write one yourself">
             <Plus className="h-3.5 w-3.5" aria-hidden="true" /> New
           </Button>
         </div>
         {c ? (
           <div className="grid shrink-0 grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-md">
             <span title="Different instruments across your prompts' passing outputs; the competition asks for 500">Instruments <b className={c.instruments >= 500 ? 'text-success-ink' : 'text-hi'}>{c.instruments}</b>/500</span>
-            <span title="Of 14: 3 regions and 11 sectors; a prompt counts for one when 10% of its names are in it">Segments <b className={c.segments.length >= 5 ? 'text-success-ink' : 'text-hi'}>{c.segments.length}</b>/5</span>
+            <span title="Estimates coverage from passing local samples with positive weight">Local segments <b className={c.segments.length >= 5 ? 'text-success-ink' : 'text-hi'}>{c.segments.length}</b>/5</span>
             <span title="The most prompts any one instrument is in; at most 20">Most shared <b className="text-hi">{c.mostShared?.[1] ?? 0}</b>/20</span>
             <span title="Prompts kept in the last 24 hours; the competition takes 50 a day">Today <b className="text-hi">{c.today}</b>/50</span>
           </div>
         ) : null}
+        {c ? <p className="text-xs text-md">A segment counts when at least 10% of one prompt’s instruments belong to it. {c.segments.length ? c.segments.map(([s]) => s).join(', ') : 'Sector and region evidence will appear after a passing sample.'}</p> : null}
         <div className="grid shrink-0 gap-2 border-t border-border pt-3">
-          <Input value={guidance} onChange={(e) => setGuidance(e.target.value)} placeholder="An idea or area (optional)" aria-label="Guidance for the Engineer" />
+          <Input value={guidance} onChange={(e) => setGuidance(e.target.value)} maxLength={400} placeholder="Research hypothesis (optional)" aria-label="Research hypothesis" />
           <div className="grid grid-cols-2 gap-2">
             <NativeSelect aria-label="Region" value={region} onChange={(e) => setRegion(e.target.value)} className="text-xs">
-              <option value="">Any region</option>
+              <option value="">Automatic region</option>
               {o?.regions.map((r) => <option key={r}>{r}</option>)}
             </NativeSelect>
             <NativeSelect aria-label="Sector" value={sector} onChange={(e) => setSector(e.target.value)} className="text-xs">
-              <option value="">Any sector</option>
+              <option value="">Automatic sector</option>
               {o?.sectors.map((s) => <option key={s}>{s}</option>)}
             </NativeSelect>
           </div>
-          <Button size="sm" variant="accent" loading={busy === 'generate'} disabled={!ai || busy !== null} onClick={() => act('generate', () => api.spcGenerate(guidance, region || null, sector || null), (v) => (v.reviewed?.length ? `A new prompt, unlike the ones you have; the reviewer changed ${v.reviewed.length} thing${v.reviewed.length === 1 ? '' : 's'}: ${v.reviewed.slice(0, 3).join('; ')}` : v.reviewed ? 'A new prompt, unlike the ones you have; the reviewer found nothing to fix' : 'A new prompt, unlike the ones you have')).then(() => setStep('prompt'))} title={ai ? 'The AI Engineer writes a prompt unlike every one you have, aimed at segments not yet covered' : 'Connect an AI provider in Settings → AI & crew'}>
+          <Button size="sm" variant="accent" loading={busy === 'design'} disabled={busy !== null} onClick={() => act('design', () => api.spcDesign(guidance, region || null, sector || null), 'Research draft created').then(() => setStep('prompt'))}>Build validation-first prompt</Button>
+          {ai ? <Button size="sm" variant="outline" loading={busy === 'generate'} disabled={busy !== null} onClick={() => act('generate', () => api.spcGenerate(guidance, region || null, sector || null), 'AI draft created').then(() => setStep('prompt'))}>
             <Sparkles className="h-4 w-4" aria-hidden="true" /> Write a new one with AI
-          </Button>
-          {!ai && o ? <p className="text-[11px] text-gold-ink">No AI provider is connected (Settings → AI & crew): write prompts yourself and paste outputs to check.</p> : null}
+          </Button> : null}
         </div>
         <ul className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-1.5 overflow-y-auto pr-1">
-          {o && !o.prompts.length ? <li className="text-xs text-md">No prompts yet. Write one with AI, or with New.</li> : null}
+          {o && !o.prompts.length ? <li className="text-xs text-md">No prompts yet.</li> : null}
           {o?.prompts.map((v) => (
             <li key={v.prompt.id} className="min-w-0">
               <button type="button" onClick={() => { pick(v); setStep(v.check && !v.check.problems.length ? 'submit' : 'prompt'); }} className={cn('ah-focus-ring grid w-full min-w-0 gap-1 border p-2 text-left', v.prompt.id === selected ? 'border-accent bg-accent/5' : 'border-border hover:border-border-hi')}>
@@ -192,7 +283,7 @@ export function SpcBench() {
                       {o?.regions.map((r) => <option key={r}>{r}</option>)}
                     </NativeSelect>
                   </Field>
-                  <Field label="Sector" hint="Counts as its segment">
+                  <Field label="Sector" hint="Research preference">
                     <NativeSelect value={draft.sector ?? ''} onChange={(e) => setDraft({ ...draft, sector: e.target.value || null })}>
                       <option value="">Several</option>
                       {o?.sectors.map((s) => <option key={s}>{s}</option>)}
@@ -208,8 +299,15 @@ export function SpcBench() {
                   </Field>
                 </div>
                 <Field label={`Prompt text · ${draft.promptText.length.toLocaleString()} / 10,000`} hint={current && !current.statesFormat ? 'It does not spell out the output format (company_name, ticker, isin, mic, confidence_score, investment_horizon, return_prediction): the competition may fail it.' : undefined}>
-                  <Textarea rows={12} value={draft.promptText} onChange={(e) => setDraft({ ...draft, promptText: e.target.value })} placeholder="Your thesis, the universe to search, how to rank, about 50 equities, horizons tied to catalysts, and the exact JSON output format." className="font-data text-xs" />
+                  <Textarea rows={12} value={draft.promptText} onChange={(e) => setDraft({ ...draft, promptText: e.target.value })} placeholder="Research hypothesis, candidate universe, verification rules and exact JSON output format." className="font-data text-xs" />
                 </Field>
+                {!dirty && current?.design ? (
+                  <details className="border border-border p-3 text-sm text-md">
+                    <summary className="cursor-pointer font-medium text-hi">Feasibility and constraint manifest</summary>
+                    <p className="mt-2">{current.design.feasibility}</p>
+                    <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify(current.design.constraints, null, 2)}</pre>
+                  </details>
+                ) : null}
               </div>
               <StepNav onNext={current ? () => setStep('run') : undefined} nextDisabled={!current || dirty} hint={dirty ? 'Save the changes, then run it' : undefined}>
                 {current ? (
@@ -228,25 +326,50 @@ export function SpcBench() {
             <>
               <div className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto pr-1">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                  <Button variant="accent" loading={busy === 'run'} disabled={!ai || busy !== null} onClick={() => act('run', () => api.spcRun(current.prompt.id, searching), (v) => `${v.lastRun?.searched ? `Run with ${v.lastRun.searches} web search${v.lastRun.searches === 1 ? '' : 'es'} and checked` : 'Run and checked'}${v.stability != null ? ` · ${Math.round(v.stability * 100)}% of the names match the last run` : ''}`)} title={ai ? 'The AI Engineer runs the prompt as the competition does and the output is checked' : 'Connect an AI provider in Settings → AI & crew'}>
-                    <Play className="h-4 w-4" aria-hidden="true" /> Run with the AI Engineer
+                  {ai ? <>
+                  <Field label="Execution provider" className="w-48">
+                    <NativeSelect value={runProvider} disabled={busy !== null} onChange={(e) => { setRunProvider(e.target.value); setRunModel(''); }}>
+                      <option value="">AI Engineer default</option>
+                      {providers.map((provider) => <option key={provider}>{provider}</option>)}
+                    </NativeSelect>
+                  </Field>
+                  {runProvider ? <Field label="Execution model" className="w-64">
+                    <NativeSelect value={runModel} disabled={busy !== null} onChange={(e) => setRunModel(e.target.value)}>
+                      <option value="">Choose a model</option>
+                      {providerModels.map((choice) => <option key={choice.model} value={choice.model}>{choice.model}{choice.canSearch ? ' · web' : ''}</option>)}
+                    </NativeSelect>
+                  </Field> : execution ? <span className="text-xs text-md">{execution.provider} · {execution.model}</span> : null}
+                  <Button variant="accent" loading={busy === 'run'} disabled={busy !== null || dirty || (!!runProvider && !execution) || (searching && !canSearch)}
+                    onClick={() => act('run', () => api.spcRun(current.prompt.id, searching, execution ? [execution.provider, execution.model] : undefined))}>
+                    <Play className="h-4 w-4" aria-hidden="true" /> Run prompt
                   </Button>
-                  <span title={o?.canSearch ? 'The competition runs prompts with web search on, so the Engineer looks up today’s news, prices and listings as it would. Each search is billed by the provider (Claude: about $10 per 1,000).' : 'Web search needs the Engineer on Claude (API key) or on OpenRouter; other providers run without it.'}>
-                    <Checkbox label="Search the web, like the competition" checked={searching} disabled={!o?.canSearch || busy !== null} onChange={(e) => setSearch(e.target.checked)} />
-                  </span>
+                  <span title="The provider may charge for web searches.">
+                    <Checkbox label="Search the web, like the competition" checked={searching} disabled={busy !== null} onChange={(e) => setSearch(e.target.checked)} />
+                  </span></> : null}
                   <span className="text-[11px] text-lo">{current.prompt.runAt ? `last run ${new Date(current.prompt.runAt).toLocaleString()} · ${current.prompt.model ?? '?'} ${current.prompt.modelVersion ?? ''}` : 'Not run yet.'}</span>
                 </div>
-                {o && !o.canSearch && ai ? <p className="text-[11px] text-gold-ink">This Engineer cannot search the web, so the run uses what the model already knows. Put the Engineer on Claude or OpenRouter (Settings → AI & crew) to search like the competition.</p> : null}
+                {dirty ? <p className="text-xs text-gold-ink">Save the current draft before testing it.</p> : null}
+                {o && !canSearch && ai ? <p className="text-xs text-gold-ink">Choose a web-enabled model, connect a compatible provider in Settings → AI &amp; crew, or paste a sample generated externally.</p> : null}
+                {current.lastRun ? <p className="text-xs text-md">{current.lastRun.searched ? `Provider reported ${current.lastRun.searches} web searches.` : 'Model run without requested web search.'}</p> : null}
+                {history.length ? <details className="border border-border p-2">
+                  <summary className="cursor-pointer text-sm text-hi">Sample history ({history.length})</summary>
+                  <ul className="mt-2 grid gap-1 text-xs text-md">
+                    {history.map((run) => <li className="border-t border-border pt-1" key={run.id}>
+                      {new Date(run.createdAt).toLocaleString()} · {run.provider ?? 'Pasted sample'} · {run.modelVersion ?? 'Model unspecified'} · {run.searched == null ? 'Search unknown' : run.searched ? `${run.searches ?? 0} reported searches` : 'Web search off'} · {run.problems.length ? `${run.problems.length} validation issues` : 'Passed'}{run.currentPrompt ? '' : ' · Earlier prompt revision'}
+                    </li>)}
+                  </ul>
+                </details> : null}
                 {check ? (
                   <div className="grid gap-2">
                     {check.problems.length ? (
-                      <Callout tone="danger" title={`${check.problems.length} problem(s): the competition would fail it`}>
+                      <Callout tone="danger" title="Sample failed local validation">
                         <ul className="grid max-h-40 gap-0.5 overflow-y-auto text-xs">{check.problems.map((p) => <li key={p}>{p}</li>)}</ul>
                       </Callout>
                     ) : (
-                      <Callout tone="success" title={`${check.positions.length} positions pass every check`}>
+                      <Callout tone="success" title={`${check.positions.length} positions pass local validation`}>
                         <span className="text-xs">
                           Regions: {Object.entries(check.regions).map(([r, n]) => `${r} ${n}`).join(' · ')} · counts for {current.segments.join(', ') || 'no segment yet'} · {Math.round(current.overlap * 100)}% of its names are in your other prompts.
+                          {rows.some((row) => !row.sector) ? ` ${rows.filter((row) => !row.sector).length} missing sector classifications.` : ''}
                           {current.suggestedWeight != null ? ` Suggested weight ${current.suggestedWeight.toFixed(2)}, update ${current.suggestedFrequency ?? current.prompt.frequency}.` : ''}
                         </span>
                       </Callout>
@@ -287,7 +410,12 @@ export function SpcBench() {
                               <tr key={p.isin} className="border-t border-border">
                                 <td className="truncate px-2 py-1 text-hi" title={p.company}>{p.company} <span className="text-lo">{p.ticker}</span></td>
                                 <td className="truncate px-2 py-1 font-data" title={p.listingDetail ?? undefined}>{p.isin} · {p.mic}</td>
-                                <td className="truncate px-2 py-1 text-md" title={p.sector ?? 'No sector given'}>{p.sector ?? '—'}</td>
+                                <td className="px-2 py-1 text-md">
+                                  <NativeSelect aria-label={`GICS sector for ${p.ticker}`} value={p.sector ?? ''} disabled={busy !== null} className="min-h-7 w-full py-0 text-xs" onChange={(event) => void act('sector', () => api.spcSetSector(current.prompt.id, p.isin, event.target.value))}>
+                                    <option value="" disabled>Unknown</option>
+                                    {o?.sectors.map((s) => <option key={s}>{s}</option>)}
+                                  </NativeSelect>
+                                </td>
                                 <td className={cn('px-2 py-1 text-right font-data', p.confidence < 0 ? 'text-danger-ink' : 'text-success-ink')}>{p.confidence.toFixed(2)}</td>
                                 <td className="px-2 py-1 text-right font-data">{p.horizon}</td>
                                 <td className="px-2 py-1 text-right font-data">{(p.ret * 100).toFixed(1)}%</td>
@@ -301,7 +429,11 @@ export function SpcBench() {
                   </div>
                 ) : null}
                 <div className="grid gap-2 border-t border-border pt-3">
-                  <p className="text-xs text-md">Or paste an output you got elsewhere (the competition&apos;s own test, another app) to check and keep it:</p>
+                  <p className="text-sm text-md">Copy the prompt into a web-enabled chat, run it, then paste the exact JSON response below.</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CHAT_SERVICES.map((service) => <Button key={service.id} size="sm" variant="outline" disabled={dirty || !current.prompt.promptText.trim()} onClick={() => openChat(service, current.prompt.promptText)}>Copy &amp; open {service.label}</Button>)}
+                    <Button size="sm" variant="ghost" disabled={dirty || !current.prompt.promptText.trim()} onClick={() => copy('Prompt', current.prompt.promptText)}>Copy for another chat</Button>
+                  </div>
                   <Textarea rows={4} value={pasted} onChange={(e) => setPasted(e.target.value)} placeholder='[{"company_name": …}]' className="font-data text-xs" aria-label="Output to check" />
                   <div className="flex flex-wrap items-end gap-2">
                     <Field label="Model" className="w-36">
@@ -310,23 +442,30 @@ export function SpcBench() {
                         {o?.models.map((m) => <option key={m}>{m}</option>)}
                       </NativeSelect>
                     </Field>
-                    <Field label="Model version" className="w-48">
-                      <Input value={version} onChange={(e) => setVersion(e.target.value)} placeholder={current.prompt.modelVersion ?? 'opus4.8, gpt5.4'} maxLength={100} />
+                    <Field label="Exact execution model" className="min-w-52">
+                      <Input list={modelList} value={version} onChange={(e) => setVersion(e.target.value)} maxLength={100} />
                     </Field>
-                    <Button size="sm" variant="outline" loading={busy === 'check'} disabled={!pasted.trim() || busy !== null} onClick={() => act('check', () => api.spcCheck(current.prompt.id, pasted, model || null, version || null), 'Checked')}>
+                    <datalist id={modelList}>
+                      {modelOptions.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+                    </datalist>
+                    <Button size="sm" variant="outline" loading={busy === 'check'} disabled={dirty || !pasted.trim() || busy !== null} onClick={() => act('check', () => api.spcCheck(current.prompt.id, pasted, model || null, version || null))}>
                       <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> Check this output
                     </Button>
                   </div>
                 </div>
               </div>
-              <StepNav onBack={() => setStep('prompt')} onNext={() => setStep('submit')} nextDisabled={!check || check.problems.length > 0} hint={check?.problems.length ? 'Fix the prompt or run it again' : undefined} />
+              <StepNav onBack={() => setStep('prompt')} onNext={() => setStep('submit')} nextDisabled={!check?.positions.length || check.problems.length > 0} hint={check?.problems.length ? 'Fix the prompt or run it again' : undefined} />
             </>
           ) : null}
 
           {step === 'submit' && current && check ? (
             <>
               <div className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto pr-1">
-                <p className="text-xs text-md">Copy each field into the competition&apos;s form. Pitwall never submits for you. Weight and update frequency follow the output&apos;s check; change them on the Prompt step if you like.</p>
+                <p className="text-sm text-md">Review the prompt, exact sample, model, frequency, and weight before sending. BRAIN evaluates the entry after it receives it.</p>
+                {current.prompt.status === 'tested' && !rawSampleAccepted ? <Callout tone="gold" title="The sample needs a plain JSON array">Paste the model’s exact array in Run & check, with the seven required fields and numeric values. Markdown fences, wrappers, and extra fields are outside BRAIN’s submission format.</Callout> : null}
+                {current.prompt.status === 'tested' && !modelAccepted ? <Callout tone="gold" title={formError ? 'BRAIN submission form unavailable' : !form ? 'Checking BRAIN’s submission form' : 'A supported model is required'}>
+                  {formError ? <div className="flex flex-wrap items-center gap-2">{formError}<Button size="sm" variant="outline" onClick={() => setFormAttempt((n) => n + 1)}>Retry BRAIN form</Button></div> : form ? 'Use a supported model to produce the sample, then select its exact version in Run & check.' : 'Pitwall is loading the current model choices.'}
+                </Callout> : null}
                 <div className="border border-border px-3">
                   <CopyRow label="Prompt name" value={current.prompt.name} />
                   <CopyRow label="Prompt text" value={current.prompt.promptText} mono />
@@ -334,14 +473,27 @@ export function SpcBench() {
                   <CopyRow label="Model version" value={current.prompt.modelVersion ?? ''} mono />
                   <CopyRow label="Update frequency" value={current.prompt.frequency} />
                   <CopyRow label="Weight" value={current.prompt.weight.toFixed(2)} mono />
-                  <CopyRow label="Sample output" value={check.json} mono />
+                  <CopyRow label="Sample output" value={current.prompt.outputJson ?? check.json} mono />
                 </div>
-                {c?.short.length ? <p className="text-[11px] text-gold-ink">Across your prompts, still short of the rules: {c.short.join(' · ')}.</p> : null}
+                {tooFew ? <Callout tone="gold" title="At least three positions for generated prompts">
+                  This sample is useful for testing. Expand the verified sample before live submission.
+                </Callout> : null}
+                {notFound || wrongListings ? <Callout tone="danger" title="Correct the sample's listing evidence">
+                  {notFound} not found · {wrongListings} on a different exchange. Return to Run &amp; check to correct these instruments.
+                </Callout> : null}
+                {c?.short.length ? <p className="text-[11px] text-gold-ink">Account-wide coverage still needed · {c.short.join(' · ')}.</p> : null}
               </div>
               <StepNav onBack={() => setStep('run')}>
-                <Button size="sm" variant={current.prompt.status === 'submitted' ? 'ghost' : 'accent'} loading={busy === 'mark'} disabled={busy !== null} onClick={() => act('mark', () => api.spcMark(current.prompt.id, current.prompt.status !== 'submitted'), current.prompt.status === 'submitted' ? 'Marked as not submitted' : 'Marked as submitted')}>
-                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> {current.prompt.status === 'submitted' ? 'Not submitted after all' : 'I submitted it'}
-                </Button>
+                {current.prompt.status === 'tested' ? <>
+                  <label className="flex items-center gap-2 text-xs">
+                    <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
+                    I confirm this BRAIN prompt submission
+                  </label>
+                  <Button size="sm" variant="accent" loading={busy === 'submit'} disabled={!confirmed || !modelAccepted || !rawSampleAccepted || tooFew || Boolean(notFound || wrongListings) || dirty || busy !== null}
+                    onClick={() => { setConfirmed(false); void act('submit', async () => { await api.spcSubmitLive(current.prompt.id, true); load(); }, 'Submitted to BRAIN'); }}>
+                    Submit prompt
+                  </Button>
+                </> : null}
               </StepNav>
             </>
           ) : null}

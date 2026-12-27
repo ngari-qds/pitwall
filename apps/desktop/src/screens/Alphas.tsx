@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
-import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, NativeSelect, PageHeader, Panel, Skeleton, cn } from '@pitwall/ui';
+import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, NativeSelect, PageHeader, Panel, Skeleton, Tabs, cn } from '@pitwall/ui';
 import { Bookmark, DatabaseZap, Download, GitCompare, GitCompareArrows, Layers, LineChart, PenLine, RefreshCw, Send, Tags, Trash2, TrendingDown, Waves, X, Copy } from 'lucide-react';
 import { SubmitReview } from './race/SubmitReview';
 import { Writeup } from './alphas/Writeup';
@@ -8,8 +8,11 @@ import { AlphaActions, copyText } from '../components/AlphaActions';
 import { RobustnessPanel } from './race/RobustnessPanel';
 import { api, errorMessage, type AlphaFilter, type AlphaSet, type AlphaOrder, type AlphaRow, type CorrelationScope, type Correlated, type FamilyIntegrity, type HomeSummary, type Series, type TagCount } from '../ipc';
 import { Checks, COLORS, IsSummary, OsRerun, Properties, Swatch, YearlyStats } from './alphas/AlphaFacts';
+import { ExperimentDrawer } from '../components/ExperimentHistory';
 import { Compare } from './alphas/Compare';
 import { BulkEdit } from './alphas/BulkEdit';
+import { Shortlists } from './alphas/Shortlists';
+import { Drawer } from '../components/Drawer';
 import { useRemembered } from '../lib/useRemembered';
 import { take } from '../lib/intent';
 import { PnlChart } from '../components/PnlChart';
@@ -53,6 +56,8 @@ function Stat({ label, value, note, tone = 'text-hi' }: { label: string; value: 
 
 /** One alpha: its daily PnL, how much of its Sharpe survives the search, and its nearest neighbours. */
 function AlphaDetail({ alphaId, row, refresh, onClose, onSelect, onPnlSynced, onOpenWorkbench, onChanged }: { alphaId: string; row: AlphaRow | undefined; refresh: number; onClose: () => void; onSelect: (id: string) => void; onPnlSynced: () => void; onOpenWorkbench?: () => void; onChanged: () => void }) {
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [tab, setTab] = useState<'pnl' | 'risk' | 'research' | 'manage'>('pnl');
   const [version, setVersion] = useState(0);
   const [pnl, setPnl] = useState<Series | null | undefined>(undefined);
   const [shown, setShown] = useState<Series | null>(null);
@@ -62,13 +67,6 @@ function AlphaDetail({ alphaId, row, refresh, onClose, onSelect, onPnlSynced, on
   const [corr, setCorr] = useState<Correlated[] | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [fetching, setFetching] = useState(false);
-  const top = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    top.current?.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
-  }, [alphaId]);
-
   useEffect(() => {
     let live = true;
     setPnl(undefined);
@@ -113,7 +111,7 @@ function AlphaDetail({ alphaId, row, refresh, onClose, onSelect, onPnlSynced, on
 
   const exact = integrity?.method === 'dailyPnl';
   return (
-    <Card className="scroll-mt-6 p-6" ref={top}>
+    <Card className="grid gap-3 p-3">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <span className="mb-4 block h-px w-10 bg-accent" aria-hidden="true" />
@@ -225,8 +223,11 @@ function AlphaDetail({ alphaId, row, refresh, onClose, onSelect, onPnlSynced, on
         </div>
       ) : null}
 
-      <div className="mt-6 grid gap-8 xl:grid-cols-[minmax(0,1fr)_minmax(300px,380px)] [&>*]:min-w-0">
-        <div className="grid min-w-0 content-start gap-8 [&>*]:min-w-0">
+      <Tabs label="Alpha detail" value={tab} onChange={setTab} tabs={[
+        { value: 'pnl', label: 'Performance' }, { value: 'risk', label: 'Integrity & correlations' },
+        { value: 'research', label: 'Research' }, { value: 'manage', label: 'Checks & properties' },
+      ]} />
+      {tab === 'pnl' ? <Card flat className="min-w-0 p-3">
           {pnl === undefined && shown ? <PnlChart series={shown} dimmed /> : null}
           {pnl === undefined && !shown ? <Skeleton className="h-[300px]" /> : null}
           {pnl ? <PnlChart series={pnl} /> : null}
@@ -242,7 +243,9 @@ function AlphaDetail({ alphaId, row, refresh, onClose, onSelect, onPnlSynced, on
             </div>
           ) : null}
 
-          <section aria-label="Integrity" aria-live="polite">
+      </Card> : null}
+      {tab === 'risk' ? <div className="grid min-w-0 items-start gap-3 lg:grid-cols-2">
+          <Card flat className="min-w-0 p-3"><section aria-label="Integrity" aria-live="polite">
             <div className="flex flex-wrap items-center gap-3">
               <h4 className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">Integrity · how much Sharpe survives the search</h4>
               {integrity ? <Badge variant={exact ? 'success' : 'gold'}>{exact ? 'From daily PnL' : 'Approximate · PnL not synced'}</Badge> : null}
@@ -264,36 +267,8 @@ function AlphaDetail({ alphaId, row, refresh, onClose, onSelect, onPnlSynced, on
                 </ul>
               </>
             ) : null}
-          </section>
-
-          {!reviewing ? (
-            <Panel id="alphas.yearly" flat title="By year (BRAIN)" summary="BRAIN's own Sharpe, fitness, turnover, returns and drawdown for each year" defaultOpen={false}>
-              <YearlyStats alphaId={alphaId} />
-            </Panel>
-          ) : null}
-          {row && !isSuper(row) && !reviewing ? (
-            <Panel id="alphas.explain" flat title="Explain this result" summary="Each failing check in words with what usually fixes it; with AI, the Analyst's diagnosis and checked rewrites" defaultOpen={false}>
-              <Explain alphaId={alphaId} />
-            </Panel>
-          ) : null}
-          {row && !isSuper(row) && !reviewing ? (
-            <Panel id="alphas.writeup" flat title="Rewrite & describe" summary="Named steps under a HYPOTHESIS / IMPLEMENTATION comment, the Idea and rationales, re-simulated as the same alpha and written on BRAIN for you to submit" defaultOpen={false}>
-              <Writeup alphaId={alphaId} onOpen={onSelect} />
-            </Panel>
-          ) : null}
-          {row && !isSuper(row) && !reviewing ? (
-            <Panel id="alphas.robustness" flat title="Robustness" summary="Plateau, ablation, ladders, rank test, transfer: what each costs before it runs" defaultOpen={false}>
-              <RobustnessPanel alphaId={alphaId} />
-            </Panel>
-          ) : null}
-          {row && isSuper(row) && !reviewing ? (
-            <Panel id="alphas.osrerun" flat title="Out-of-sample re-run" summary="Does the gain hold with every component counted only after it was submitted?" defaultOpen={false}>
-              <OsRerun alphaId={alphaId} />
-            </Panel>
-          ) : null}
-        </div>
-
-        <div className="grid content-start gap-6">
+          </section></Card>
+          <Card flat className="min-w-0 p-3">
         <section aria-label="Most correlated alphas" className="content-start">
           <div className="flex items-end justify-between gap-3">
             <div>
@@ -342,10 +317,41 @@ function AlphaDetail({ alphaId, row, refresh, onClose, onSelect, onPnlSynced, on
             BRAIN refuses a submission whose PnL correlates above 0.7 with one of your submitted alphas; ρ at or above 0.7 is marked. Computed locally, so it costs nothing.
           </p>
         </section>
-        <Checks alphaId={alphaId} />
-        {row ? <Properties row={row} onChanged={onChanged} /> : null}
-        </div>
-      </div>
+          </Card>
+        </div> : null}
+        {tab === 'research' ? <div className="grid min-w-0 items-start gap-2 md:grid-cols-2">
+          {!reviewing ? (
+            <Panel id="alphas.yearly" flat title="By year (BRAIN)" summary="BRAIN's own Sharpe, fitness, turnover, returns and drawdown for each year" defaultOpen={false}>
+              <YearlyStats alphaId={alphaId} />
+            </Panel>
+          ) : null}
+          {row && !isSuper(row) && !reviewing ? (
+            <Panel id="alphas.explain" flat title="Explain this result" summary="Each failing check in words with what usually fixes it; with AI, the Analyst's diagnosis and checked rewrites" defaultOpen={false}>
+              <Explain alphaId={alphaId} />
+            </Panel>
+          ) : null}
+          {row && !isSuper(row) && !reviewing ? (
+            <Panel id="alphas.writeup" flat title="Rewrite & describe" summary="Named steps under a HYPOTHESIS / IMPLEMENTATION comment, the Idea and rationales, re-simulated as the same alpha and written on BRAIN for you to submit" defaultOpen={false}>
+              <Writeup alphaId={alphaId} onOpen={onSelect} />
+            </Panel>
+          ) : null}
+          {row && !isSuper(row) && !reviewing ? (
+            <Panel id="alphas.robustness" flat title="Robustness" summary="Plateau, ablation, ladders, rank test, transfer: what each costs before it runs" defaultOpen={false}>
+              <RobustnessPanel alphaId={alphaId} />
+            </Panel>
+          ) : null}
+          {row && isSuper(row) && !reviewing ? (
+            <Panel id="alphas.osrerun" flat title="Out-of-sample re-run" summary="Does the gain hold with every component counted only after it was submitted?" defaultOpen={false}>
+              <OsRerun alphaId={alphaId} />
+            </Panel>
+          ) : null}
+          <Card flat className="p-2"><Button size="sm" variant="outline" onClick={() => setHistoryOpen(true)}>Experiment record</Button></Card>
+        </div> : null}
+        {historyOpen ? <ExperimentDrawer reference={alphaId} onClose={() => setHistoryOpen(false)} /> : null}
+        {tab === 'manage' ? <div className="grid min-w-0 items-start gap-3 lg:grid-cols-2">
+          <Card flat className="min-w-0 p-3"><Checks alphaId={alphaId} /></Card>
+          {row ? <Card flat className="min-w-0 p-3"><Properties row={row} onChanged={onChanged} /></Card> : null}
+        </div> : null}
     </Card>
   );
 }
@@ -366,13 +372,16 @@ interface SavedView {
 }
 
 /** The local warehouse: every alpha you own, filtered without touching BRAIN. */
-export function Alphas({ syncedUntil, pnl, onSynced, onOpenWorkbench }: { syncedUntil: string | null | undefined; pnl: HomeSummary['pnl'] | undefined; onSynced: () => void; onOpenWorkbench?: () => void }) {
+export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench }: { accountId: string; syncedUntil: string | null | undefined; pnl: HomeSummary['pnl'] | undefined; onSynced: () => void; onOpenWorkbench?: () => void }) {
   const [filter, setFilter] = useRemembered<AlphaFilter>('alphas.filter', { order: 'newest', limit: 500 });
   const [views, setViews] = useRemembered<SavedView[]>('alphas.views', []);
   const [viewName, setViewName] = useState('');
   const [naming, setNaming] = useState(false);
   const [tags, setTags] = useState<TagCount[]>([]);
   const [checked, setChecked] = useState<string[]>([]);
+  const [shortlists, setShortlists] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
+  const [shortlistIds, setShortlistIds] = useState<string[] | null>(null);
   const [panel, setPanel] = useState<null | 'compare' | 'edit'>(null);
   const [exporting, setExporting] = useState(false);
   // Regions this account may use (from its synced access), plus any your alphas already have.
@@ -435,7 +444,7 @@ export function Alphas({ syncedUntil, pnl, onSynced, onOpenWorkbench }: { synced
   }, [!!rows && rows.length > 0]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const parsedSharpe = Number(minSharpe);
-  const query: AlphaFilter = { ...filter, limit: PAGE, offset: null, minSharpe: minSharpe.trim() && Number.isFinite(parsedSharpe) ? parsedSharpe : null, codeContains: code.trim() || null };
+  const query: AlphaFilter = { ...filter, ids: shortlistIds ?? filter.ids, limit: PAGE, offset: null, minSharpe: minSharpe.trim() && Number.isFinite(parsedSharpe) ? parsedSharpe : null, codeContains: code.trim() || null };
   const queryKey = JSON.stringify(query);
   // How many the filters match, and how many rows are loaded (more load as the list scrolls).
   const [matching, setMatching] = useState<number | null>(null);
@@ -461,6 +470,7 @@ export function Alphas({ syncedUntil, pnl, onSynced, onOpenWorkbench }: { synced
       return out;
     })()
       .then((r) => {
+        if (lastKey.current !== queryKey) return;
         loaded.current = r.length;
         setRows(r);
         setError(null);
@@ -468,8 +478,8 @@ export function Alphas({ syncedUntil, pnl, onSynced, onOpenWorkbench }: { synced
       .catch((e) => setError(errorMessage(e)));
     api
       .alphasMatching(q)
-      .then(setMatching)
-      .catch(() => setMatching(null));
+      .then((count) => { if (lastKey.current === queryKey) setMatching(count); })
+      .catch(() => { if (lastKey.current === queryKey) setMatching(null); });
     api
       .alphaTags()
       .then(setTags)
@@ -600,6 +610,7 @@ export function Alphas({ syncedUntil, pnl, onSynced, onOpenWorkbench }: { synced
         subtitle={syncedUntil ? `Local warehouse · synced ${fmtAgo(Date.parse(syncedUntil))}${coverage}` : 'Local warehouse · not synced yet'}
         actions={
           <>
+            <Button variant="outline" onClick={() => setShortlists(true)}><Bookmark className="h-4 w-4" aria-hidden="true" /> Shortlists</Button>
             <Button
               variant="ghost"
               onClick={syncPnl}
@@ -616,7 +627,7 @@ export function Alphas({ syncedUntil, pnl, onSynced, onOpenWorkbench }: { synced
         }
       />
       <ScreenGuide id="alphas" needs={['alphas']} steps={['Filter your alphas (submitted are fetched by default)', 'Open one for its PnL, checks and correlations', 'Submit from its checklist when it passes']} />
-      <div className="grid grid-cols-2 gap-x-3 gap-y-2 md:grid-cols-4 xl:grid-cols-9">
+      <Card className="grid grid-cols-2 gap-x-3 gap-y-2 p-3 md:grid-cols-4 xl:grid-cols-9">
         <Field label="Type">
           <NativeSelect value={filter.kind ?? ''} onChange={(e) => setFilter({ ...filter, kind: (e.target.value || null) as AlphaFilter['kind'] })}>
             <option value="">All types</option>
@@ -700,7 +711,41 @@ export function Alphas({ syncedUntil, pnl, onSynced, onOpenWorkbench }: { synced
             </div>
           )}
         </Field>
-      </div>
+      </Card>
+      <Card flat className="flex flex-wrap items-center justify-between gap-2 p-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-md">
+          <Badge variant="accent">{matching == null ? '…' : fmtInt(matching)} matches</Badge>
+          <span>{fmtInt(rows?.length ?? 0)} loaded</span>
+          {checked.length ? <Badge variant="neutral">{checked.length} selected</Badge> : null}
+        </div>
+        <Button size="sm" variant="outline" onClick={() => setAdvanced(true)}>More filters</Button>
+      </Card>
+      <Drawer title="Alpha filters" open={advanced} onClose={() => setAdvanced(false)}>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Delay"><NativeSelect value={filter.delay ?? ''} onChange={(e) => setFilter({ ...filter, delay: e.target.value === '' ? null : Number(e.target.value) })}>
+            <option value="">Any delay</option><option value={0}>D0</option><option value={1}>D1</option>
+          </NativeSelect></Field>
+          <Field label="Universe"><Input value={filter.universe ?? ''} placeholder="TOP3000" onChange={(e) => setFilter({ ...filter, universe: e.target.value.toUpperCase() || null })} /></Field>
+          <Field label="Minimum fitness"><Input type="number" step="0.05" value={filter.minFitness ?? ''} onChange={(e) => setFilter({ ...filter, minFitness: e.target.value === '' ? null : Number(e.target.value) })} /></Field>
+          <Field label="Name contains"><Input value={filter.nameContains ?? ''} onChange={(e) => setFilter({ ...filter, nameContains: e.target.value || null })} /></Field>
+          <Field label="Submitted from"><Input type="date" value={filter.submittedFrom ?? ''} max={filter.submittedThrough ?? undefined} onChange={(e) => setFilter({ ...filter, submittedFrom: e.target.value || null })} /></Field>
+          <Field label="Submitted through"><Input type="date" value={filter.submittedThrough ?? ''} min={filter.submittedFrom ?? undefined} onChange={(e) => setFilter({ ...filter, submittedThrough: e.target.value || null })} /></Field>
+        </div>
+        <Button size="sm" variant="ghost" className="mt-3" onClick={() => setFilter({ ...filter, delay: null, universe: null, minFitness: null, nameContains: null, submittedFrom: null, submittedThrough: null })}>Clear additional filters</Button>
+      </Drawer>
+      {shortlistIds ? <div className="flex items-center gap-2 text-xs text-md"><Badge variant="accent">Shortlist · {shortlistIds.length} IDs</Badge><Button size="sm" variant="ghost" onClick={() => setShortlistIds(null)}>Clear shortlist filter</Button></div> : null}
+      <Drawer title="Alpha shortlists" open={shortlists} onClose={() => setShortlists(false)}>
+        <Shortlists accountId={accountId} checked={checked} onOpen={(id) => { setShortlists(false); setSelected(id); }} onSelect={(ids) => {
+          setFilter({ order: 'newest' });
+          setMinSharpe('');
+          setCode('');
+          setChecked([]);
+          setSelected(null);
+          setPanel(null);
+          setShortlistIds(ids);
+          setShortlists(false);
+        }} />
+      </Drawer>
 
       {/* An opened alpha takes the list's place (the list keeps its scroll position underneath). */}
       {selected ? (

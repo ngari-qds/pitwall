@@ -10,6 +10,7 @@ pub mod advisor;
 pub mod agents;
 pub mod ai;
 pub mod allocate;
+pub mod aqp;
 pub mod archetypes;
 pub mod ask;
 pub mod audit;

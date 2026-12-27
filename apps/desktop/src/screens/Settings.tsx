@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Button, Card, KeyValue, PageHeader, ToggleRow, cn } from '@pitwall/ui';
+import { Button, Card, KeyValue, NativeSelect, PageHeader, Tabs, ToggleRow, cn } from '@pitwall/ui';
 import { Bell, BookOpenCheck, Bot, Cpu, DownloadCloud, Gauge, HardDrive, KeyRound, Monitor, Moon, Palette, Sun, Tag, type LucideIcon } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api, errorMessage, type ActiveSession, type AiUsageView, type AppInfo, type LicenseStatus, type ResearchMethod } from '../ipc';
@@ -21,6 +21,9 @@ import { TagPanel } from './settings/TagPanel';
 import { CrewPanel } from './mission/CrewPanel';
 import { ScreenGuide } from '../components/ScreenGuide';
 import { UpdatePanel } from '../components/UpdatePanel';
+import { Drawer } from '../components/Drawer';
+import { openQueue } from '../lib/intent';
+import { isEnabled } from '../lib/features';
 import { researchMode, setResearchMode, type ResearchMode } from '../lib/researchMode';
 
 type Section = 'appearance' | 'notifications' | 'session' | 'simulation' | 'ai' | 'methods' | 'tag' | 'rulebook' | 'installation' | 'updates';
@@ -72,6 +75,9 @@ export function Settings({ session }: { session: ActiveSession }) {
   }
 
   const [section, setSection] = useRemembered<Section>('settings.section', 'session');
+  const [manage, setManage] = useState(false);
+  const [licenceTab, setLicenceTab] = useState<'register' | 'issue' | 'copies'>('register');
+  const [showUsage, setShowUsage] = useState(false);
   // Opened at a section from elsewhere (the command palette, the welcome flow).
   useEffect(() => {
     const go = (e: Event) => setSection((e as CustomEvent<Section>).detail);
@@ -90,34 +96,14 @@ export function Settings({ session }: { session: ActiveSession }) {
     <div className="flex h-full min-h-0 flex-col gap-3">
       <PageHeader title="Settings" subtitle="Session · simulation · AI and the crew · the alpha tag · the rulebook · notifications · your data and its backups · appearance" />
       <ScreenGuide id="settings" steps={['Session and Simulation first (how many run at once)', 'An AI provider if you want the crew (optional)', 'The rest when you need it']} />
-      <div className="grid min-h-0 flex-1 gap-5 lg:grid-cols-[15rem_minmax(0,1fr)]">
-        <nav className="grid min-h-0 content-start gap-1 overflow-y-auto" aria-label="Settings sections">
-          {SECTIONS.map((x) => {
-            const Icon = x.icon;
-            const active = section === x.id;
-            return (
-              <button
-                key={x.id}
-                type="button"
-                aria-current={active ? 'page' : undefined}
-                onClick={() => setSection(x.id)}
-                className={cn('ah-focus-ring flex items-start gap-3 border-l-2 px-3 py-2 text-left', active ? 'border-accent bg-accent/5' : 'border-transparent hover:bg-s2')}
-              >
-                <Icon className={cn('mt-0.5 h-4 w-4 shrink-0', active ? 'text-accent-ink' : 'text-lo')} aria-hidden="true" />
-                <span className="grid min-w-0">
-                  <span className={cn('text-sm', active ? 'text-hi' : 'text-md')}>{x.label}</span>
-                  <span className="truncate text-[11px] text-lo">{x.hint}</span>
-                </span>
-              </button>
-            );
-          })}
-        </nav>
-        <Card key={section} className="ah-step-forward min-h-0 min-w-0 overflow-y-auto p-6">
+      <Tabs<Section> label="Settings sections" value={section} onChange={(value) => { setSection(value); setManage(false); }}
+        tabs={SECTIONS.map(({ id, label, icon }) => ({ value: id, label, icon }))} />
+      <div key={section} className="min-h-0 flex-1 overflow-y-auto p-0.5">
           <ErrorBoundary name={SECTIONS.find((x) => x.id === section)?.label ?? 'This section'}>
           {section === 'appearance' ? (
             <>
               {heading('Appearance', 'Each theme has its own colours, charts included; following the system stays the default')}
-              <div className="grid max-w-4xl gap-3 sm:grid-cols-2 xl:grid-cols-3" role="radiogroup" aria-label="Theme">
+              <div className="grid items-start gap-2 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]"><Card flat className="p-3"><div className="grid gap-2 sm:grid-cols-2 2xl:grid-cols-3" role="radiogroup" aria-label="Theme">
                 {THEMES.map((t) => {
                   const Icon = t.id === 'system' ? Monitor : t.dark ? Moon : Sun;
                   return (
@@ -152,68 +138,78 @@ export function Settings({ session }: { session: ActiveSession }) {
                     </button>
                   );
                 })}
-              </div>
-              <div className="mt-8 max-w-4xl">
+              </div></Card>
+              <Card flat className="p-3">
                 <h3 className="font-display text-lg font-bold uppercase tracking-wide text-hi">Background</h3>
                 <p className="mt-0.5 text-[11px] text-lo">Behind every page and the sign-in card, in the colours of the theme above</p>
                 <BackdropPicker />
-              </div>
+              </Card></div>
             </>
           ) : null}
           {section === 'notifications' ? (
             <>
               {heading('Notifications', 'When background work needs you or finishes')}
-              <p className="max-w-2xl text-sm text-md">
-                Pitwall tells you when your simulations finish or fail, when the simulation quota runs low, when BRAIN needs a biometric check or the session locks, when syncs finish and when an alpha is submitted. Notices always appear in this window; they can also appear as notifications from your operating system.
-              </p>
-              <div className="mt-4 max-w-md">
-                <ToggleRow label="Show OS notifications" checked={osNotices ?? true} disabled={osNotices === null} onChange={(e) => api.notificationsSet(e.target.checked).then(setOsNotices)} />
+              <div className="grid items-start gap-2 xl:grid-cols-2">
+                <Card flat className="grid gap-2 p-3">
+                  <h3 className="text-sm font-semibold text-hi">Desktop alerts</h3>
+                  <ToggleRow label="Show OS notifications" checked={osNotices ?? true} disabled={osNotices === null} onChange={(e) => api.notificationsSet(e.target.checked).then(setOsNotices)} />
+                  <p className="text-xs text-lo">Potential alpha alerts include Sharpe and fitness for trusted results.</p>
+                  <Button className="justify-self-start" size="sm" variant="outline" onClick={() => setSection('simulation')}>Edit Sharpe threshold</Button>
+                </Card>
+                <Card flat className="p-3"><DigestPanel /></Card>
               </div>
-              <DigestPanel />
             </>
           ) : null}
           {section === 'session' ? (
             <>
               {heading('Session', 'Secrets live in the OS keychain, never in files')}
-              <ReadinessPanel session={session} onGo={setSection} />
-              <KeyValue
-                className="max-w-lg"
-                items={[
-                  { label: 'Account', value: session.email },
-                  { label: 'BRAIN user', value: session.userId },
-                  { label: 'Renewal', value: session.renewable ? 'automatic (password remembered)' : 'manual', tone: session.renewable ? 'success' : 'gold' },
-                ]}
-              />
-              <div className="mt-6 flex flex-wrap gap-2">
-                <Button variant="outline" loading={busy} onClick={() => signOut(false)}>
-                  Sign out
-                </Button>
-                <Button variant="danger" loading={busy} onClick={() => signOut(true)}>
-                  Sign out and forget this account
-                </Button>
+              <div className="grid items-start gap-2 xl:grid-cols-2">
+                <Card flat className="grid gap-3 p-3">
+                  <h3 className="text-sm font-semibold text-hi">Account</h3>
+                  <KeyValue items={[
+                    { label: 'Account', value: session.email },
+                    { label: 'BRAIN user', value: session.userId },
+                    { label: 'Renewal', value: session.renewable ? 'Automatic' : 'Manual' },
+                  ]} />
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="outline" loading={busy} onClick={() => signOut(false)}>Sign out</Button>
+                    <Button size="sm" variant="danger" loading={busy} onClick={() => signOut(true)}>Sign out and forget account</Button>
+                  </div>
+                </Card>
+                <div className="grid min-w-0 gap-2">
+                  <ReadinessPanel session={session} onGo={setSection} />
+                  <Card flat className="grid gap-2 p-3"><LicensePanel />
+                    {isEnabled('owner') ? <Button size="sm" className="justify-self-start" variant="outline" onClick={() => setManage(true)}>Manage users and licences</Button> : null}
+                  </Card>
+                </div>
               </div>
-              <p className="mt-3 text-xs leading-relaxed text-lo">Signing out removes the token and the remembered password from the keychain. Your local research records stay on this machine.</p>
-              <LicensePanel />
-              <LicenseIssuePanel />
-              <OwnerPanel />
+              {isEnabled('owner') ? <Drawer open={manage} title="Users and licences" onClose={() => setManage(false)}><div className="grid min-w-0 gap-2">
+                <Tabs label="Licence management" value={licenceTab} onChange={setLicenceTab} tabs={[{ value: 'register', label: 'Register' }, { value: 'issue', label: 'Issue' }, { value: 'copies', label: 'Copies in use' }]} />
+                {licenceTab === 'issue' ? <Card flat className="p-3"><LicenseIssuePanel /></Card> : <OwnerPanel showCopies={licenceTab === 'copies'} />}
+              </div></Drawer> : null}
             </>
           ) : null}
           {section === 'simulation' ? (
             <>
               {heading('Simulation', 'One concurrency setting for everything that simulates: the Workbench, campaigns and the autopilot')}
-              <div className="grid max-w-2xl gap-4">
-                <ConcurrencyEditor />
-                <BudgetPanel />
-                <KeepAwake />
+              <div className="grid items-start gap-2 xl:grid-cols-2">
+                <Card className="grid gap-2 p-3"><ConcurrencyEditor /><KeepAwake /></Card>
+                <Card className="p-3"><BudgetPanel /></Card>
               </div>
             </>
           ) : null}
           {section === 'ai' ? (
             <>
               {heading('AI & crew', 'Optional: without a provider the rules plan, draft and check; with one, the Pit Crew does')}
-              <ResearchModeToggle />
+              <Card flat className="grid min-w-0 items-center gap-2 p-2 md:grid-cols-[minmax(0,1fr)_auto]">
+                <ResearchModeToggle />
+                <div className="flex flex-wrap gap-1">
+                  <Button size="sm" variant="outline" onClick={() => setShowUsage(true)}>Usage</Button>
+                  <Button size="sm" variant="outline" onClick={() => openQueue('ai')}>AI activity</Button>
+                </div>
+              </Card>
               <CrewPanel />
-              <UsagePanel />
+              <Drawer open={showUsage} title="AI usage" onClose={() => setShowUsage(false)}><UsagePanel /></Drawer>
             </>
           ) : null}
           {section === 'methods' ? (
@@ -231,26 +227,24 @@ export function Settings({ session }: { session: ActiveSession }) {
           {section === 'rulebook' ? (
             <>
               {heading('Rulebook', "BRAIN's thresholds, priors and region rules as data, with sources; BRAIN's own checks decide")}
-              <div className="max-h-[62vh] overflow-y-auto pr-1">
+              <Card flat className="p-3">
                 <RulebookEditor />
-              </div>
+              </Card>
             </>
           ) : null}
           {section === 'installation' ? (
             <>
               {heading('Data & backups', 'Your records live on this machine; back them up and restore them here')}
-              <DataCarePanel info={info} />
-              <BundlePanel />
+              <div className="grid min-w-0 gap-2"><DataCarePanel info={info} /><Card flat className="p-2"><details><summary className="cursor-pointer text-sm font-semibold text-hi">Portable bundle</summary><div className="mt-2"><BundlePanel /></div></details></Card></div>
             </>
           ) : null}
           {section === 'updates' ? (
             <>
               {heading('Updates', 'Check for a new Pitwall and install it in one click, on any operating system')}
-              <UpdatePanel version={info?.version} />
+              <div className="grid items-start gap-2 xl:grid-cols-2"><Card flat className="p-3"><UpdatePanel version={info?.version} /></Card><Card flat className="p-3"><h3 className="text-sm font-semibold text-hi">Installed build</h3><p className="mt-1 font-data text-xs text-lo">{info?.version ?? 'Loading…'}</p></Card></div>
             </>
           ) : null}
           </ErrorBoundary>
-        </Card>
       </div>
     </div>
   );
@@ -281,7 +275,7 @@ function UsagePanel() {
   const rows = week ? usage.week : usage.day;
   const limited = usage.day.reduce((s, u) => s + u.rateLimited, 0);
   return (
-    <div className="mt-6 grid min-w-0 max-w-3xl gap-2 border-t border-border pt-5">
+    <div className="grid min-w-0 gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-display text-sm font-bold uppercase tracking-wide text-hi">Usage</h3>
         <span className="flex items-center gap-1">
@@ -338,6 +332,8 @@ function UsagePanel() {
 
 function MethodsPanel() {
   const { ai } = useCrew();
+  const [stageFilter, setStageFilter] = useState('');
+  const [methodPage, setMethodPage] = useState(0);
   const [methods, setMethods] = useState<ResearchMethod[] | null>(null);
   const [off, setOff] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState<string | null>(null);
@@ -359,20 +355,30 @@ function MethodsPanel() {
   if (!methods) return <p className="text-sm text-lo">Reading the kernel…</p>;
   const rulesN = methods.filter((m) => m.kind === 'rules').length;
   const aiN = methods.length - rulesN;
-  const byStage = STAGE_ORDER.map((s) => [s, methods.filter((m) => m.stage === s)] as const).filter(([, list]) => list.length);
+  const found = methods.filter((m) => !stageFilter || m.stage === stageFilter);
+  const pageSize = 8;
+  const currentPage = Math.min(methodPage, Math.max(0, Math.ceil(found.length / pageSize) - 1));
+  const pageMethods = found.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
   return (
-    <div className="grid max-w-3xl gap-5">
-      <p className="max-w-2xl text-sm text-md">
+    <div className="grid gap-3">
+      <Card flat className="grid gap-2 p-3">
+      <p className="text-sm text-md">
         {methods.length} methods — <span className="text-hi">{rulesN}</span> deterministic (rules) and <span className="text-hi">{aiN}</span> AI. The AI methods are {ai ? <span className="text-success-ink">active now</span> : <span className="text-gold-ink">inactive (no provider, or Rules-only mode)</span>}; the global switch lives in AI &amp; crew.
       </p>
-      <p className="max-w-2xl text-[11px] leading-relaxed text-lo">
+      <p className="text-[11px] leading-relaxed text-lo">
         Untick a method to keep campaigns, Autopilot and Invent from using it{off.size ? ` (${off.size} off now)` : ''}. A Generate button you click still writes what you ask for. Judging and learning methods always run — every result passes through them.
       </p>
-      {byStage.map(([stage, list]) => (
-        <div key={stage} className="grid gap-2">
-          <h3 className="font-display text-sm font-bold uppercase tracking-wide text-hi">{STAGE_LABEL[stage] ?? stage}</h3>
-          <ul className="grid gap-1.5">
-            {list.map((meth) => {
+      <div className="flex flex-wrap items-center gap-2">
+        <NativeSelect className="w-auto" aria-label="Research stage" value={stageFilter} onChange={(e) => { setStageFilter(e.target.value); setMethodPage(0); }}>
+          <option value="">All stages</option>
+          {STAGE_ORDER.map((stage) => <option key={stage} value={stage}>{STAGE_LABEL[stage] ?? stage}</option>)}
+        </NativeSelect>
+        <span className="ml-auto text-xs text-lo">{found.length ? currentPage * pageSize + 1 : 0}–{Math.min(found.length, (currentPage + 1) * pageSize)} of {found.length}</span>
+        <Button size="sm" variant="ghost" disabled={!currentPage} onClick={() => setMethodPage(currentPage - 1)}>Previous</Button>
+        <Button size="sm" variant="ghost" disabled={(currentPage + 1) * pageSize >= found.length} onClick={() => setMethodPage(currentPage + 1)}>Next</Button>
+      </div></Card>
+      <ul className="grid gap-2 md:grid-cols-2 2xl:grid-cols-3">
+            {pageMethods.map((meth) => {
               const disabled = off.has(meth.id);
               const inactive = (meth.kind === 'ai' && !ai) || disabled;
               return (
@@ -395,15 +401,13 @@ function MethodsPanel() {
                     <span className={cn('border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-widest', meth.kind === 'ai' ? 'border-accent/40 text-accent-ink' : 'border-border text-lo')}>{meth.kind === 'ai' ? 'AI' : 'rules'}</span>
                     {disabled ? <span className="text-[10px] uppercase tracking-widest text-gold-ink">off</span> : meth.kind === 'ai' && !ai ? <span className="text-[10px] uppercase tracking-widest text-lo">inactive</span> : null}
                     {!meth.toggleable ? <span className="text-[10px] uppercase tracking-widest text-lo">always on</span> : null}
-                    <span className="ml-auto min-w-0 truncate text-[11px] text-lo">{meth.summary}</span>
+                    <span className="ml-auto min-w-0 truncate text-[11px] text-lo">{STAGE_LABEL[meth.stage] ?? meth.stage} · {meth.summary}</span>
                   </span>
                   <span className="text-[11px] leading-relaxed text-md">{meth.detail}</span>
                 </li>
               );
             })}
-          </ul>
-        </div>
-      ))}
+      </ul>
     </div>
   );
 }
@@ -436,7 +440,7 @@ function ReadinessPanel({ session, onGo }: { session: ActiveSession; onGo: (s: S
   const dot: Record<Tone, string> = { good: 'bg-success', warn: 'bg-gold', bad: 'bg-danger' };
   const ink: Record<Tone, string> = { good: 'text-hi', warn: 'text-gold-ink', bad: 'text-danger-ink' };
   return (
-    <div className="mb-6 max-w-lg overflow-hidden border border-border">
+    <div className="overflow-hidden border border-border">
       <p className="border-b border-border bg-s2 px-3 py-1.5 font-body text-[10px] font-semibold uppercase tracking-widest text-lo">Readiness</p>
       <ul>
         {rows.map((r) => (
@@ -462,15 +466,22 @@ function ReadinessPanel({ session, onGo }: { session: ActiveSession; onGo: (s: S
  */
 function ResearchModeToggle() {
   const [mode, setMode] = useState<ResearchMode>(researchMode);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    const update = () => setMode(researchMode());
+    window.addEventListener('pw:ai-changed', update);
+    return () => window.removeEventListener('pw:ai-changed', update);
+  }, []);
   return (
-    <div className="mb-5 grid max-w-2xl gap-1 border-b border-border pb-4">
+    <div className="grid gap-1">
       <ToggleRow
         label="AI-assisted research (off = rules only, everywhere)"
         checked={mode === 'ai'}
+        disabled={saving}
         onChange={(e) => {
           const m: ResearchMode = e.target.checked ? 'ai' : 'rules';
-          setMode(m);
-          setResearchMode(m);
+          setSaving(true);
+          api.researchMode(m).then(setResearchMode).catch((err) => toast.error(errorMessage(err))).finally(() => setSaving(false));
         }}
       />
       <span className="text-[11px] leading-relaxed text-lo">
@@ -485,6 +496,9 @@ function KeepAwake() {
   const [on, setOn] = useState<boolean | null>(null);
   useEffect(() => {
     api.keepAwakeGet().then(setOn).catch(() => setOn(null));
+    const update = (event: Event) => setOn((event as CustomEvent<boolean>).detail);
+    window.addEventListener('pw:keep-awake', update);
+    return () => window.removeEventListener('pw:keep-awake', update);
   }, []);
   if (on === null) return null;
   return (
@@ -494,7 +508,7 @@ function KeepAwake() {
         checked={on}
         onChange={(e) => {
           const next = e.target.checked;
-          api.keepAwakeSet(next).then(setOn).catch((err) => toast.error(errorMessage(err)));
+          api.keepAwakeSet(next).then((on) => { setOn(on); window.dispatchEvent(new CustomEvent('pw:keep-awake', { detail: on })); }).catch((err) => toast.error(errorMessage(err)));
         }}
       />
       <span className="text-[11px] text-lo">So an overnight run is not cut short by the system going to sleep. The screen may still turn off; the computer may sleep again as soon as the work is done.</span>

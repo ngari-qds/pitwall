@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Badge, Button, Card, Skeleton, cn } from '@pitwall/ui';
+import { Badge, Button, Card, Field, NativeSelect, Skeleton, cn } from '@pitwall/ui';
 import { Brain, Search, Sigma } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { api, errorMessage, type OperatorRef, type OperatorReference, type OperatorStanding } from '../../ipc';
+import { api, errorMessage, type OperatorAudit, type OperatorRef, type OperatorReference, type OperatorStanding, type OperatorSubmission } from '../../ipc';
 import { useRemembered } from '../../lib/useRemembered';
 import { fmtTime } from '../mission/shared';
 
@@ -299,27 +299,76 @@ function NotListed({ ops }: { ops: OperatorReference['notListed'] }) {
  */
 function OperatorAuditCard() {
   const [s, setS] = useState<OperatorStanding | null>(null);
+  const [quarter, setQuarter] = useState('');
+  const [past, setPast] = useState<OperatorAudit | null>(null);
+  const [operator, setOperator] = useState('');
+  const [matches, setMatches] = useState<OperatorSubmission[] | null>(null);
+  const [problem, setProblem] = useState('');
   const [open, setOpen] = useState(false);
   useEffect(() => {
     api.operatorStanding().then(setS).catch(() => setS(null));
   }, []);
+  const currentQuarter = s?.audit.quarter;
+  const chosenQuarter = quarter || currentQuarter;
+  useEffect(() => {
+    setPast(null);
+    setProblem('');
+    if (!quarter || quarter === currentQuarter) return;
+    let active = true;
+    api.operatorQuarter(quarter).then((audit) => { if (active) setPast(audit); })
+      .catch((error) => { if (active) setProblem(errorMessage(error)); });
+    return () => { active = false; };
+  }, [quarter, currentQuarter]);
+  useEffect(() => {
+    setMatches(null);
+    if (!chosenQuarter || !operator) return;
+    let active = true;
+    api.operatorSubmissions(chosenQuarter, operator).then((list) => { if (active) setMatches(list); })
+      .catch((error) => { if (active) setProblem(errorMessage(error)); });
+    return () => { active = false; };
+  }, [chosenQuarter, operator]);
+
   if (!s) return null;
-  const a = s.audit;
+  const historical = !!quarter && quarter !== currentQuarter;
+  const a = historical ? past : s.audit;
+  const [year, season] = s.audit.quarter.split('Q').map(Number);
+  const quarters = Array.from({ length: 12 }, (_, count) => {
+    const ordinal = year * 4 + season - 1 - count;
+    return `${Math.floor(ordinal / 4)}Q${ordinal % 4 + 1}`;
+  });
   const byCategory = new Map<string, string[]>();
-  for (const o of a.unused) byCategory.set(o.category ?? 'Other', [...(byCategory.get(o.category ?? 'Other') ?? []), o.name]);
+  for (const o of a?.unused ?? []) byCategory.set(o.category ?? 'Other', [...(byCategory.get(o.category ?? 'Other') ?? []), o.name]);
   return (
     <Card className="p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold text-hi">{a.quarter} audit: {a.used.length} used, {a.unused.length} not used yet</h3>
-          <p className="mt-0.5 text-xs text-lo">From the {a.alphas} alpha(s) you submitted since {a.since}. Genius counts distinct operators: the Workbench's Operator Ladder can run only the unused ones.</p>
+          <h3 className="text-sm font-semibold text-hi">{chosenQuarter} operator audit{a ? ` · ${a.used.length} used${a.complete ? ` · ${a.unused.length} unused` : ''}` : ''}</h3>
+          {a ? <p className="mt-0.5 text-xs text-lo">{a.alphas} synced alpha(s) submitted since {a.since}. {historical ? 'Historical counts use the locally synced submissions.' : a.complete ? '' : 'Refresh quarter operators in Ladder or Portfolio to verify unused operators.'}</p> : null}
         </div>
+        <Field label="Submission quarter">
+          <NativeSelect value={chosenQuarter} onChange={(e) => { setQuarter(e.target.value); setOperator(''); }}>
+            {quarters.map((label) => <option key={label} value={label}>{label}{label === currentQuarter ? ' · current' : ''}</option>)}
+          </NativeSelect>
+        </Field>
         <Button size="sm" variant="ghost" onClick={() => setOpen(!open)}>{open ? 'Less' : 'Show them'}</Button>
       </div>
+      {problem ? <p className="mt-2 text-xs text-danger-ink" role="alert">{problem}</p> : null}
+      {!a && !problem ? <p className="mt-2 text-xs text-lo" role="status">Reading locally synced submissions…</p> : null}
+      {a ? <>
       <div className="mt-2 grid gap-3 text-[11px] md:grid-cols-3">
         <div>
-          <div className="text-[10px] font-semibold uppercase tracking-widest text-lo">Used this quarter</div>
-          <p className="mt-1 font-data text-mid">{a.used.slice(0, open ? 200 : 12).map((o) => `${o.name}${o.selection || o.combo ? ` (${[o.regular && `${o.regular} reg`, o.selection && `${o.selection} sel`, o.combo && `${o.combo} combo`].filter(Boolean).join(', ')})` : ` ×${o.regular}`}`).join(' · ') || 'none yet'}</p>
+          <div className="text-[10px] font-semibold uppercase tracking-widest text-lo">Used in this quarter</div>
+          <div className="mt-1 flex flex-wrap gap-1">
+            {a.used.slice(0, open ? a.used.length : 12).map((o) => (
+              <button className={cn('ah-focus-ring border border-border px-1.5 py-0.5 font-data', operator === o.name ? 'text-accent-ink' : 'text-mid')}
+                type="button" key={o.name} aria-pressed={operator === o.name}
+                title={`${o.regular} regular · ${o.selection} selection · ${o.combo} combo`}
+                onClick={() => { setProblem(''); setOperator((old) => old === o.name ? '' : o.name); }}>
+                {o.name} ×{o.regular + o.selection + o.combo}
+              </button>
+            ))}
+            {!a.used.length ? <span className="text-lo">No synced usage.</span> : null}
+          </div>
         </div>
         <div>
           <div className="text-[10px] font-semibold uppercase tracking-widest text-lo">Your best (average fitness)</div>
@@ -330,7 +379,17 @@ function OperatorAuditCard() {
           <p className="mt-1 font-data text-mid">{s.primary.slice(0, 3).map((p) => p.name).join(', ') || '—'} around {s.secondary.slice(0, 3).map((p) => p.name).join(', ') || '—'}</p>
         </div>
       </div>
-      {open ? (
+      {operator ? <div className="mt-3 border-t border-border pt-2">
+        <h4 className="font-data text-xs text-hi">{operator} · {matches?.length ?? '…'} alpha(s)</h4>
+        <ul className="mt-1 max-h-48 overflow-auto text-xs">
+          {(matches ?? []).map((item) => <li key={item.alphaId} className="flex flex-wrap items-center gap-2 py-0.5">
+            <Button size="sm" variant="ghost" onClick={() => void api.openInBrain(item.alphaId).catch((error) => toast.error(errorMessage(error)))}>{item.alphaId}</Button>
+            <span className="text-lo">{item.date}</span>
+            <span className="text-hi">{item.parts.join(' · ')}</span>
+          </li>)}
+        </ul>
+      </div> : null}
+      {open && a.complete ? (
         <div className="mt-3 grid gap-1 text-[11px]">
           <div className="text-[10px] font-semibold uppercase tracking-widest text-lo">Not used yet, by category</div>
           {[...byCategory].map(([cat, names]) => (
@@ -338,6 +397,7 @@ function OperatorAuditCard() {
           ))}
         </div>
       ) : null}
+      </> : null}
     </Card>
   );
 }

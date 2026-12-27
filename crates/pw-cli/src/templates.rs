@@ -63,6 +63,7 @@ pub async fn fill(
     .map_err(err)?;
     let fill = if values.is_empty() {
         Fill::Auto {
+            slot_data: Default::default(),
             strategy: strategy(strategy_name)?,
             categories: categories.to_vec(),
             datasets: Vec::new(),

@@ -82,6 +82,7 @@ impl Web {
                 if attempt.previous().len() >= 5 {
                     attempt.error("more than five redirects")
                 } else if !matches!(attempt.url().scheme(), "http" | "https") || brain(&host) || local(&host)
+                    || !attempt.url().username().is_empty() || attempt.url().password().is_some()
                 {
                     let to = attempt.url().to_string();
                     attempt.error(format!("a redirect to {to} is not followed"))
@@ -128,6 +129,9 @@ impl Web {
         let u = Url::parse(url.trim()).map_err(|e| format!("not a web address ({e})"))?;
         if !matches!(u.scheme(), "http" | "https") {
             return Err("only http and https pages are read".into());
+        }
+        if !u.username().is_empty() || u.password().is_some() {
+            return Err("URLs containing credentials are not read".into());
         }
         let host = u.host_str().unwrap_or_default().to_ascii_lowercase();
         if brain(&host) {

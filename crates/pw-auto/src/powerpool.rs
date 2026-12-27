@@ -32,6 +32,17 @@ pub struct Marks {
     /// Also alphas already submitted and still active (decommissioned ones never count).
     pub include_submitted: bool,
     pub count: usize,
+    pub ordering: PickOrder,
+    pub require_overlap: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PickOrder {
+    #[default]
+    StrongestFirst,
+    LowestAverage,
+    LowestWorstPair,
 }
 
 impl Default for Marks {
@@ -51,6 +62,8 @@ impl Default for Marks {
             single_field: false,
             include_submitted: true,
             count: 20,
+            ordering: PickOrder::StrongestFirst,
+            require_overlap: false,
         }
     }
 }
@@ -75,6 +88,8 @@ pub struct Candidate {
     /// Its highest daily-PnL correlation with an alpha picked before it, when picked or turned
     /// away for it.
     pub max_correlation: Option<f64>,
+    pub compared_with: Option<String>,
+    pub shared_days: Option<usize>,
     pub picked: bool,
 }
 
@@ -184,6 +199,8 @@ pub fn review(store: &Store, m: &Marks) -> pw_store::Result<Review> {
             submitted,
             fails: None,
             max_correlation: None,
+            compared_with: None,
+            shared_days: None,
             picked: false,
         };
         let missed = fails(&cand, m);
@@ -334,6 +351,10 @@ pub fn fails(c: &Candidate, m: &Marks) -> Option<String> {
 }
 
 fn pearson(a: &pw_store::series::Series, b: &pw_store::series::Series) -> Option<f64> {
+    pair_evidence(a, b).map(|(value, _)| value)
+}
+
+fn pair_evidence(a: &pw_store::series::Series, b: &pw_store::series::Series) -> Option<(f64, usize)> {
     let mut x = Vec::new();
     let mut y = Vec::new();
     let mut j = 0;
@@ -349,7 +370,8 @@ fn pearson(a: &pw_store::series::Series, b: &pw_store::series::Series) -> Option
     if x.len() < 60 {
         return None;
     }
-    let n = x.len() as f64;
+    let days = x.len();
+    let n = days as f64;
     let (mx, my) = (x.iter().sum::<f64>() / n, y.iter().sum::<f64>() / n);
     let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
     for (u, v) in x.iter().zip(&y) {
@@ -358,7 +380,38 @@ fn pearson(a: &pw_store::series::Series, b: &pw_store::series::Series) -> Option
         syy += (v - my).powi(2);
     }
     let d = (sxx * syy).sqrt();
-    (d > 0.0).then(|| sxy / d)
+    (d > 0.0).then(|| ((sxy / d).clamp(-1.0, 1.0), days))
+}
+
+struct PoolChoice {
+    candidate: Candidate,
+    pnl: Option<pw_store::series::Series>,
+    comparisons: usize,
+    total_correlation: f64,
+}
+
+impl PoolChoice {
+    fn compare_with(&mut self, other: &Self) {
+        let Some((rho, days)) = self.pnl.as_ref().zip(other.pnl.as_ref())
+            .and_then(|(a, b)| pair_evidence(a, b)) else { return };
+        let correlation = rho.abs();
+        self.comparisons += 1;
+        self.total_correlation += correlation;
+        if self.candidate.max_correlation.is_none_or(|previous| correlation > previous) {
+            self.candidate.max_correlation = Some(correlation);
+            self.candidate.compared_with = Some(other.candidate.alpha_id.clone());
+            self.candidate.shared_days = Some(days);
+        }
+    }
+
+    fn score(&self, order: PickOrder) -> f64 {
+        match order {
+            PickOrder::StrongestFirst => 0.0,
+            PickOrder::LowestAverage if self.comparisons > 0 => self.total_correlation / self.comparisons as f64,
+            PickOrder::LowestWorstPair => self.candidate.max_correlation.unwrap_or(f64::INFINITY),
+            PickOrder::LowestAverage => f64::INFINITY,
+        }
+    }
 }
 
 /// The picker.
@@ -413,6 +466,8 @@ pub fn pick(store: &Store, m: &Marks) -> pw_store::Result<Picked> {
             submitted,
             fails: None,
             max_correlation: None,
+            compared_with: None,
+            shared_days: None,
             picked: false,
         };
         c.fails = fails(&c, m);
@@ -436,32 +491,40 @@ pub fn pick(store: &Store, m: &Marks) -> pw_store::Result<Picked> {
             good.push(c);
         }
     }
-    // Good performers, least correlated with those picked before them (best Sharpe first).
-    let mut picked: Vec<Candidate> = Vec::new();
-    let mut correlated: Vec<Candidate> = Vec::new();
-    let mut series: Vec<Option<pw_store::series::Series>> = Vec::new();
     let mut without_pnl = 0;
-    for mut c in good {
-        let s = store.series(&c.alpha_id, pw_sync::pnl::PNL)?;
-        if s.is_none() {
-            without_pnl += 1;
+    let mut pending = good.into_iter().map(|candidate| {
+        let pnl = store.series(&candidate.alpha_id, pw_sync::pnl::PNL)?;
+        without_pnl += usize::from(pnl.is_none());
+        Ok(PoolChoice { candidate, pnl, comparisons: 0, total_correlation: 0.0 })
+    }).collect::<pw_store::Result<Vec<_>>>()?;
+    let mut picked = Vec::new();
+    while picked.len() < m.count.max(1) {
+        let best = pending.iter().enumerate().filter(|(_, entry)| {
+            entry.candidate.max_correlation.is_none_or(|value| value <= m.max_pairwise)
+                && (!m.require_overlap || (entry.pnl.is_some() && entry.comparisons == picked.len()))
+        }).min_by(|(a, first), (b, second)| first.score(m.ordering).total_cmp(&second.score(m.ordering)).then(a.cmp(b)))
+            .map(|(index, _)| index);
+        let Some(best) = best else { break };
+        let mut chosen = pending.remove(best);
+        chosen.candidate.picked = true;
+        for entry in &mut pending {
+            entry.compare_with(&chosen);
         }
-        let worst = s.as_ref().and_then(|s| {
-            series
-                .iter()
-                .flatten()
-                .filter_map(|o| pearson(s, o))
-                .map(f64::abs)
-                .fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.max(x))))
-        });
-        c.max_correlation = worst;
-        if picked.len() < m.count.max(1) && worst.is_none_or(|w| w <= m.max_pairwise) {
-            c.picked = true;
-            picked.push(c);
-            series.push(s);
-        } else if worst.is_some_and(|w| w > m.max_pairwise) {
-            correlated.push(c);
+        picked.push(chosen.candidate);
+    }
+    let mut correlated = Vec::new();
+    let mut incomplete = 0;
+    for mut entry in pending {
+        if entry.candidate.max_correlation.is_some_and(|value| value > m.max_pairwise) {
+            correlated.push(entry.candidate);
+        } else if m.require_overlap && (entry.pnl.is_none() || entry.comparisons < picked.len()) {
+            incomplete += 1;
+            entry.candidate.fails = Some("Fewer than 60 usable shared PnL days with at least one pick, or no daily PnL".into());
+            missed.push(entry.candidate);
         }
+    }
+    if incomplete > 0 {
+        notes.push(format!("{incomplete} candidate(s) were withheld for incomplete pairwise PnL evidence"));
     }
     if without_pnl > 0 {
         notes.push(format!(
@@ -507,6 +570,8 @@ mod tests {
             submitted: false,
             fails: None,
             max_correlation: None,
+            compared_with: None,
+            shared_days: None,
             picked: false,
         }
     }

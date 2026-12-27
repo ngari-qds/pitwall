@@ -3,7 +3,7 @@
 //! is fetched on its own; one BRAIN will not give is noted and the rest are kept.
 
 use chrono::{Datelike, Duration, NaiveDate, Utc};
-use pw_brain::{Activity, ActivityKind};
+use pw_brain::{Activity, ActivityKind, Fetch};
 use pw_governor::Governor;
 use pw_session::SessionManager;
 use pw_store::account::{AccountActivity, streak};
@@ -12,6 +12,112 @@ use serde::Serialize;
 
 use crate::SyncError;
 use crate::catalog::call;
+
+/// Refreshes submitted-alpha inventory and backfills missing quarterly operator counts from
+/// alpha details. Creation dates are used only to paginate the complete submitted list.
+pub async fn sync_quarter_operators(
+    session: &SessionManager,
+    store: &Store,
+    governor: Option<&Governor>,
+) -> Result<(), SyncError> {
+    use pw_store::intel::{QUARTER_OPERATORS_SYNC, QuarterAlpha, QuarterOperatorSync, quarter_of};
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    let date = Utc::now().date_naive();
+    let today = pw_store::series::day_number(&date.to_string()).unwrap_or_default();
+    let (quarter, start) = quarter_of(today);
+    let start = pw_store::series::day_number(&start).unwrap_or_default();
+    let rows = Mutex::new((BTreeMap::<String, serde_json::Value>::new(), 0));
+    let mut requests = 0;
+    crate::catalog::sync_operators(session, store, governor, &mut requests).await?;
+    crate::sync_alpha_windows(
+        session, store, governor, crate::AlphaSyncOptions::default(), None, &|_| {}, &|_| {},
+        Some(crate::ListingObserver::Raw(&|row| {
+            if row.get("status").and_then(|v| v.as_str()).is_some_and(|s| s.eq_ignore_ascii_case("UNSUBMITTED")) {
+                return;
+            }
+            let mut rows = rows.lock().unwrap();
+            if let Some(id) = row.get("id").and_then(|v| v.as_str()).filter(|id| !id.is_empty()) {
+                let day = submission_day(row);
+                if day.is_none_or(|d| (start..=today).contains(&d)) {
+                    rows.0.insert(id.to_owned(), row.clone());
+                }
+            } else {
+                rows.1 += 1;
+            }
+        })),
+    ).await?;
+    let (rows, mut unknown) = rows.into_inner().unwrap();
+    let cached: BTreeMap<_, _> = store.cached_quarter_alphas(today)?.into_iter()
+        .map(|alpha| (alpha.id.clone(), alpha)).collect();
+    let mut evidence = Vec::new();
+    for (id, row) in rows {
+        let mut day = submission_day(&row);
+        if day.is_none() {
+            day = store.cached_submission_day(&id)?;
+        }
+        let mut alpha = QuarterAlpha::from_listing(&id, &row, day.unwrap_or_default());
+        if let Some(cached) = cached.get(&id) {
+            alpha = alpha.with_fallback(cached);
+        }
+        if day.is_some_and(|d| !(start..=today).contains(&d)) {
+            continue;
+        }
+        let needs_detail = day.is_none() || if alpha.is_super() {
+            alpha.selection.is_none() || alpha.combo.is_none()
+        } else {
+            alpha.code.is_none() || alpha.brain_count.is_none()
+        };
+        if needs_detail {
+        let got = call(session, governor, &mut requests, |c| {
+            let id = id.clone();
+            async move { c.get_raw_alpha(&id).await }
+        }).await;
+        match got {
+            Ok(Fetch::Ready(detail)) => {
+                day = submission_day(&detail).or(day);
+                alpha = QuarterAlpha::from_listing(&id, &detail, day.unwrap_or_default()).with_fallback(&alpha);
+                if let Ok(typed) = serde_json::from_value::<pw_brain::Alpha>(detail) {
+                    store.upsert_alpha(&typed, crate::code_hashes(&typed).as_ref())?;
+                }
+            }
+            Ok(Fetch::Wait(_)) => {}
+            Err(e @ SyncError::Wait(_)) | Err(e @ SyncError::Session(pw_session::SessionError::Locked(_))) => return Err(e),
+            Err(e) => tracing::warn!("could not read an alpha's quarter operator details: {e}"),
+        }
+        }
+        match day {
+            Some(d) if (start..=today).contains(&d) => evidence.push(alpha),
+            None => unknown += 1,
+            _ => {}
+        }
+    }
+    let snapshot = QuarterOperatorSync { quarter, fetched_at: now_ms(), unknown_submission_dates: unknown, evidence };
+    let json = serde_json::to_string(&snapshot).map_err(|e| SyncError::Unexpected(e.to_string()))?;
+    store.set_meta(QUARTER_OPERATORS_SYNC, &json)?;
+    Ok(())
+}
+
+fn submission_day(row: &serde_json::Value) -> Option<i32> {
+    pw_store::series::day_number(row.get("dateSubmitted")?.as_str()?.get(..10)?)
+}
+
+#[cfg(test)]
+#[test]
+fn quarter_evidence_survives_unreadable_alpha_metrics() {
+    let raw = serde_json::json!({
+        "id": "example", "type": "REGULAR", "dateSubmitted": "2026-12-17T12:00:00Z",
+        "regular": { "code": "rank(close)", "operatorCount": "1" },
+        "is": { "sharpe": "not available" }, "tags": null
+    });
+    assert!(serde_json::from_value::<pw_brain::Alpha>(raw.clone()).is_err());
+    let day = submission_day(&raw).unwrap();
+    let alpha = pw_store::intel::QuarterAlpha::from_listing("example", &raw, day);
+    assert_eq!(alpha.code.as_deref(), Some("rank(close)"));
+    assert_eq!(alpha.brain_count, Some(1));
+    assert_eq!(alpha.submitted_on, day);
+}
 
 /// How far back simulation records are asked for, widening while the streak reaches the oldest day.
 const STREAK_WINDOWS: [i64; 4] = [120, 400, 1_200, 4_000];

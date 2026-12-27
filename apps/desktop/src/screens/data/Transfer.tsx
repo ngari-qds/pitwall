@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Badge, Button, Card, EmptyState, Field, NativeSelect, Skeleton } from '@pitwall/ui';
 import { ArrowRight, Plane, Play } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { api, errorMessage, type ManualRequest, type ScopeStatus, type TransferCandidate, type TransferStudy } from '../../ipc';
+import { api, errorMessage, type ManualRequest, type Queued, type ScopeStatus, type TransferCandidate, type TransferStudy } from '../../ipc';
+import { remember } from '../../lib/kept';
+import { openQueue } from '../../lib/intent';
 import { useRemembered } from '../../lib/useRemembered';
+import { FieldRoutes } from './FieldRoutes';
 
 const short = (s: string) => s.replace(/^EQUITY·/, '');
 
@@ -12,7 +15,7 @@ const short = (s: string) => s.replace(/^EQUITY·/, '');
  * dataset, and which of your alphas could move as they are. BRAIN's strongest robustness signal is
  * an idea that travels; this says, before any simulation, where it can.
  */
-export function Transfer({ scopes }: { scopes: ScopeStatus[] }) {
+export function Transfer({ scopes, accountId }: { scopes: ScopeStatus[]; accountId: string }) {
   const withFields = scopes.filter((s) => s.fields > 0);
   const [from, setFrom] = useRemembered<string>('data.transfer.from', withFields[0]?.label ?? '');
   const [to, setTo] = useRemembered<string>('data.transfer.to', withFields.find((s) => s.scope.region !== withFields[0]?.scope.region)?.label ?? withFields[1]?.label ?? '');
@@ -32,7 +35,10 @@ export function Transfer({ scopes }: { scopes: ScopeStatus[] }) {
       live = false;
     };
   }, [from, to]);
-  if (withFields.length < 2) return <EmptyState title="Two scopes with fields needed" body="Fetch the catalog's fields for at least two scopes (Overview or Scopes tab); the comparison is local and free." />;
+  if (withFields.length < 2) return <div className="grid gap-4">
+    <FieldRoutes scopes={withFields} />
+    <EmptyState title="Two scopes with fields needed" body="Sync another scope to compare coverage and alpha portability." />
+  </div>;
   const options = withFields.map((s) => (
     <option key={s.label} value={s.label}>
       {short(s.label)} · {s.fields} fields
@@ -40,7 +46,8 @@ export function Transfer({ scopes }: { scopes: ScopeStatus[] }) {
   ));
   return (
     <div className="grid gap-4">
-    <CarryWinners />
+    <FieldRoutes scopes={withFields} />
+    <CarryWinners accountId={accountId} />
     <Card className="p-5">
       <div className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
         <Field label="From">
@@ -98,11 +105,22 @@ export function Transfer({ scopes }: { scopes: ScopeStatus[] }) {
  * may use (same delay) where every field it reads is listed, ranked by how such moves have gone for
  * you before. Nothing is sent until you tick and press Simulate; each move is one simulation.
  */
-function CarryWinners() {
+type TransferRun = { items: TransferCandidate[]; outcomes: Record<string, Queued> };
+const moveKey = (item: TransferCandidate) => `${item.alphaId}>${item.to}`;
+
+function CarryWinners({ accountId }: { accountId: string }) {
   const [plan, setPlan] = useState<TransferCandidate[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [chosen, setChosen] = useState<Set<number>>(new Set());
-  const key = (c: TransferCandidate) => `${c.alphaId}>${c.to}`;
+  const journalKey = `data.transfer.experiment.${accountId}`;
+  const [journal, setJournal] = useRemembered<TransferRun | null>(journalKey, null);
+  const [sending, setSending] = useState(false);
+  const stop = useRef(false);
+  useEffect(() => () => { stop.current = true; }, []);
+  const save = (value: TransferRun | null) => {
+    remember(journalKey, value);
+    setJournal(value);
+  };
   async function find() {
     setBusy(true);
     try {
@@ -116,23 +134,31 @@ function CarryWinners() {
       setBusy(false);
     }
   }
-  async function send() {
-    if (!plan) return;
-    const picked = plan.filter((_, i) => chosen.has(i));
-    setBusy(true);
+  async function send(run: TransferRun, retryErrors = false) {
+    stop.current = false;
+    setSending(true);
+    const outcomes = { ...run.outcomes };
+    save(run);
     try {
-      const requests: ManualRequest[] = picked.map((c) => ({ expression: c.expression, settings: c.settings, label: `transfer ${c.alphaId} → ${c.to}`, kind: 'REGULAR' }));
-      const q = await api.simQueue(requests, false);
-      const sent = q.filter((x) => x.trialId).length;
-      const refused = q.filter((x) => x.error);
-      toast.success(`${sent} move(s) queued${refused.length ? ` · ${refused.length} not sent: ${refused[0].error}` : ''}`, { duration: 9000 });
-      setChosen(new Set());
+      for (const candidate of run.items) {
+        if (stop.current) break;
+        const key = moveKey(candidate);
+        const previous = outcomes[key];
+        if (previous && (!retryErrors || !previous.error)) continue;
+        const request: ManualRequest = { expression: candidate.expression, settings: candidate.settings, label: `transfer ${candidate.alphaId} → ${candidate.to}`, kind: 'REGULAR' };
+        const [result] = await api.simQueue([request], false);
+        if (!result) throw new Error('The queue returned no result for this move. Resume to reconcile it.');
+        outcomes[key] = result;
+        save({ items: run.items, outcomes: { ...outcomes } });
+      }
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
-      setBusy(false);
+      setSending(false);
     }
   }
+  const outstanding = journal?.items.filter((item) => !journal.outcomes[moveKey(item)]).length ?? 0;
+  const refused = journal?.items.filter((item) => journal.outcomes[moveKey(item)]?.error) ?? [];
   return (
     <Card className="min-w-0 p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -141,21 +167,35 @@ function CarryWinners() {
           <p className="mt-0.5 text-[11px] leading-relaxed text-lo">Your passing alphas, in each other region where every field they read is listed — ranked by how your past moves between those regions went. Nothing is sent until you press Simulate.</p>
         </div>
         <span className="flex items-center gap-2">
-          <Button size="sm" variant="outline" loading={busy && !plan} onClick={() => void find()}>
+          <Button size="sm" variant="outline" loading={busy} disabled={sending} onClick={() => void find()}>
             <Plane className="h-3.5 w-3.5" aria-hidden="true" /> {plan ? 'Find again' : 'Find moves'}
           </Button>
           {plan?.length ? (
-            <Button size="sm" variant="accent" loading={busy && !!plan} disabled={!chosen.size} onClick={() => void send()}>
+            <Button size="sm" variant="accent" disabled={!chosen.size || busy || sending || Boolean(journal)} onClick={() => void send({ items: plan.filter((_, i) => chosen.has(i)), outcomes: {} })}>
               <Play className="h-3.5 w-3.5" aria-hidden="true" /> Simulate {chosen.size}
             </Button>
           ) : null}
         </span>
       </div>
+      {journal ? <div className="mt-2 grid gap-2 rounded border border-border bg-s2 p-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-semibold text-hi">Transfer experiment</span>
+          <Badge variant="success">{journal.items.length - outstanding - refused.length} staged or reused</Badge>
+          <Badge variant="neutral">{outstanding} waiting</Badge>
+          {refused.length ? <Badge variant="danger">{refused.length} refused</Badge> : null}
+          {sending ? <Button size="sm" variant="outline" onClick={() => { stop.current = true; }}>Pause staging</Button> : null}
+          {!sending && outstanding ? <Button size="sm" variant="accent" onClick={() => void send(journal)}>Resume staging</Button> : null}
+          {!sending && refused.length ? <Button size="sm" variant="outline" onClick={() => void send(journal, true)}>Retry refusals</Button> : null}
+          {!sending ? <Button size="sm" variant="ghost" onClick={() => save(null)}>Clear staging record</Button> : null}
+          <Button size="sm" variant="ghost" onClick={() => openQueue('workbench')}>Open simulation queue</Button>
+        </div>
+        {refused.map((item) => <p key={moveKey(item)} className="text-xs text-danger-ink">{item.alphaId} → {short(item.to)} · {journal.outcomes[moveKey(item)]?.error}</p>)}
+      </div> : null}
       {plan && !plan.length ? <p className="mt-3 text-xs text-lo">No move to propose: no passing alpha has every field listed in another region you may use, or each is there already. Sync more scopes&apos; fields on the Data screen.</p> : null}
       {plan?.length ? (
         <ul className="mt-3 grid max-h-80 min-w-0 gap-1 overflow-y-auto pr-1">
           {plan.map((c, i) => (
-            <li key={key(c)} className="min-w-0 border border-border px-2.5 py-1.5">
+            <li key={moveKey(c)} className="min-w-0 border border-border px-2.5 py-1.5">
               <label className="flex min-w-0 cursor-pointer items-start gap-2">
                 <input
                   type="checkbox"

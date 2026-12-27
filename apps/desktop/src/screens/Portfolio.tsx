@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Badge, EmptyState, PageHeader, Select, Tabs } from '@pitwall/ui';
-import { Activity, FlaskConical, Grid3x3, LineChart, ListChecks, Network, Scale, Waves } from 'lucide-react';
+import { Activity, FlaskConical, Grid3x3, LineChart, ListChecks, Network, Scale, Trophy, Waves } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api, errorMessage, type OsmosisOptions, type OsmosisPlan, type OsmosisScope } from '../ipc';
 import { DEFAULT_OSMOSIS_OPTIONS } from '../ipc/previewOsmosis';
@@ -8,6 +8,7 @@ import { useRemembered } from '../lib/useRemembered';
 import { Plans } from './portfolio/Plans';
 import { ComboLabTab } from './portfolio/ComboLabTab';
 import { ControlTab } from './portfolio/ControlTab';
+import { CompetitionsTab } from './portfolio/CompetitionsTab';
 import { OsmosisFlow } from './portfolio/OsmosisFlow';
 import { PoolMapTab } from './portfolio/PoolMapTab';
 import { FrontierTab } from './portfolio/FrontierTab';
@@ -17,8 +18,8 @@ import { PortfolioRefresh } from './portfolio/Refresh';
 import { ScreenGuide } from '../components/ScreenGuide';
 import { useScreenActive } from '../lib/screenActive';
 
-type Tab = 'pyramids' | 'osmosis' | 'frontier' | 'powerpool' | 'plans' | 'map' | 'combo' | 'control';
-const TABS: Tab[] = ['pyramids', 'osmosis', 'frontier', 'powerpool', 'plans', 'map', 'combo', 'control'];
+type Tab = 'pyramids' | 'osmosis' | 'frontier' | 'powerpool' | 'plans' | 'map' | 'combo' | 'control' | 'competitions';
+const TABS: Tab[] = ['pyramids', 'osmosis', 'frontier', 'powerpool', 'plans', 'map', 'combo', 'control', 'competitions'];
 
 const short = (label: string) => label.replace('EQUITY·', '').replace(/·(\d)$/, ' · D$1');
 
@@ -33,7 +34,7 @@ export function Portfolio() {
   const tab: Tab = TABS.includes(stored) ? stored : 'pyramids';
   const [scopes, setScopes] = useState<OsmosisScope[] | null>(null);
   const [scopeLabel, setScopeLabel] = useRemembered<string>('portfolio.scope', '');
-  const [options, setOptions] = useState<OsmosisOptions>(DEFAULT_OSMOSIS_OPTIONS);
+  const [options, setOptions] = useState<OsmosisOptions>({ ...DEFAULT_OSMOSIS_OPTIONS, novemberReview: true });
   const [plans, setPlans] = useState<OsmosisPlan[]>([]);
   // Bumped by Refresh: every tab reads again.
   const [version, setVersion] = useState(0);
@@ -57,6 +58,9 @@ export function Portfolio() {
   const drafts = plans.filter((p) => p.status === 'draft').length;
   const needsScope = tab === 'map' || tab === 'combo';
   const noAlphas = scopes != null && scopes.length === 0;
+  const evidenceScopes = scope && (needsScope || tab === 'frontier') ? [scope] : scopes ?? [];
+  const live = evidenceScopes.reduce((n, s) => n + s.alphas, 0);
+  const measured = evidenceScopes.reduce((n, s) => n + s.withPnl, 0);
   const changed = () => {
     loadPlans();
     loadScopes();
@@ -70,23 +74,24 @@ export function Portfolio() {
     <div className="flex h-full min-h-0 flex-col gap-3">
       <PageHeader
         title="Portfolio"
-        subtitle="Pyramids and Genius first, then Osmosis in four steps, your plans, the pool map, the combo lab and process control"
-        actions={
+        subtitle={tab === 'competitions' ? 'Alpha and prompt competitions on BRAIN' : 'Pyramids, Genius, allocations, and the live alpha book'}
+        actions={tab === 'competitions' ? undefined : (
           <div className="flex items-center gap-2">
             {needsScope && scopes?.length ? (
               <Select<string> label="Region and delay" required value={scope?.label ?? ''} onChange={setScopeLabel} options={scopes.map((s) => ({ value: s.label, label: short(s.label), description: `${s.alphas} live` }))} className="h-9 w-44 py-1" />
             ) : null}
             <PortfolioRefresh onDone={refreshed} />
           </div>
-        }
+        )}
       />
-      <ScreenGuide id="portfolio" needs={['alphas', 'pnl']} steps={['Pyramids: what is active this quarter and where to aim', 'Osmosis: allocate in four steps', 'Plans, the pool map, the combo lab, and process control on every live alpha']} />
+      {tab !== 'competitions' ? <ScreenGuide id="portfolio" needs={['alphas', 'pnl']} steps={['Pyramids: what is active this quarter and where to aim', 'Osmosis: review and apply an allocation', 'Plans, the pool map, the combo lab, and process control on every live alpha']} /> : null}
       <Tabs<Tab>
         value={tab}
         onChange={setTab}
         className="shrink-0"
         tabs={[
           { value: 'pyramids', label: 'Pyramids & Genius', icon: Grid3x3 },
+          { value: 'competitions', label: 'Competitions', icon: Trophy },
           { value: 'osmosis', label: 'Osmosis', icon: Scale },
           { value: 'frontier', label: 'Frontier', icon: LineChart },
           { value: 'powerpool', label: 'Power Pool', icon: Waves },
@@ -96,9 +101,13 @@ export function Portfolio() {
           { value: 'control', label: 'Process control', icon: Activity },
         ]}
       />
+      {live > 0 && (['osmosis', 'frontier', 'powerpool', 'map', 'combo', 'control'] as Tab[]).includes(tab) ? (
+        <p className="shrink-0 text-xs text-lo">Daily PnL coverage {measured.toLocaleString()} of {live.toLocaleString()} live alphas{evidenceScopes.length === 1 ? ` · ${short(evidenceScopes[0].label)}` : ' · all synced scopes'}.{measured < live ? ' Missing series leave correlation unmeasured.' : ''}</p>
+      ) : null}
       <div className="min-h-0 flex-1">
         {tab === 'pyramids' ? <PyramidsTab version={version} /> : null}
-        {tab !== 'pyramids' && noAlphas ? (
+        {tab === 'competitions' ? <CompetitionsTab version={version} /> : null}
+        {tab !== 'pyramids' && tab !== 'competitions' && noAlphas ? (
           <EmptyState title="No live submitted alphas yet" body="Fetch your submitted alphas on the Data screen (the default fetch brings live ones with their daily PnL); Osmosis allocates across them per region and delay." />
         ) : null}
         {tab === 'frontier' && scopes?.length ? <FrontierTab scope={scope} /> : null}

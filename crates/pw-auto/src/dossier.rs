@@ -50,24 +50,9 @@ pub fn description(
 /// Operator names in an expression, in order of first use.
 pub fn operators_used(expression: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let bytes: Vec<char> = expression.chars().collect();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_alphabetic() || bytes[i] == '_' {
-            let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == '_') {
-                i += 1;
-            }
-            let word: String = bytes[start..i].iter().collect();
-            let mut j = i;
-            while j < bytes.len() && bytes[j] == ' ' {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == '(' && !out.contains(&word) {
-                out.push(word);
-            }
-        } else {
-            i += 1;
+    for name in pw_store::catalog::calls_in(expression) {
+        if !out.contains(&name) {
+            out.push(name);
         }
     }
     out

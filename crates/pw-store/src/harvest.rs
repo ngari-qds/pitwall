@@ -37,7 +37,9 @@ impl Store {
                     EXISTS (SELECT 1 FROM trial t WHERE t.alpha_id = a.alpha_id)
              FROM alpha a
              JOIN alpha_metric m ON m.alpha_id = a.alpha_id AND m.period = 'is'
-             WHERE a.status = 'UNSUBMITTED'
+             WHERE upper(COALESCE(a.status, 'UNSUBMITTED')) = 'UNSUBMITTED'
+               AND a.date_submitted IS NULL
+               AND a.delay BETWEEN 0 AND 255
                AND upper(COALESCE(a.type, 'REGULAR')) = 'REGULAR'
                AND a.code IS NOT NULL AND a.code != ''
                AND m.sharpe IS NOT NULL AND m.sharpe >= ?1

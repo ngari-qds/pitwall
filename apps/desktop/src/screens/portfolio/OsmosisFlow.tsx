@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Badge, Button, Callout, Checkbox, Field, Input, StepNav, Stepper, ToggleRow, cn, useStep } from '@pitwall/ui';
-import { CircleSlash, Download, Flame, LineChart, Scale, Settings2, Sparkles } from 'lucide-react';
+import { Badge, Button, Callout, Card, Checkbox, Field, Input, StepNav, Stepper, ToggleRow, cn, useStep } from '@pitwall/ui';
+import { Download, Flame, LineChart, Scale, Settings2, Sparkles } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { api, errorMessage, type OsmosisAlpha, type OsmosisApplyReport, type OsmosisOptions, type OsmosisScope, type OsmosisView } from '../../ipc';
+import { api, errorMessage, type OsmosisAlpha, type OsmosisApplyReport, type OsmosisComparison, type OsmosisMethodResult, type OsmosisOptions, type OsmosisScope, type OsmosisView } from '../../ipc';
 import { Drawer } from '../../components/Drawer';
 import { fmtInt } from '../../lib/format';
 import { useRemembered } from '../../lib/useRemembered';
-import { AllocationBars, MethodCards } from './Methods';
+import { AllocationBars, ContributionTable, MethodCards } from './Methods';
 
-type StepId = 'count' | 'method' | 'clear' | 'allocate';
-const STEPS: StepId[] = ['count', 'method', 'clear', 'allocate'];
+type StepId = 'count' | 'method' | 'allocate';
+const STEPS: StepId[] = ['count', 'method', 'allocate'];
 /** BRAIN's minimum: a scope's points go to at least ten alphas. */
 const MIN = 10;
 /** At 500 points each (BRAIN's minimum allocation) out of 100,000, the most that can hold points. */
@@ -21,12 +21,32 @@ const testDays = (o: OsmosisOptions) => {
   return m?.kind === 'optimised2y' ? m.test : 126;
 };
 
+function AllocationComparison({ comparison, candidate }: { comparison: OsmosisComparison; candidate: OsmosisMethodResult }) {
+  const points = new Map(candidate.allocation?.points);
+  const current = comparison.alphas.filter((alpha) => (alpha.currentPoints ?? 0) > 0);
+  const proposed = comparison.alphas.filter((alpha) => (points.get(alpha.alphaId) ?? 0) > 0);
+  const split = (items: OsmosisAlpha[]) => `${items.filter((alpha) => alpha.kind === 'REGULAR').length} / ${items.filter((alpha) => alpha.kind === 'SUPER').length}`;
+  const format = (value: number | null | undefined) => value?.toFixed(3) ?? '—';
+  return <Card className="mb-3 p-3">
+    <h3 className="mb-1 text-sm font-semibold text-hi">Current book and method target</h3>
+    <table className="w-full text-left text-xs">
+      <thead><tr><th className="p-1.5">Metric</th><th className="p-1.5 text-right">Current</th><th className="p-1.5 text-right">Target</th></tr></thead>
+      <tbody>{[
+        ['Allocation points', fmtInt(comparison.currentTotal), fmtInt([...points.values()].reduce((sum, n) => sum + n, 0))],
+        ['Regular / SuperAlpha', split(current), split(proposed)],
+        ['Weighted inner correlation', format(comparison.currentInnerCorrelation), format(candidate.innerCorrelation)],
+        ['Recent daily PnL Sharpe', format(comparison.currentRecentSharpe), format(candidate.recentSharpe)],
+      ].map(([label, before, after]) => <tr key={label} className="border-t border-border"><td className="p-1.5">{label}</td><td className="p-1.5 text-right font-data">{before}</td><td className="p-1.5 text-right font-data">{after}</td></tr>)}</tbody>
+    </table>
+    <p className="mt-1 text-xs text-lo">PNL measures use the shared trading days available within each book. The dry run shows the changes allowed by the weekly limit.</p>
+  </Card>;
+}
+
 /**
- * Osmosis in four steps. 1: the scope, and how many of its alphas should get points (you choose; it
+ * Osmosis in three steps. 1: the scope, and how many of its alphas should get points (you choose; it
  * need not be all of them). 2: the method; the two-year optimiser (weights fitted on two years of
  * daily PnL, kept only if they beat equal risk on held-out test periods, walked forward) is the main one and is
- * picked first, any other can be chosen. 3: clear the points the scope holds now (every holder set
- * to None on BRAIN). 4: allocate: save the plan, dry-run it, apply it.
+ * picked first, any other can be chosen. 3: review the exact changes, apply them and verify the result.
  */
 export function OsmosisFlow({
   scopes,
@@ -45,7 +65,7 @@ export function OsmosisFlow({
 }) {
   const [step, setStep] = useStep('portfolio.osmosis', STEPS);
   // Regular alphas are the allocation; SuperAlphas only when you include them.
-  const includeSuper = !!options.includeSuper;
+  const includeSuper = !!options.includeSuper || !!options.novemberReview;
   const usable = scope ? scope.regularWithPnl + (includeSuper ? scope.superWithPnl : 0) : 0;
   const [live, setLive] = useState<OsmosisAlpha[] | null>(null);
   useEffect(() => {
@@ -62,60 +82,54 @@ export function OsmosisFlow({
   const [busy, setBusy] = useState<string | null>(null);
   const [explain, setExplain] = useState(false);
   const [rules, setRules] = useState(false);
-  const [holding, setHolding] = useState<OsmosisApplyReport | null>(null);
-  const [cleared, setCleared] = useState<OsmosisApplyReport | null>(null);
   const [plan, setPlan] = useState<{ id: string; report: OsmosisApplyReport | null } | null>(null);
+  const [poolReview, setPoolReview] = useState<{ scope: string; count: number | null; eligible?: number; missing?: number; evidence: string }[]>([]);
 
   // A new scope or a new count starts the later steps again.
   useEffect(() => {
     setView(null);
     setSelected(null);
-    setHolding(null);
-    setCleared(null);
     setPlan(null);
-  }, [scope?.label, count]);
+  }, [scope?.label, count, options]);
 
   const withCount: OsmosisOptions = useMemo(() => ({ ...options, constraints: { ...options.constraints, maxAlphas: count < cap ? count : null } }), [options, count, cap]);
   const c = view && scope && view.comparison.label === scope.label ? view.comparison : null;
   const main = c ? c.results.findIndex((r) => r.method.kind === 'optimised2y') : -1;
   const chosen = c && selected != null ? c.results[selected] : null;
 
+  async function reviewPool() {
+    setPoolReview([]);
+    setBusy('pool');
+    try {
+      for (const target of scopes) {
+        try {
+          const { comparison } = await api.osmosisCompare(target.scope, withCount, false);
+          const result = comparison.results[0];
+          setPoolReview((rows) => [...rows, {
+            scope: target.label,
+            count: result?.allocation?.points.length ?? null,
+            eligible: comparison.novemberScreen?.eligible,
+            missing: comparison.missingPnl.length,
+            evidence: result?.error ?? comparison.why.join(' '),
+          }]);
+        } catch (e) {
+          setPoolReview((rows) => [...rows, { scope: target.label, count: null, evidence: errorMessage(e) }]);
+        }
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function compare() {
     if (!scope) return;
     setBusy('compare');
     try {
       const v = await api.osmosisCompare(scope.scope, withCount, explain);
+      setPlan(null);
       setView(v);
       const opt = v.comparison.results.findIndex((r) => r.method.kind === 'optimised2y' && r.allocation);
       setSelected(opt >= 0 ? opt : v.comparison.recommended);
-    } catch (e) {
-      toast.error(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function readHolders() {
-    if (!scope) return;
-    setBusy('holders');
-    try {
-      setHolding(await api.osmosisClear(scope.scope, true));
-    } catch (e) {
-      toast.error(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function clearNow() {
-    if (!scope) return;
-    setBusy('clear');
-    try {
-      const r = await api.osmosisClear(scope.scope, false);
-      setCleared(r);
-      if (r.failed.length) toast.error(`${r.failed.length} alpha(s) could not be cleared; clear again`);
-      else toast.success(`Cleared ${r.cleared} alpha(s): the scope holds no points until you allocate`);
-      onChanged();
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
@@ -145,20 +159,20 @@ export function OsmosisFlow({
       const r = await api.osmosisApply(plan.id, false);
       setPlan({ id: plan.id, report: r });
       if (r.failed.length) toast.error(`${r.failed.length} update(s) failed; apply again to finish`);
-      else toast.success(`Allocated: ${r.set} alpha(s) hold ${fmtInt(r.totalAfter)} points on BRAIN${r.substituted.length ? ` (${r.substituted.length} stood in for alphas that would not take theirs)` : ''}`);
-      onChanged();
+      else toast.success(`Verified ${fmtInt(r.totalAfter)} points on BRAIN`);
     } catch (e) {
+      setPlan({ id: plan.id, report: null });
       toast.error(errorMessage(e));
     } finally {
+      onChanged();
       setBusy(null);
     }
   }
 
   const go = (id: StepId) => {
     setStep(id);
-    if (id === 'clear' && !holding && !cleared) readHolders();
   };
-  const tooFew = scope != null && usable < MIN;
+  const tooFew = scope != null && (options.novemberReview ? scope.alphas : usable) < MIN;
 
   return (
     <Stepper
@@ -166,17 +180,26 @@ export function OsmosisFlow({
       current={step}
       onChange={(id) => go(id as StepId)}
       steps={[
-        { id: 'count', title: 'Scope & how many', summary: scope ? `${short(scope.label)} · ${count} of ${usable}` : 'pick a scope', done: !!scope && !tooFew },
-        { id: 'method', title: 'Method', summary: chosen ? chosen.label : 'two-year optimiser first', disabled: !scope || tooFew, done: chosen?.allocation != null },
-        { id: 'clear', title: 'Clear existing', summary: cleared ? `${cleared.cleared} cleared` : holding ? `${holding.holding.length} hold points` : 'set holders to None', disabled: !chosen?.allocation, done: !!cleared || holding?.holding.length === 0 },
-        { id: 'allocate', title: 'Allocate', summary: plan?.report && !plan.report.dryRun ? 'applied' : plan ? 'dry-run ready' : 'save, dry-run, apply', disabled: !chosen?.allocation },
+        { id: 'count', title: 'Scope & how many', summary: scope ? `${short(scope.label)} · ${options.novemberReview ? `${scope.alphas} live` : `${count} of ${usable}`}` : 'pick a scope', done: !!scope && !tooFew },
+        { id: 'method', title: 'Method', summary: chosen ? chosen.label : options.novemberReview ? 'November review' : 'two-year optimiser first', disabled: !scope || tooFew, done: chosen?.allocation != null },
+        { id: 'allocate', title: 'Review & apply', summary: plan?.report?.verified ? 'verified' : plan ? 'review saved' : 'save, dry-run, apply', disabled: !chosen?.allocation },
       ]}
     >
       <div className="flex h-full min-h-0 flex-col gap-3">
         {step === 'count' ? (
           <>
             <div className="min-h-0 flex-1 overflow-y-auto">
-              <p className="mb-2 text-xs text-md">Osmosis allocates 100,000 points per region and delay. Pick the scope, then how many of its alphas should hold points.</p>
+              <Card className="mb-3 grid gap-2 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div><h3 className="font-semibold text-hi">November allocation review</h3><p className="text-xs text-lo">Ranks eligible OS results by margin, return and low turnover. Targets the smallest diversified roster the scope can allocate.</p></div>
+                  <Button size="sm" variant="outline" loading={busy === 'pool'} disabled={busy !== null} onClick={() => void reviewPool()}>Evaluate all {scopes.length} scopes</Button>
+                </div>
+                {poolReview.length ? <div className="max-h-[35vh] overflow-auto"><table className="w-full text-left text-xs">
+                  <thead className="sticky top-0"><tr><th className="p-1.5">Scope</th><th className="p-1.5">OS candidates</th><th className="p-1.5">Missing PnL</th><th className="p-1.5">Selected</th><th className="p-1.5">Evidence</th></tr></thead>
+                  <tbody>{poolReview.map((row) => <tr key={row.scope} className="border-t border-border"><td className="whitespace-nowrap p-1.5 font-data">{short(row.scope)}</td><td className="p-1.5 font-data">{row.eligible ?? '—'}</td><td className="p-1.5 font-data">{row.missing ?? '—'}</td><td className="p-1.5 font-data">{row.count ?? '—'}</td><td className="p-1.5 text-md">{row.evidence}</td></tr>)}</tbody>
+                </table></div> : null}
+              </Card>
+              <p className="mb-2 text-xs text-md">Osmosis allocates 100,000 points per region and delay.</p>
               <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4" role="radiogroup" aria-label="Scope">
                 {scopes.map((s) => {
                   const fill = Math.min(1, s.currentPoints / 100_000);
@@ -204,21 +227,21 @@ export function OsmosisFlow({
                 })}
               </div>
               {scope ? (
-                <div className="mt-4 grid max-w-3xl gap-3">
+                <div className="mt-4 grid w-full min-w-0 gap-3">
                   <p className="text-xs text-md">
                     {short(scope.label)}: {scope.regular} live regular alpha(s), {scope.regularWithPnl} with daily PnL
-                    {scope.supers ? `; ${scope.supers} live SuperAlpha(s), ${scope.superWithPnl} with daily PnL` : ''}. Regular alphas are the allocation{scope.supers ? (includeSuper ? '; SuperAlphas are included.' : '; SuperAlphas are left out unless you include them (any points they hold now are cleared with the rest).') : '.'}
+                    {scope.supers ? `; ${scope.supers} live SuperAlpha(s), ${scope.superWithPnl} with daily PnL` : ''}. Regular alphas are the allocation{scope.supers ? (includeSuper ? '; SuperAlphas are included.' : '; SuperAlphas are left out unless you include them.') : '.'}
                   </p>
-                  {scope.supers ? (
+                  {scope.supers && !options.novemberReview ? (
                     <ToggleRow label={`Include the ${scope.supers} SuperAlpha(s) in the allocation`} checked={includeSuper} onChange={(e) => onOptions({ ...options, includeSuper: e.target.checked })} />
                   ) : null}
                   <MissingPnl scope={scope} live={live} includeSuper={includeSuper} />
                   <LiveAlphas live={live} includeSuper={includeSuper} />
                   {tooFew ? (
                     <Callout tone="gold" title="Too few alphas here">
-                      {short(scope.label)} has {usable} live alpha(s) with daily PnL; Osmosis needs at least {MIN}. Submit more here, or fetch the missing PnL.
+                      {short(scope.label)} has {options.novemberReview ? scope.alphas : usable} {options.novemberReview ? 'live alphas' : 'live alphas with daily PnL'}. A roster needs at least {MIN}.
                     </Callout>
-                  ) : (
+                  ) : options.novemberReview ? null : (
                     <Field label="At most how many alphas should hold points?" hint={`The system recommends the number: it allocates only to alphas with a good out-of-sample record (weak ones are left out), least correlated first, and at least 500 points each — so at most ${cap} here. Leave it at the recommended cap to let it decide, or lower it.`}>
                       <div className="flex flex-wrap items-center gap-2">
                         <Input
@@ -246,7 +269,7 @@ export function OsmosisFlow({
                 </div>
               ) : null}
             </div>
-            <StepNav onNext={() => go('method')} nextDisabled={!scope || tooFew} hint={scope && !tooFew ? `${count} of ${usable} will hold points` : 'Pick a scope with at least ten alphas'} />
+            <StepNav onNext={() => go('method')} nextDisabled={!scope || tooFew} hint={scope && !tooFew ? options.novemberReview ? 'The review chooses the compact roster' : `${count} of ${usable} eligible for review` : 'Pick a scope with at least ten alphas'} />
           </>
         ) : null}
 
@@ -254,14 +277,14 @@ export function OsmosisFlow({
           <>
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-md">
-                The <span className="text-hi">two-year optimiser</span> is the main method: weights fitted on two years of daily PnL, kept only if they beat equal risk on the last {testDays(options)} days they were not fitted on, and across earlier test periods walked forward the same way. Every method is compared so you can pick another.
+                {options.novemberReview ? 'Screen the scope using November OS and diversification rules, then evaluate an equal-point allocation.' : `Compare candidate allocations on the same scope and review their held-out evidence over ${testDays(options)} trading days.`}
               </p>
               <div className="flex items-center gap-2">
-                <Button size="sm" variant="ghost" onClick={() => setRules(true)}>
+                {!options.novemberReview ? <Button size="sm" variant="ghost" onClick={() => setRules(true)}>
                   <Settings2 className="h-3.5 w-3.5" aria-hidden="true" /> Rules
-                </Button>
+                </Button> : null}
                 <Button size="sm" variant={c ? 'outline' : 'accent'} loading={busy === 'compare'} onClick={compare}>
-                  <Scale className="h-3.5 w-3.5" aria-hidden="true" /> {c ? 'Compare again' : `Compare for ${count} alphas`}
+                  <Scale className="h-3.5 w-3.5" aria-hidden="true" /> {options.novemberReview ? 'Evaluate scope' : c ? 'Compare again' : `Compare for ${count} alphas`}
                 </Button>
               </div>
             </div>
@@ -269,7 +292,7 @@ export function OsmosisFlow({
               <div className="min-h-0 overflow-y-auto">
                 {c ? (
                   <>
-                    <MethodCards results={c.results} recommended={c.recommended} selected={selected} onSelect={setSelected} />
+                    <MethodCards results={c.results} recommended={c.recommended} selected={selected} onSelect={(index) => { setSelected(index); setPlan(null); }} />
                     {main >= 0 && c.results[main].allocation?.diagnostics.accepted === false ? (
                       <Callout tone="gold" className="mt-3">The two-year optimiser did not beat equal risk on the test period this week, so its weights fall back to equal risk. You may still use it, or pick the recommended method.</Callout>
                     ) : null}
@@ -286,14 +309,16 @@ export function OsmosisFlow({
                     ) : null}
                   </>
                 ) : (
-                  <p className="text-sm text-md">Compare runs every method on the alphas' daily PnL, keeping at most {count}. Nothing changes on BRAIN.</p>
+                  <p className="text-sm text-md">{options.novemberReview ? 'Evaluate the scope to see the proposed roster and stress results.' : `Evaluate the available methods with up to ${count} alphas.`}</p>
                 )}
               </div>
               <div className="min-h-0 overflow-y-auto">
                 {chosen?.allocation ? (
                   <>
+                    {c ? <AllocationComparison comparison={c} candidate={chosen} /> : null}
                     <p className="mb-2 font-body text-[11px] font-semibold uppercase tracking-widest text-lo">{chosen.label} · points (bar) against now (marker)</p>
                     <AllocationBars r={chosen} current={new Map(c?.alphas.map((a) => [a.alphaId, a.currentPoints ?? 0]) ?? [])} />
+                    <ContributionTable result={chosen} />
                     {chosen.allocation.diagnostics.notes.map((n) => <p key={n} className="mt-2 text-xs text-lo">{n}</p>)}
                     {chosen.allocation.diagnostics.excluded.length ? <p className="mt-2 text-xs text-lo">{chosen.allocation.diagnostics.excluded.length} left out (the method's lowest weights, or failing the filters).</p> : null}
                   </>
@@ -302,35 +327,7 @@ export function OsmosisFlow({
                 ) : null}
               </div>
             </div>
-            <StepNav onBack={() => go('count')} onNext={() => go('clear')} nextDisabled={!chosen?.allocation} hint={chosen?.allocation ? `${chosen.allocation.points.length} alphas with ${chosen.label}` : 'Compare, then pick a method'} />
-          </>
-        ) : null}
-
-        {step === 'clear' && scope ? (
-          <>
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              <p className="mb-3 max-w-3xl text-xs text-md">
-                Before the new allocation, every alpha in {short(scope.label)} that holds points is set to <span className="text-hi">None</span> on BRAIN, re-read from BRAIN first. Until you allocate in the next step the scope holds no points; allocations lock weekly (Sunday 23:59 New York time).
-              </p>
-              {busy === 'holders' && !holding ? <p className="text-sm text-lo">Reading the scope's points from BRAIN…</p> : null}
-              {holding && !cleared ? <Holders r={holding} /> : null}
-              {cleared ? (
-                <Callout tone={cleared.failed.length ? 'danger' : 'success'} title={cleared.failed.length ? 'Some could not be cleared' : 'Cleared'}>
-                  {cleared.cleared} alpha(s) set to None; the scope now holds {fmtInt(cleared.totalAfter)} points.
-                  {cleared.failed.map(([id, e]) => <span key={id} className="block break-words text-xs">{id}: {e}</span>)}
-                </Callout>
-              ) : null}
-            </div>
-            <StepNav onBack={() => go('method')} onNext={() => go('allocate')} nextDisabled={!cleared && (holding?.holding.length ?? 1) > 0} hint={cleared ? 'Cleared' : holding?.holding.length === 0 ? 'Nothing to clear' : 'Clear first, then allocate'}>
-              {holding && holding.holding.length > 0 && !cleared ? (
-                <Button size="sm" variant="fire" loading={busy === 'clear'} disabled={busy !== null} onClick={clearNow}>
-                  <CircleSlash className="h-3.5 w-3.5" aria-hidden="true" /> Clear {holding.holding.length} alpha(s)
-                </Button>
-              ) : null}
-              {!holding && busy !== 'holders' ? (
-                <Button size="sm" variant="outline" onClick={readHolders}>Read the scope's points</Button>
-              ) : null}
-            </StepNav>
+            <StepNav onBack={() => go('count')} onNext={() => go('allocate')} nextDisabled={!chosen?.allocation} hint={chosen?.allocation ? `${chosen.allocation.points.length} alphas with ${chosen.label}` : 'Compare, then pick a method'} />
           </>
         ) : null}
 
@@ -338,10 +335,12 @@ export function OsmosisFlow({
           <>
             <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
               <div className="min-h-0 overflow-y-auto">
+                {c ? <AllocationComparison comparison={c} candidate={chosen} /> : null}
                 <p className="mb-2 font-body text-[11px] font-semibold uppercase tracking-widest text-lo">
                   {chosen.label} · {chosen.allocation.points.length} alphas · next lock {c?.nextLock}
                 </p>
-                <AllocationBars r={chosen} current={new Map(c?.alphas.map((a) => [a.alphaId, cleared ? 0 : (a.currentPoints ?? 0)]) ?? [])} />
+                <p className="mb-2 text-xs text-lo">{options.novemberReview ? 'The dry run shows all changes required by the new roster.' : 'Method target before applying the weekly change limit.'}</p>
+                <AllocationBars r={chosen} current={new Map(c?.alphas.map((a) => [a.alphaId, a.currentPoints ?? 0]) ?? [])} />
               </div>
               <div className="min-h-0 overflow-y-auto">
                 {plan?.report ? (
@@ -351,11 +350,11 @@ export function OsmosisFlow({
                 )}
               </div>
             </div>
-            <StepNav onBack={() => go('clear')} hint={plan?.report && !plan.report.dryRun ? 'Applied on BRAIN' : plan ? 'Dry run ready: apply when it looks right' : undefined}>
+            <StepNav onBack={() => go('method')} hint={plan?.report?.verified ? 'Verified on BRAIN' : plan?.report?.dryRun ? 'Dry run ready. Apply after reviewing the changes.' : undefined}>
               <Button size="sm" variant="outline" loading={busy === 'save'} disabled={busy !== null} onClick={saveAndDryRun}>
                 {plan ? 'Dry run again' : 'Save plan & dry run'}
               </Button>
-              <Button size="sm" variant="fire" loading={busy === 'apply'} disabled={busy !== null || !plan?.report?.dryRun} title={plan ? undefined : 'Dry-run first'} onClick={apply}>
+              <Button size="sm" variant="fire" loading={busy === 'apply'} disabled={busy !== null || (!plan?.report?.dryRun && !plan?.report?.failed.length)} title={plan ? undefined : 'Dry-run first'} onClick={apply}>
                 <Flame className="h-3.5 w-3.5" aria-hidden="true" /> Apply on BRAIN
               </Button>
             </StepNav>
@@ -501,40 +500,20 @@ function LiveAlphas({ live, includeSuper }: { live: OsmosisAlpha[] | null; inclu
   );
 }
 
-function Holders({ r }: { r: OsmosisApplyReport }) {
-  const held = r.holding.reduce((n, [, p]) => n + p, 0);
-  if (!r.holding.length) return <Callout tone="success">No alpha in this scope holds points{r.refreshed ? ' (read from BRAIN just now)' : ''}; nothing to clear.</Callout>;
-  return (
-    <div className="grid gap-2">
-      {!r.refreshed ? <Callout tone="gold">Could not re-read the scope's points from BRAIN; this is your last fetch.</Callout> : null}
-      <p className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">
-        {r.holding.length} alpha(s) hold {fmtInt(held)} points now{r.refreshed ? ' · read from BRAIN just now' : ''}
-      </p>
-      <ul className="grid gap-x-10 gap-y-0.5 text-xs sm:grid-cols-2 xl:grid-cols-3">
-        {r.holding.map(([id, p]) => (
-          <li key={id} className="flex justify-between gap-2 font-data">
-            <span className="truncate text-hi">{id}</span>
-            <span className="text-lo">{fmtInt(p)} → None</span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function ReportSummary({ r }: { r: OsmosisApplyReport }) {
+export function ReportSummary({ r }: { r: OsmosisApplyReport }) {
   return (
     <div className="grid gap-2 text-xs">
       {!r.refreshed ? <Callout tone="gold">Could not re-read the scope's points from BRAIN; this uses your last fetch.</Callout> : null}
-      <p className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">{r.dryRun ? 'Dry run' : 'Applied'}</p>
+      <p className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">{r.dryRun ? 'Dry run' : r.verified ? 'Verified allocation' : 'Allocation incomplete'}</p>
       <ul className="grid gap-1 text-md">
-        <li>{r.holding.length} alpha(s) hold points now; each is set to None first.</li>
+        <li>{r.holding.length} alpha(s) held points at review. Decreases are applied before increases.</li>
         <li>{r.changes.length} change(s), {r.unchanged} unchanged{r.othersHolding.length ? `, ${r.othersHolding.length} outside the plan left at None` : ''}.</li>
         <li className={r.totalAfter === 100_000 ? 'text-success-ink' : 'text-gold-ink'}>{fmtInt(r.totalAfter)} points afterwards.</li>
-        {!r.dryRun ? <li className={r.failed.length ? 'text-danger-ink' : 'text-success-ink'}>{r.cleared} cleared, then {r.set} set{r.failed.length ? ` · ${r.failed.length} failed: apply again to finish` : ''}.</li> : null}
-        {r.substituted?.length ? <li className="text-gold-ink">{r.substituted.length} alpha(s) would not take their points, so the next eligible alpha took them instead.</li> : null}
+        {!r.dryRun ? <li className={r.failed.length ? 'text-danger-ink' : 'text-success-ink'}>{r.completedWrites ?? r.patched} writes confirmed{r.verified ? ' · final holdings verified' : ' · final holdings pending verification'}.</li> : null}
       </ul>
-      {r.substituted?.map(([from, to, pts]) => <p key={from} className="break-words text-gold-ink">{from} → {to}: {fmtInt(pts)} points (the planned alpha would not take them).</p>)}
+      {r.changes.length ? <ul aria-label="Point changes" className="grid max-h-64 gap-1 overflow-y-auto border-y border-border py-2 font-data">
+        {r.changes.map(([id, before, after]) => <li key={id} className="flex justify-between gap-2"><span>{id}</span><span>{fmtInt(before)} → {after ? fmtInt(after) : 'None'}</span></li>)}
+      </ul> : null}
       {r.failed.map(([id, e]) => <p key={id} className="break-words text-danger-ink">{id}: {e}</p>)}
     </div>
   );

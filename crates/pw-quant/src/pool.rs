@@ -226,6 +226,8 @@ pub fn combine(alphas: &[AlphaInput], method: ComboMethod, window: usize, os_onl
                     days: days.clone(),
                     pnl: c.clone(),
                     os_start: None,
+                    os_sharpe: None,
+                    is_sharpe: None,
                     turnover: None,
                     investability_ratio: None,
                 })
@@ -393,6 +395,8 @@ mod tests {
             days: (0..pnl.len() as i32).collect(),
             pnl,
             os_start: None,
+            os_sharpe: None,
+            is_sharpe: None,
             turnover: None,
             investability_ratio: None,
         }

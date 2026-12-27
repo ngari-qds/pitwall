@@ -1731,6 +1731,10 @@ impl Tools<'_> {
 
 #[async_trait]
 impl ToolHost for Tools<'_> {
+    fn independent(&self, name: &str) -> bool {
+        matches!(name, "search_papers" | "fetch_page" | "search_fields" | "field_profiles")
+    }
+
     async fn call(&self, name: &str, input: &Value) -> Result<Value, String> {
         if !self.stage.tools().contains(&name) {
             return Err(format!("{name} is not one of your tools"));
@@ -1780,7 +1784,7 @@ impl ToolHost for Tools<'_> {
                 Ok(json!({
                     "url": page.url,
                     "title": page.title,
-                    "text": page.text,
+                    "text": clip(&page.text, 6_000),
                     "links": page.links.iter().take(15).collect::<Vec<_>>(),
                 }))
             }

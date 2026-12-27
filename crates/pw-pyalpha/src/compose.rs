@@ -492,96 +492,6 @@ fn rank(b: &mut Body, v: &str) -> String {
 }
 
 /// A shaping step across instruments.
-fn shape(b: &mut Body, rng: &mut Rng, v: Vector, other: Option<&Vector>) -> Vector {
-    let choice = if other.is_some() && rng.chance(40) {
-        99
-    } else {
-        rng.below(6)
-    };
-    match choice {
-        0 => {
-            let z = zscore(b, &v.var);
-            let t = b.fresh("shaped");
-            b.line(format!("{t} = np.tanh({z} / 2.0)"));
-            Vector {
-                var: t,
-                what: format!("{}, squashed (tanh of its z-score)", v.what),
-            }
-        }
-        1 => {
-            let t = b.fresh("shaped");
-            b.line(format!("{t} = np.sign({v}) * np.sqrt(np.abs({v}))", v = v.var));
-            Vector {
-                var: t,
-                what: format!("the signed square root of {}", v.what),
-            }
-        }
-        2 => {
-            let z = zscore(b, &v.var);
-            let t = b.fresh("shaped");
-            b.line(format!("{t} = np.clip({z}, -3.0, 3.0)"));
-            Vector {
-                var: t,
-                what: format!("{}, z-scored and clipped at three", v.what),
-            }
-        }
-        3 => {
-            let t = b.fresh("shaped");
-            b.line(format!("{t} = -{}", v.var));
-            Vector {
-                var: t,
-                what: format!("against {}", v.what),
-            }
-        }
-        4 => {
-            let z = zscore(b, &v.var);
-            let t = b.fresh("shaped");
-            b.line(format!("{t} = np.sign({z}) * {z} ** 2"));
-            Vector {
-                var: t,
-                what: format!("{}, its extremes stretched", v.what),
-            }
-        }
-        5 => {
-            let r = rank(b, &v.var);
-            let t = b.fresh("shaped");
-            b.line(format!("{t} = {r} - 0.5"));
-            Vector {
-                var: t,
-                what: format!("{}, ranked and centred", v.what),
-            }
-        }
-        _ => {
-            let o = other.expect("a second signal");
-            let (ra, rb, t) = (rank(b, &v.var), rank(b, &o.var), b.fresh("shaped"));
-            match rng.below(3) {
-                0 => {
-                    b.line(format!("{t} = {ra} - {rb}"));
-                    Vector {
-                        var: t,
-                        what: format!("{} ranked against {}", v.what, o.what),
-                    }
-                }
-                1 => {
-                    b.line(format!("{t} = ({ra} - 0.5) * ({rb} - 0.5)"));
-                    Vector {
-                        var: t,
-                        what: format!("{} where {} agrees", v.what, o.what),
-                    }
-                }
-                _ => {
-                    b.line(format!("{t} = np.where({rb} > 0.5, {ra} - 0.5, 0.5 - {ra})"));
-                    Vector {
-                        var: t,
-                        what: format!("{}, reversed where {} is low", v.what, o.what),
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// A short, valid identifier from a field id.
 fn short(field: &str) -> String {
     let s: String = field
         .chars()
@@ -668,46 +578,28 @@ pub fn compose(fields: &[&str], seed: u64) -> Option<PyDraft> {
             what: field.to_string(),
             signed: false,
         };
-        for _ in 0..1 + rng.below(3) {
-            if let Some(next) = step(b, rng, &p) {
-                p = next;
-            }
+        if let Some(next) = step(b, rng, &p) {
+            p = next;
         }
         p
     };
     let a = chain(&mut b, &mut rng, &args[0], first);
-    let other = match second {
-        Some(f) => Some(chain(&mut b, &mut rng, &args[1], f)),
-        // The same field read another way, now and then.
-        None if rng.chance(30) => {
-            let p = chain(&mut b, &mut rng, &args[0], first);
-            (p.what != a.what).then_some(p)
+    let main = match second {
+        Some(field) => {
+            let other = Panel {
+                var: args[1].clone(),
+                rows: window,
+                what: field.into(),
+                signed: false,
+            };
+            combine(&mut b, &mut rng, &a, &other)
         }
-        None => None,
-    };
-    // Combined day by day, or each reduced on its own and combined across instruments.
-    let joined = other.is_some() && rng.chance(40);
-    let main = match (&other, joined) {
-        (Some(o), true) => combine(&mut b, &mut rng, &a, o),
-        _ => a.clone(),
+        None => a,
     };
     if main.rows < MIN_ROWS / 2 {
         return None;
     }
-    let reduced = reduce(
-        &mut b,
-        &mut rng,
-        &main,
-        if joined { None } else { other.as_ref() },
-    );
-    let partner = match (&other, joined) {
-        (Some(o), false) if rng.chance(50) => Some(reduce(&mut b, &mut rng, o, None)),
-        _ => None,
-    };
-    let mut v = shape(&mut b, &mut rng, reduced, partner.as_ref());
-    if rng.chance(35) {
-        v = shape(&mut b, &mut rng, v, None);
-    }
+    let v = reduce(&mut b, &mut rng, &main, None);
     // Finished as a rank or a z-score across instruments.
     let (out, finish) = if rng.chance(60) {
         (rank(&mut b, &v.var), "ranked across instruments")

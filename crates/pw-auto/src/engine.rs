@@ -90,6 +90,7 @@ pub fn pause_campaign_in(store: &Store, campaign_id: &str, actor: &str) -> Resul
 /// (never charged) and their candidates closed.
 pub fn stop_campaign_in(store: &Store, campaign_id: &str, reason: &str) -> Result<()> {
     let c = store.campaign(campaign_id)?;
+    store.set_campaign_status(campaign_id, RunStatus::Stopped, Some(reason))?;
     if let Some(t) = &c.task_id {
         let _ = store.cancel_task(t);
     }
@@ -97,15 +98,16 @@ pub fn stop_campaign_in(store: &Store, campaign_id: &str, reason: &str) -> Resul
     for cand in store.candidates(campaign_id, &[Stage::Proposed, Stage::Queued], None)? {
         store.set_candidate_stage(&cand.id, Stage::Rejected, Some("stopped"))?;
     }
-    store.set_campaign_status(campaign_id, RunStatus::Stopped, Some(reason))?;
-    store.journal(
-        Some(campaign_id),
-        c.mission_id.as_deref(),
-        "stop",
-        "you",
-        reason,
-        &Value::Null,
-    )?;
+    if c.status != RunStatus::Stopped {
+        store.journal(
+            Some(campaign_id),
+            c.mission_id.as_deref(),
+            "stop",
+            "you",
+            reason,
+            &Value::Null,
+        )?;
+    }
     Ok(())
 }
 
@@ -366,6 +368,9 @@ impl Engine {
     /// Starts a mission: creates its campaigns (once) and a task for each. Returns the task ids.
     pub fn start_mission(&self, mission_id: &str) -> Result<Vec<String>> {
         let mission = self.store.mission(mission_id)?;
+        if mission.deleted_at.is_some() || !matches!(mission.status, RunStatus::Draft | RunStatus::Paused | RunStatus::Running) {
+            return Err(EngineError::Invalid("This mission cannot be started.".into()));
+        }
         let plan =
             MissionPlan::from_value(&mission.plan).map_err(|e| EngineError::Invalid(format!("plan: {e}")))?;
         let mut existing = self.store.campaigns(Some(mission_id), false)?;
@@ -416,6 +421,10 @@ impl Engine {
     }
 
     pub fn pause_mission(&self, mission_id: &str) -> Result<()> {
+        let mission = self.store.mission(mission_id)?;
+        if mission.deleted_at.is_some() || mission.status != RunStatus::Running {
+            return Err(EngineError::Invalid("Only a running mission can be paused.".into()));
+        }
         for c in self.store.campaigns(Some(mission_id), false)? {
             if c.status == RunStatus::Running {
                 self.pause_campaign(&c.id)?;
@@ -427,27 +436,29 @@ impl Engine {
     }
 
     pub fn resume_mission(&self, mission_id: &str) -> Result<()> {
+        let mission = self.store.mission(mission_id)?;
+        if mission.deleted_at.is_some() || mission.status != RunStatus::Paused {
+            return Err(EngineError::Invalid("Only a paused mission can be resumed.".into()));
+        }
+        self.store.set_mission_status(mission_id, RunStatus::Running, None)?;
         for c in self.store.campaigns(Some(mission_id), false)? {
             if c.status == RunStatus::Paused {
                 self.resume_campaign(&c.id)?;
             }
         }
-        self.store
-            .set_mission_status(mission_id, RunStatus::Running, None)?;
         Ok(())
     }
 
     pub fn stop_mission(&self, mission_id: &str) -> Result<()> {
+        self.store.set_mission_status(mission_id, RunStatus::Stopped, None)?;
         for c in self.store.campaigns(Some(mission_id), false)? {
             if matches!(
                 c.status,
-                RunStatus::Running | RunStatus::Paused | RunStatus::Draft
+                RunStatus::Running | RunStatus::Paused | RunStatus::Draft | RunStatus::Failed | RunStatus::Stopped
             ) {
                 self.stop_campaign(&c.id, "stopped by you")?;
             }
         }
-        self.store
-            .set_mission_status(mission_id, RunStatus::Stopped, None)?;
         Ok(())
     }
 
@@ -456,6 +467,12 @@ impl Engine {
     /// Creates (or re-queues) the campaign's task. Returns its id.
     pub fn start_campaign(&self, campaign_id: &str) -> Result<String> {
         let c = self.store.campaign(campaign_id)?;
+        let mission = c.mission_id.as_deref().map(|id| self.store.mission(id)).transpose()?;
+        if c.status == RunStatus::Stopped || c.deleted_at.is_some()
+            || mission.is_some_and(|m| m.status == RunStatus::Stopped || m.deleted_at.is_some())
+        {
+            return Err(EngineError::Invalid("This campaign has been stopped or moved to Trash.".into()));
+        }
         let spec = self.spec_of(campaign_id)?;
         let mut problems = spec.problems();
         problems.extend(spec.access_problems(&self.store)?);
@@ -685,6 +702,13 @@ impl Engine {
     ) -> Result<RunOutcome> {
         let task = self.store.task(task_id)?;
         let campaign = self.store.campaign(campaign_id)?;
+        if campaign.status == RunStatus::Stopped || campaign.deleted_at.is_some()
+            || campaign.mission_id.as_deref().map(|id| self.store.mission(id)).transpose()?
+                .is_some_and(|m| m.status == RunStatus::Stopped || m.deleted_at.is_some())
+        {
+            let _ = self.store.cancel_task(task_id);
+            return Ok(RunOutcome::Interrupted);
+        }
         let mission = campaign.mission_id.clone();
         let spec = self.spec_of(campaign_id)?;
         let mut cp: Checkpoint = serde_json::from_value(task.checkpoint.clone()).unwrap_or_default();

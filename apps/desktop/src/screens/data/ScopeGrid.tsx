@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Badge, Checkbox, Field, NativeSelect, Panel, cn } from '@pitwall/ui';
+import { Badge, Button, Card, Checkbox, Field, NativeSelect, Panel, cn } from '@pitwall/ui';
 import { Database, Download, LineChart } from 'lucide-react';
 import type { AccessRow, CatalogScope, DataOverview, ScopeStatus, SyncJob } from '../../ipc';
 import { fmtAgo, fmtInt } from '../../lib/format';
@@ -13,32 +13,45 @@ import { JobButton } from './JobButton';
 export function ScopeGrid({ data, busy, onRun }: { data: DataOverview; busy: boolean; onRun: (job: SyncJob) => void }) {
   const regions = useMemo(() => [...new Set(data.scopes.map((s) => s.scope.region))], [data.scopes]);
   const [region, setRegion] = useState('');
+  const [delay, setDelay] = useState('');
+  const [page, setPage] = useState(0);
   const [onlyMissing, setOnlyMissing] = useState(false);
   const [withFields, setWithFields] = useState(true);
   const accessOf = (s: CatalogScope) => data.access.find((a) => a.instrumentType === s.instrumentType && a.region === s.region && a.delay === s.delay);
   const catalog = (scopes: CatalogScope[]): SyncJob => ({ job: 'catalog', scopes, fields: withFields, mode: { kind: 'all' }, datasets: [] });
-  const shown = data.scopes.filter((s) => (!region || s.scope.region === region) && (!onlyMissing || s.datasets === 0 || (withFields && s.fields === 0)));
+  const shown = data.scopes.filter((s) => (!region || s.scope.region === region) && (!delay || String(s.scope.delay) === delay) && (!onlyMissing || s.datasets === 0 || (withFields && s.fields === 0)));
+
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(shown.length / 8) - 1));
+  const pageScopes = shown.slice(currentPage * 8, (currentPage + 1) * 8);
 
   if (!data.scopes.length) {
     return <p className="text-sm text-lo">Pitwall does not know yet what this account may use. Start with “What this account may use” on the Overview.</p>;
   }
   return (
     <div className="grid gap-4">
-      <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
+      <Card flat className="flex flex-wrap items-end gap-2 p-2">
         <Field label="Region" className="w-44">
-          <NativeSelect value={region} onChange={(e) => setRegion(e.target.value)}>
+          <NativeSelect value={region} onChange={(e) => { setRegion(e.target.value); setPage(0); }}>
             <option value="">Every region</option>
             {regions.map((r) => <option key={r}>{r}</option>)}
           </NativeSelect>
         </Field>
+        <Field label="Delay" className="w-24"><NativeSelect value={delay} onChange={(e) => { setDelay(e.target.value); setPage(0); }}>
+          <option value="">All</option>{[...new Set(data.scopes.map((s) => s.scope.delay))].sort().map((d) => <option key={d} value={d}>D{d}</option>)}
+        </NativeSelect></Field>
         <Checkbox label="Only scopes missing data" checked={onlyMissing} onChange={(e) => setOnlyMissing(e.target.checked)} />
         <Checkbox label="Catalog with data fields" checked={withFields} onChange={(e) => setWithFields(e.target.checked)} />
-      </div>
+        <div className="ml-auto flex items-center gap-2 text-xs text-lo">
+          <Button size="sm" variant="ghost" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>Previous</Button>
+          <span>{shown.length ? currentPage * 8 + 1 : 0}–{Math.min(shown.length, (currentPage + 1) * 8)} of {shown.length}</span>
+          <Button size="sm" variant="ghost" disabled={(currentPage + 1) * 8 >= shown.length} onClick={() => setPage(currentPage + 1)}>Next</Button>
+        </div>
+      </Card>
       {regions
         .filter((r) => !region || r === region)
         .map((r) => {
           const all = data.scopes.filter((s) => s.scope.region === r);
-          const tiles = shown.filter((s) => s.scope.region === r);
+          const tiles = pageScopes.filter((s) => s.scope.region === r);
           if (!tiles.length) return null;
           const missing = all.filter((s) => s.datasets === 0).length;
           const alphas = all.reduce((n, s) => n + s.alphas, 0);

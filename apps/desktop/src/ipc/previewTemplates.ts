@@ -267,17 +267,28 @@ export function previewTemplates(gate: () => void, race: RaceApi): TemplatesApi 
           (f) => (!cats.length || cats.includes(f.category.toLowerCase())) && (!sets.length || sets.includes(f.dataset.toLowerCase())) && (!picked.length || picked.includes(f.id.toLowerCase())),
         );
         if (!pool.length) throw { kind: 'invalid', message: "none of the data you chose has fields Pitwall can use in this scope: choose other datasets or fields, or fetch this scope's fields on the Data screen" };
-        for (let k = 0; drafts.length < count && k < count * 4; k++) {
-          const f1 = pick(pool, Math.floor(k / 2));
+        const settings = req.fill.slotData;
+        const slotPool = (name: string) => {
+          const slot = settings?.[name];
+          if (!slot) return pool;
+          const [cats, sets, fields] = [lower(slot.categories), lower(slot.datasets), lower(slot.fields)];
+          return pool.filter((f) => (!cats.length || cats.includes(f.category.toLowerCase()))
+            && (!sets.length || sets.includes(f.dataset.toLowerCase()))
+            && (!fields.length || fields.includes(f.id.toLowerCase())));
+        };
+        const first = slotPool('f1');
+        const secondPool = slotPool('f2');
+        for (let k = 0; first.length && drafts.length < count && k < count * 4; k++) {
+          const f1 = pick(first, Math.floor(k / 2));
           const partner =
             a.structure === 'singleDataset'
-              ? pool.filter((f) => f.dataset === f1.dataset && f.id !== f1.id)
+              ? secondPool.filter((f) => f.dataset === f1.dataset && f.id !== f1.id)
               : a.structure === 'crossDataset'
-                ? pool.filter((f) => f.dataset !== f1.dataset)
+                ? secondPool.filter((f) => f.dataset !== f1.dataset)
                 : [];
           // When the data cannot give the template's relation (one dataset in the category), any
           // other field asked for will do, as in the app.
-          const anyOther = pool.filter((f) => f.id !== f1.id);
+          const anyOther = secondPool.filter((f) => f.id !== f1.id);
           const second = partner.length ? partner : anyOther;
           if (a.structure !== 'singleField' && !second.length) continue;
           const b: Record<string, string> = { f1: f1.id };

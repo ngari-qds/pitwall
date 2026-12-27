@@ -293,6 +293,8 @@ mod tests {
             days: (0..300).collect(),
             pnl: (0..300).map(f).collect(),
             os_start: None,
+            os_sharpe: None,
+            is_sharpe: None,
             turnover: None,
             investability_ratio: None,
         }

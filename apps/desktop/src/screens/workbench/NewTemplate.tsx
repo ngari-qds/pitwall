@@ -5,6 +5,7 @@ import { X } from 'lucide-react';
 import { api, errorMessage, type StructureClass, type TemplateCheck, type WrittenDraft } from '../../ipc';
 import { AiWrite } from '../../components/AiWrite';
 import { useSimContext } from '../../lib/simContext';
+import { isEnabled } from '../../lib/features';
 
 /** Each structure: what it means, the slots it takes, and patterns to start from. */
 const STRUCTURES: { value: StructureClass; label: string; hint: string; fields: string[]; starters: [string, string][] }[] = [
@@ -84,6 +85,10 @@ export function NewTemplate({ onClose, onSaved }: { onClose: () => void; onSaved
     }
   }
   const spec = STRUCTURES.find((s) => s.value === structure) ?? STRUCTURES[0];
+  const layered: [string, string] = structure === 'singleField'
+    ? ['x = ts_backfill({f1}, 63); m = ts_delta(x, {w}); r = m / (0.0001 + ts_std_dev(x, {w2})); rank(r / (1 + abs(r)))', 'backfill → drift → normalise → bound → rank']
+    : ['a = rank(ts_backfill({f1}, 63)); b = rank(ts_backfill({f2}, 63)); rank(ts_delta(a - b, {w}) / {w} - ts_delta(a - b, {w2}) / {w2})', 'compare short and long relative acceleration'];
+  const starters = isEnabled('advanced-alpha') ? [...spec.starters, layered] : spec.starters;
   const grid = windows
     .split(/[\s,]+/)
     .map((w) => Number(w))
@@ -96,13 +101,14 @@ export function NewTemplate({ onClose, onSaved }: { onClose: () => void; onSaved
       setCheck(null);
       return;
     }
+    let current = true;
     const t = setTimeout(() => {
       api
         .templateCheck(draft)
-        .then(setCheck)
-        .catch(() => setCheck(null));
+        .then((result) => { if (current) setCheck(result); })
+        .catch(() => { if (current) setCheck(null); });
     }, 300);
-    return () => clearTimeout(t);
+    return () => { current = false; clearTimeout(t); };
   }, [template, name, structure]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function insert(slot: string) {
@@ -169,7 +175,7 @@ export function NewTemplate({ onClose, onSaved }: { onClose: () => void; onSaved
       <section className="grid gap-2" aria-label="Template">
         <p className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">2 · The template</p>
         <div className="flex flex-wrap gap-1.5">
-          {spec.starters.map(([t, what]) => (
+          {starters.map(([t, what]) => (
             <button key={t} type="button" onClick={() => setTemplate(t)} className="ah-focus-ring grid border border-border px-2 py-1 text-left hover:border-accent" title={what}>
               <code className="font-data text-[11px] text-hi">{t}</code>
               <span className="text-[10px] text-lo">{what}</span>

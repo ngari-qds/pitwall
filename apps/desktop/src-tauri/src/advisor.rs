@@ -2,6 +2,7 @@
 
 use pw_auto::advisor::{self, AdvisorReport, RulebookView, SetupSheet};
 use pw_auto::probes::scope_from_label;
+use pw_store::catalog::{FieldMatrix, FieldSet, ScopeKey};
 use pw_store::intel::TransferStudy;
 use serde_json::Value;
 
@@ -73,6 +74,19 @@ impl Core {
     pub async fn transfer_study(&self, from: &str, to: &str) -> CmdResult<TransferStudy> {
         let (_, store) = self.gate().await?;
         Ok(store.transfer_study(&scope(from)?, &scope(to)?)?)
+    }
+
+    pub async fn field_matrix(&self, scopes: Vec<ScopeKey>, minimum: usize, query: String, coverage: f64, offset: usize) -> CmdResult<FieldMatrix> {
+        let (_, store) = self.gate().await?;
+        crate::care::blocking(move || store.field_matrix(&scopes, minimum, &query, coverage, offset)).await
+    }
+
+    pub async fn field_sets(&self, edit: Option<(String, Option<FieldSet>)>) -> CmdResult<Vec<FieldSet>> {
+        let (_, store) = self.gate().await?;
+        crate::care::blocking(move || match edit {
+            Some((name, set)) => store.edit_field_set(&name, set),
+            None => store.field_sets(),
+        }).await
     }
 
     /// Your winners worth carrying to another region, best first (nothing is simulated).

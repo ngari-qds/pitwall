@@ -171,6 +171,22 @@ pub const METHODS: &[Method] = &[
         "Two quantities ranked so they compare, the gap between them measured against its own history (`ts_zscore`) and traded back toward its norm.",
     ),
     m(
+        "gen.risk-adjusted-drift",
+        "Risk-adjusted drift",
+        kind::RULES,
+        stage::GENERATE,
+        "Directional move scaled by its historical variation",
+        "Divides recent change by longer-window variation and ranks the result across instruments. An alternate pipeline backfills gaps and bounds the normalised signal when those operators are available.",
+    ),
+    m(
+        "gen.relative-acceleration",
+        "Relative acceleration",
+        kind::RULES,
+        stage::GENERATE,
+        "Short versus long change in a relative rank",
+        "Compares short and long daily change rates in the spread between two cross-sectional ranks.",
+    ),
+    m(
         "gen.mutation",
         "Mutation",
         kind::RULES,

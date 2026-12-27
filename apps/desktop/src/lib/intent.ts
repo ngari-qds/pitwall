@@ -35,6 +35,14 @@ export function openField(query: string) {
   window.dispatchEvent(new CustomEvent('pw:data-search', { detail: query }));
 }
 
+/** Opens Data at a specific tab, including from an already mounted screen. */
+export function openData(tab: 'overview' | 'scopes' | 'jobs') {
+  if (tab === 'jobs') { openQueue('now'); return; }
+  put('data.open', tab);
+  window.dispatchEvent(new CustomEvent('pw:navigate', { detail: 'data' }));
+  window.dispatchEvent(new CustomEvent('pw:data-open'));
+}
+
 /** Opens a section of Settings (stored where Settings remembers its section). */
 export function openSettings(section: string) {
   put('settings.section', section);
@@ -53,6 +61,7 @@ export function openQueue(tab: string) {
 /** Opens a tab of Mission Control: `missions`, `autopilot`, `review`, `room`, `tasks`, `knowledge`
  * or `crew`. */
 export function openMissions(tab: string) {
+  if (tab === 'tasks') { openQueue('now'); return; }
   put('missions.tab', tab);
   window.dispatchEvent(new CustomEvent('pw:navigate', { detail: 'missions' }));
   window.dispatchEvent(new CustomEvent('pw:missions-tab', { detail: tab }));

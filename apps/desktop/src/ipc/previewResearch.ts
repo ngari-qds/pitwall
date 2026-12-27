@@ -37,6 +37,8 @@ type ResearchApi = Pick<
   Api,
   | 'researchOverview'
   | 'missionPlan'
+  | 'quotaExperiment'
+  | 'researchMode'
   | 'missionDetail'
   | 'missionSavePlan'
   | 'missionStart'
@@ -152,7 +154,8 @@ const connected = () =>
       // As in the app, the built-in local runtime joins only when it is the default or has an address.
       (v.config.id !== 'local' || settings.provider === 'local' || !!settings.localUrl || !v.builtin),
   );
-const hasKey = () => connected().some((v) => v.default);
+let researchMode: 'rules' | 'ai' = 'rules';
+const hasKey = () => researchMode === 'ai' && connected().some((v) => v.default);
 const aiLog: AiCallRow[] = [];
 const ROLES: [string, string, boolean, 'deep' | 'fast', number][] = [
   ['strategist', 'Strategist', false, 'deep', 80_000],
@@ -379,7 +382,7 @@ function aiOverview(): AiOverview {
     const routeNote = o?.model ? `set for this role, on ${routeProvider}` : routeModel ? `${routeProvider}'s ${tier} model (${o?.provider ? 'set for this role' : 'the default provider'})` : `${routeProvider}: Pitwall picks its newest most capable`;
     return { role, label, enabled: o?.enabled ?? true, provider: o?.provider ?? null, model: o?.model ?? null, budget: o?.budget ?? null, defaultBudget, sendsExpressions, tier, routeProvider, routeModel, routeNote };
   });
-  return { settings, keyStored: hasKey(), crew: crewLabel(), tokens24h: aiLog.reduce((s, c) => s + c.inputTokens + c.outputTokens, 0), roles, providers: providerViews(), presets: PRESETS, charters };
+  return { settings, keyStored: connected().some((v) => v.default), crew: crewLabel(), tokens24h: aiLog.reduce((s, c) => s + c.inputTokens + c.outputTokens, 0), roles, providers: providerViews(), presets: PRESETS, charters };
 }
 
 interface PreviewAutopilot {
@@ -501,7 +504,7 @@ function autopilotTick() {
 
 function setStatus(cid: string, status: Campaign['status']) {
   const c = campaigns.get(cid);
-  if (!c) return;
+  if (!c || c.status === 'stopped') return;
   c.status = status;
   const t = c.taskId ? tasks.get(c.taskId) : undefined;
   if (t) t.state = status === 'running' ? 'running' : status === 'paused' ? 'paused' : status === 'stopped' ? 'cancelled' : t.state;
@@ -541,6 +544,25 @@ export function previewResearch(gate: () => void): ResearchApi {
       if (hasKey()) aiLog.unshift({ id: aiLog.length + 1, ts: Date.now(), provider: 'anthropic', model: 'preview-model', feature: 'crew.strategist', inputTokens: 3200, outputTokens: 900, cacheReadTokens: 0, costEstimate: null, privacyMode: settings.privacy, payloadPreview: JSON.stringify({ request: intent }).slice(0, 200), responsePreview: '{"title": "USA single-field alphas", "campaigns": [ … ]}', ok: true });
       return detail(mid);
     },
+    async researchMode(mode) {
+      gate();
+      if (mode) researchMode = mode;
+      return researchMode;
+    },
+    async quotaExperiment(goal, scope, budget) {
+      gate();
+      if (!goal.trim() || !Number.isInteger(budget) || budget < 1 || budget > 1000) throw { kind: 'invalid', message: 'Enter a goal and a budget of 1 to 1,000 simulations' };
+      const mid = id('M');
+      const draft = plan(goal);
+      const campaigns = draft.campaigns.slice(0, 1).map((c) => ({ ...c, spec: {
+        ...c.spec, scope, useAi: false, waveSize: Math.min(5, budget), budget: { ...c.spec.budget, sims: budget, simsPerDay: budget, aiTokens: 0 },
+        stop: { ...c.spec.stop, shortlistTarget: 1, maxWavesWithoutProgress: 2 },
+      } }));
+      const p = retotal({ ...draft, campaigns, summary: `${goal} · up to ${budget} simulations` });
+      missions.set(mid, { id: mid, intent: goal, mode: 'asked', plan: p, planner: 'rules', status: 'draft', taskId: null, deletedAt: null, createdAt: Date.now(), updatedAt: Date.now(), startedAt: null, finishedAt: null });
+      note('plan', 'rules', p.summary, null, mid);
+      return detail(mid);
+    },
     async missionDetail(mid) {
       gate();
       return detail(mid);
@@ -564,6 +586,7 @@ export function previewResearch(gate: () => void): ResearchApi {
       gate();
       const m = missions.get(mid);
       if (!m) throw { kind: 'store', message: 'not found' };
+      if (m.deletedAt || !['draft', 'paused', 'running'].includes(m.status)) throw { kind: 'store', message: 'This mission cannot be started.' };
       if (![...campaigns.values()].some((c) => c.missionId === mid)) {
         for (const pc of m.plan.campaigns) {
           const cid = id('K');
@@ -589,9 +612,11 @@ export function previewResearch(gate: () => void): ResearchApi {
       if (!m) throw { kind: 'store', message: 'not found' };
       const mine = [...campaigns.values()].filter((c) => c.missionId === mid);
       if (action === 'pause') {
+        if (m.deletedAt || m.status !== 'running') throw { kind: 'store', message: 'Only a running mission can be paused.' };
         mine.forEach((c) => c.status === 'running' && setStatus(c.id, 'paused'));
         m.status = 'paused';
       } else if (action === 'resume') {
+        if (m.deletedAt || m.status !== 'paused') throw { kind: 'store', message: 'Only a paused mission can be resumed.' };
         mine.forEach((c) => c.status === 'paused' && setStatus(c.id, 'running'));
         m.status = 'running';
         lastTick = Date.now();
@@ -607,8 +632,15 @@ export function previewResearch(gate: () => void): ResearchApi {
         m.deletedAt = Date.now();
       } else if (action === 'restore') m.deletedAt = null;
       else if (action === 'purge') {
+        if (!m.deletedAt) throw { kind: 'store', message: 'Move the mission to Trash before permanently deleting it.' };
         missions.delete(mid);
-        mine.forEach((c) => campaigns.delete(c.id));
+        for (const c of mine) {
+          campaigns.delete(c.id);
+          candidates.delete(c.id);
+          specs.delete(c.id);
+          if (c.taskId) tasks.delete(c.taskId);
+        }
+        return;
       }
       note(action, 'you', action[0].toUpperCase() + action.slice(1), null, mid);
     },
@@ -744,6 +776,10 @@ export function previewResearch(gate: () => void): ResearchApi {
       gate();
       const t = tasks.get(tid);
       if (!t) throw { kind: 'store', message: 'not found' };
+      const c = t.subjectId ? campaigns.get(t.subjectId) : undefined;
+      if (c?.status === 'stopped' && (action === 'pause' || action === 'resume' || action === 'retry')) {
+        throw { kind: 'store', message: 'This campaign has been stopped.' };
+      }
       if (action === 'delete') {
         // One click, as in the app: a running task is cancelled, then deleted.
         tasks.delete(tid);
@@ -751,7 +787,6 @@ export function previewResearch(gate: () => void): ResearchApi {
       }
       if (action === 'priority') t.priority = priority ?? 0;
       else t.state = action === 'pause' ? 'paused' : action === 'cancel' ? 'cancelled' : 'queued';
-      const c = t.subjectId ? campaigns.get(t.subjectId) : undefined;
       if (c && action === 'pause') c.status = 'paused';
       if (c && (action === 'resume' || action === 'retry')) {
         c.status = 'running';

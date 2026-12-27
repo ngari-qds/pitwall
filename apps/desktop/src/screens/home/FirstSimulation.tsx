@@ -127,14 +127,14 @@ export function FirstSimulation() {
         </div>
       ) : null}
       {access === false ? (
-        <div className="flex max-w-4xl flex-wrap items-center justify-between gap-2 border border-dashed border-border-hi px-3 py-2">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 border border-dashed border-border-hi px-3 py-2">
           <span className="text-xs text-md">First, what this account may use (its regions, universes and settings): one API call, never a simulation.</span>
           <Button size="sm" variant="accent" loading={fetching} onClick={fetchAccess}>
             Fetch it
           </Button>
         </div>
       ) : null}
-      <ol className="grid max-w-4xl gap-3 text-sm text-md">
+      <ol className="grid w-full grid-cols-1 gap-3 text-sm xl:grid-cols-2 text-md">
         <li className="grid gap-1.5">
           <span className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">1 · The expression: how much to hold of each stock, every day</span>
           <div className="flex flex-wrap gap-1.5">

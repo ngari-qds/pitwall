@@ -114,7 +114,7 @@ export function PlanEditor({ detail, busy, onSave, onStart, onDiscard }: { detai
             <span className="font-data text-xl text-hi">{fmtInt(plan.estimatedSims)}</span>
             <span className="font-body text-[9px] font-semibold uppercase tracking-widest text-lo">sims at most · ≈ {plan.estimatedHours.toFixed(1)} h</span>
           </span>
-          <Button size="sm" variant="danger" disabled={busy} onClick={onDiscard} aria-label="Discard this plan"><Trash2 className="h-4 w-4" aria-hidden="true" /></Button>
+          <Button size="sm" variant="danger" disabled={busy} onClick={onDiscard}><Trash2 className="h-4 w-4" aria-hidden="true" /> Move to Trash</Button>
           <Button size="sm" variant="outline" disabled={!dirty || busy || issues.length > 0} onClick={() => onSave(plan).then(() => setDirty(false))}>
             <Save className="h-4 w-4" aria-hidden="true" /> Save
           </Button>

@@ -8,9 +8,7 @@ import { openInResearch } from '../lib/hypothesis';
 import { openAlpha, openField, openSettings } from '../lib/intent';
 import { looksLikeAlphaId, score } from '../lib/palette';
 import { THEMES, applyTheme } from '../lib/theme';
-import { musicControl, musicPlaying } from '../lib/music';
 import { BACKDROPS, applyBackdrop } from '../lib/backdrop';
-import { current as localCurrent, next as localNext, previous as localPrevious, toggle as localToggle } from '../lib/player';
 import { SCREENS, type Screen } from './AppBar';
 import { AskView } from './AskView';
 
@@ -87,10 +85,6 @@ export function CommandPalette({ open, onClose, onNavigate }: { open: boolean; o
       { id: 'do:catalog', group: 'Do', label: 'Fetch the missing catalog', hint: 'datasets and fields', icon: Zap, words: 'sync fields datasets', run: task('Queued on the Data screen', () => api.syncQueue({ job: 'catalog', scopes: [], fields: true, mode: { kind: 'missing' }, datasets: [] })) },
       { id: 'do:alphas', group: 'Do', label: 'Fetch your submitted alphas', hint: 'with daily PnL', icon: Zap, words: 'sync alphas pnl', run: task('Queued on the Data screen', () => api.syncQueue({ job: 'alphas', full: false, scope: {}, set: 'submitted' })) },
       { id: 'do:retry', group: 'Do', label: 'Retry failed simulations', hint: 'results BRAIN has are re-read for free', icon: Zap, words: 'queue failed again', run: task('Failed jobs go again', () => api.queueRetry()) },
-      // What plays inside Pitwall first; else Spotify.
-      { id: 'do:music:toggle', group: 'Do', label: 'Music: play or pause', hint: 'in Pitwall, else Spotify', icon: Zap, words: 'spotify radio song track resume stop', run: () => void (localCurrent() ? localToggle() : musicControl({ action: musicPlaying() ? 'pause' : 'play' })) },
-      { id: 'do:music:next', group: 'Do', label: 'Music: next track', icon: Zap, words: 'spotify radio skip song station', run: () => void (localCurrent() ? localNext() : musicControl({ action: 'next' })) },
-      { id: 'do:music:previous', group: 'Do', label: 'Music: previous track', icon: Zap, words: 'spotify radio back song station', run: () => void (localCurrent() ? localPrevious() : musicControl({ action: 'previous' })) },
       ...BACKDROPS.map((b): Item => ({ id: `do:backdrop:${b.id}`, group: 'Do', label: `Background: ${b.label}`, hint: b.hint, icon: Zap, words: 'appearance wallpaper backdrop page', run: () => applyBackdrop(b.id) })),
       ...THEMES.map((t): Item => ({ id: `do:theme:${t.id}`, group: 'Do', label: t.id === 'system' ? 'Theme: follow the system' : `Theme: ${t.label}`, hint: t.hint, icon: Zap, words: `appearance colours palette ${t.dark === null ? 'auto' : t.dark ? 'dark' : 'light'}`, run: () => applyTheme(t.id) })),
       { id: 'do:signout', group: 'Do', label: 'Sign out', hint: 'your records stay on this machine', icon: Zap, words: 'logout', run: () => api.signOut(false) },

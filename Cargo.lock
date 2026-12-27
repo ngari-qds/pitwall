@@ -3196,6 +3196,7 @@ name = "pitwall-desktop"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "glib",
  "pw-ai",
  "pw-auto",
@@ -3204,7 +3205,6 @@ dependencies = [
  "pw-governor",
  "pw-license",
  "pw-mock-brain",
- "pw-music",
  "pw-pyalpha",
  "pw-quant",
  "pw-session",

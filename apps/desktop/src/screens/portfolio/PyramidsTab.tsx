@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Badge, Callout, Card, Skeleton, cn } from '@pitwall/ui';
+import { Badge, Button, Callout, Card, Skeleton, cn } from '@pitwall/ui';
 import { api, errorMessage, type GeniusSnapshot, type PyramidCell, type StrategyOverview } from '../../ipc';
 import { ordinalStep } from '../../lib/chartColors';
 import { fmtAgo } from '../../lib/format';
@@ -51,6 +51,8 @@ function Figure({ label, value, hint, tone = 'hi' }: { label: string; value: str
 export function PyramidsTab({ version = 0 }: { version?: number }) {
   const [o, setO] = useState<StrategyOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [operatorsError, setOperatorsError] = useState<string | null>(null);
+  const [refreshingOperators, setRefreshingOperators] = useState(false);
   const [view, setView] = useRemembered<View>('portfolio.pyramids.view', 'quarter');
   const screenActive = useScreenActive();
   useEffect(() => {
@@ -63,6 +65,19 @@ export function PyramidsTab({ version = 0 }: { version?: number }) {
       })
       .catch((e) => setError(errorMessage(e)));
   }, [version, screenActive]);
+
+  async function refreshOperators() {
+    setRefreshingOperators(true);
+    setOperatorsError(null);
+    try {
+      await api.refreshQuarterOperators();
+      setO(await api.strategyOverview());
+    } catch (e) {
+      setOperatorsError(errorMessage(e));
+    } finally {
+      setRefreshingOperators(false);
+    }
+  }
 
   const counts = useMemo(() => {
     const out = { active: [] as PyramidCell[], oneAway: [] as PyramidCell[], started: [] as PyramidCell[] };
@@ -82,14 +97,16 @@ export function PyramidsTab({ version = 0 }: { version?: number }) {
   const name = (c: { region: string; delay: number; category: string }) => `${c.region}·D${c.delay} ${cat(c.category)}`;
   const streak = g.streak == null ? '—' : `${g.streakAtLeast ? '≥ ' : ''}${g.streak} d`;
   const streakHint = g.streak == null ? 'not fetched: Refresh' : [g.longestStreak != null ? `longest ${g.longestStreak} d` : null, g.simulationsToday != null ? `${g.simulationsToday} today` : null].filter(Boolean).join(' · ') || "BRAIN's daily record";
-  const opsHint = !g.counted
-    ? 'no submitted regular alpha fetched'
-    : g.operatorsFromBrain
-      ? `${g.operatorsSum} ÷ ${g.operatorsOver}: BRAIN's own counts${g.operatorsFromBrain < g.counted ? ` (${g.counted - g.operatorsFromBrain} fetched without one, left out)` : ''}`
-      : `${g.operatorsSum} ÷ ${g.operatorsOver}: counted from the code (BRAIN's counts not fetched)`;
+  const missingOps = g.regularSubmissions - g.operatorsOver;
+  const opsHint = !g.operatorsOver ? 'No operator counts available for this quarter'
+    : `${g.operatorsSum} ÷ ${g.operatorsOver} · ${g.operatorsFromBrain} BRAIN · ${g.operatorsOver - g.operatorsFromBrain} from code${missingOps > 0 ? ` · ${missingOps} missing` : ''}`;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <Button size="sm" variant="outline" loading={refreshingOperators} disabled={refreshingOperators} onClick={refreshOperators}>Refresh quarter operators</Button>
+        {operatorsError ? <span className="text-xs text-danger-ink" role="alert">{operatorsError}</span> : null}
+      </div>
       <div className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
         <Figure label={`Active · ${g.quarter}`} value={String(counts.active.length)} hint={`${o.threshold}+ alphas this quarter`} tone={counts.active.length ? 'success' : 'hi'} />
         <Figure label="One away" value={String(counts.oneAway.length)} hint="one alpha short" tone={counts.oneAway.length ? 'accent' : 'hi'} />

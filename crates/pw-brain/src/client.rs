@@ -16,8 +16,8 @@ use crate::account::{
 use crate::error::{BrainError, Result};
 use crate::limits::{RateLimits, retry_after};
 use crate::model::{
-    Alpha, AlphaQuery, AuthInfo, AuthOutcome, AuthSession, Check, Page, SelectionCount, SelectionQuery,
-    SimulationPoll, SimulationRequest, SimulationResult,
+    Alpha, AlphaQuery, AuthInfo, AuthOutcome, AuthSession, Check, Competition, Page, SelectionCount,
+    SelectionQuery, SimulationPoll, SimulationRequest, SimulationResult,
 };
 use crate::recordset::RecordSet;
 
@@ -662,8 +662,12 @@ impl BrainClient {
     // ── Alphas ───────────────────────────────────────────────────────────────────────────────────
 
     pub async fn get_alpha(&self, id: &str) -> Result<Fetch<Alpha>> {
+        decode_fetch(self.get_raw_alpha(id).await?)
+    }
+
+    pub async fn get_raw_alpha(&self, id: &str) -> Result<Fetch<Value>> {
         let url = self.url(&format!("/alphas/{}", seg(id)))?;
-        decode_fetch(self.fetch_json("/alphas/{id}", url, false).await?)
+        self.fetch_json("/alphas/{id}", url, false).await
     }
 
     pub async fn recordset(&self, id: &str, name: &str) -> Result<Fetch<RecordSet>> {
@@ -794,6 +798,94 @@ impl BrainClient {
             .send("/alphas/{id}/submit", self.request(Method::GET, url))
             .await?;
         submission_outcome(resp).await
+    }
+
+    /// Tag equality follows the BRAIN Alpha-list UI's singular `tag` parameter.
+    pub async fn alphas_with_tag(&self, tag: &str, hidden: bool) -> Result<Page<Alpha>> {
+        let mut url = self.url("/users/self/alphas")?;
+        url.query_pairs_mut()
+            .append_pair("limit", "8")
+            .append_pair("offset", "0")
+            .append_pair("hidden", if hidden { "true" } else { "false" })
+            .append_pair("tag", tag);
+        match self.fetch_json("/users/self/alphas", url, true).await? {
+            Fetch::Ready(body) => {
+                serde_json::from_value(body).map_err(|err| BrainError::Decode(err.to_string()))
+            }
+            Fetch::Wait(wait) => Err(BrainError::RateLimited {
+                retry_after: Some(wait),
+            }),
+        }
+    }
+
+    pub async fn spc_submissions(&self, offset: u32) -> Result<Page<Value>> {
+        let mut url = self.url("/competitions/spc/submissions")?;
+        url.query_pairs_mut()
+            .append_pair("limit", "25")
+            .append_pair("offset", &offset.to_string());
+        self.page("/competitions/spc/submissions", url).await
+    }
+
+    pub async fn spc_submission_options(&self) -> Result<Value> {
+        let url = self.url("/competitions/spc/submissions")?;
+        let response = self
+            .send(
+                "/competitions/spc/submissions",
+                self.request(Method::OPTIONS, url),
+            )
+            .await?;
+        Self::json(Self::ok(response).await?).await
+    }
+
+    pub async fn spc_submit(&self, body: &Value) -> Result<Value> {
+        let url = self.url("/competitions/spc/submissions")?;
+        let response = self
+            .send(
+                "/competitions/spc/submissions",
+                self.request(Method::POST, url).json(body),
+            )
+            .await?;
+        Self::json(Self::ok(response).await?).await
+    }
+
+    pub async fn spc_set_weight(&self, id: &str, weight: f64) -> Result<()> {
+        let url = self.url(&format!("/competitions/spc/submissions/{}", seg(id)))?;
+        let request = self
+            .request(Method::PATCH, url)
+            .json(&serde_json::json!({"weight": weight}));
+        Self::ok(self.send("/competitions/spc/submissions/{id}", request).await?).await?;
+        Ok(())
+    }
+
+    /// A page of events BRAIN considers current or upcoming for this account.
+    pub async fn competitions(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        offset: u32,
+    ) -> Result<Page<Competition>> {
+        let mut url = self.url("/competitions")?;
+        let date = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        url.set_query(Some(&format!("limit=50&offset={offset}&endDate!<{date}")));
+        match self.fetch_json("/competitions", url, false).await? {
+            Fetch::Ready(body) => {
+                serde_json::from_value(body).map_err(|err| BrainError::Decode(err.to_string()))
+            }
+            Fetch::Wait(wait) => Err(BrainError::RateLimited {
+                retry_after: Some(wait),
+            }),
+        }
+    }
+
+    pub async fn competition(&self, id: &str) -> Result<Competition> {
+        let url = self.url(&format!("/competitions/{}", seg(id)))?;
+        match self.fetch_json("/competitions/{id}", url, false).await? {
+            Fetch::Ready(body) => {
+                serde_json::from_value(body).map_err(|err| BrainError::Decode(err.to_string()))
+            }
+            Fetch::Wait(wait) => Err(BrainError::RateLimited {
+                retry_after: Some(wait),
+            }),
+        }
     }
 
     /// One page of your own alphas.

@@ -53,7 +53,7 @@ const themes: [string, Record<string, string>][] = [['day', day], ['night', nigh
 
 describe('named themes', () => {
   it('are there, each a whole palette', () => {
-    expect(named).toEqual(['carbon', 'paddock', 'monaco', 'ember', 'dune', 'glacier']);
+    expect(named).toEqual(['carbon', 'slate', 'paddock', 'monaco', 'ember', 'dune', 'glacier']);
     for (const n of named) expect(Object.keys(block(`:root[data-theme='${n}'] {`)).length).toBeGreaterThanOrEqual(30);
   });
 });

@@ -103,7 +103,7 @@ const NOTICE_KEY: &str = "queue.noticeSharpe";
 /// Simulations per batch (one BRAIN multi-simulation): BRAIN takes at most ten.
 pub const BATCH_MAX: u32 = 10;
 /// A finished batch is announced only when an alpha in it has at least this absolute Sharpe.
-pub const NOTICE_SHARPE_DEFAULT: f64 = 1.25;
+pub const NOTICE_SHARPE_DEFAULT: f64 = 1.58;
 const AGENTS_KEY: &str = "queue.concurrency.agents";
 const OBSERVED_KEY: &str = "queue.concurrency.observed";
 const LAST_REFUSAL_KEY: &str = "queue.concurrency.refused_at";
@@ -165,6 +165,17 @@ const JOB_COLUMNS: &str =
     "id, batch_key, trial_ids_json, request_json, priority, state, location_url, attempts,
     not_before, last_error, created_at, updated_at";
 
+const STOPPED_CAMPAIGN_TRIAL: &str = "SELECT 1 FROM json_each(queue_job.trial_ids_json) AS member
+    JOIN trial_campaign tc ON tc.trial_id = member.value
+    LEFT JOIN campaign c ON c.id = tc.campaign_id
+    LEFT JOIN mission m ON m.id = c.mission_id
+    WHERE c.id IS NULL OR c.status = 'stopped' OR c.deleted_at IS NOT NULL
+       OR m.status = 'stopped' OR m.deleted_at IS NOT NULL";
+
+const PAUSED_EXPERIMENT_TRIAL: &str = "SELECT 1 FROM json_each(queue_job.trial_ids_json) AS member
+    JOIN trial t ON t.id = member.value
+    JOIN meta pause ON pause.key = 'queue.pause.' || json_extract(t.capsule_json, '$.experimentId')";
+
 fn job_row(r: &Row<'_>) -> rusqlite::Result<(Job, String, String)> {
     Ok((
         Job {
@@ -216,6 +227,13 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?6)",
                 params![id, batch_key, to_json(trial_ids)?, to_json(request)?, priority, now],
             )?;
+            let blocked: bool = tx.query_row(
+                &format!("SELECT EXISTS({STOPPED_CAMPAIGN_TRIAL}) FROM queue_job WHERE id = ?1"),
+                [&id], |row| row.get(0),
+            )?;
+            if blocked {
+                return Err(StoreError::Refused("simulation belongs to a stopped campaign".into()));
+            }
             for t in trial_ids {
                 let n = tx.execute(
                     "UPDATE trial SET state = 'queued', updated_at = ?2 WHERE id = ?1 AND state = 'planned'",
@@ -389,6 +407,14 @@ impl Store {
             if n == 0 {
                 return Err(StoreError::Refused(format!("job {job_id} is not with BRAIN")));
             }
+            let stopped: bool = tx.query_row(
+                &format!("SELECT EXISTS({STOPPED_CAMPAIGN_TRIAL}) FROM queue_job WHERE id = ?1"),
+                [job_id], |row| row.get(0),
+            )?;
+            if stopped {
+                set_trials(tx, job_id, "cancelled", now)?;
+                return Ok(0);
+            }
             for (trial, request) in job.trial_ids.iter().zip(&requests) {
                 tx.execute(
                     "INSERT INTO queue_job (id, batch_key, trial_ids_json, request_json, priority, state, created_at,
@@ -419,23 +445,29 @@ impl Store {
         let now = now_ms();
         self.tx(|tx| {
             for (trial, request) in trials {
-                tx.execute(
+                let changed = tx.execute(
                     "INSERT INTO queue_job (id, batch_key, trial_ids_json, request_json, priority, state, created_at,
                         updated_at, not_before)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?6, ?6)",
+                     SELECT ?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?6, ?6
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM trial_campaign tc LEFT JOIN campaign c ON c.id = tc.campaign_id
+                         LEFT JOIN mission m ON m.id = c.mission_id
+                         WHERE tc.trial_id = ?7 AND (c.id IS NULL OR c.status = 'stopped'
+                           OR c.deleted_at IS NOT NULL OR m.status = 'stopped' OR m.deleted_at IS NOT NULL))",
                     params![
                         new_id(),
                         job.batch_key,
                         to_json(&vec![trial.clone()])?,
                         to_json(&vec![request.clone()])?,
                         job.priority,
-                        now
+                        now,
+                        trial
                     ],
                 )?;
                 tx.execute(
-                    "UPDATE trial SET state = 'queued', updated_at = ?2
+                    "UPDATE trial SET state = ?3, updated_at = ?2
                      WHERE id = ?1 AND state NOT IN ('done', 'failed', 'cancelled')",
-                    params![trial, now],
+                    params![trial, now, if changed == 0 { "cancelled" } else { "queued" }],
                 )?;
             }
             Ok(())
@@ -466,6 +498,8 @@ impl Store {
                         "SELECT {JOB_COLUMNS} FROM queue_job WHERE state = 'queued' AND not_before <= ?1
                            AND (?2 OR batch_key NOT LIKE 'Super|%')
                            AND (?3 OR batch_key NOT LIKE 'Regular|%|ALL|%')
+                           AND NOT EXISTS ({STOPPED_CAMPAIGN_TRIAL})
+                           AND NOT EXISTS ({PAUSED_EXPERIMENT_TRIAL})
                          ORDER BY priority DESC, created_at, id LIMIT 1"
                     ),
                     params![now, allow_super, allow_agnostic],
@@ -482,6 +516,43 @@ impl Store {
             job.attempts += 1;
             Ok(Some(job))
         })
+    }
+
+    /// Pauses or releases sends for a manual experiment, while allowing existing BRAIN calls to finish.
+    pub fn pause_simulation_process(&self, experiment_id: &str, paused: bool) -> Result<()> {
+        self.hold_simulation_process(experiment_id, paused.then_some("1"))
+    }
+
+    pub fn stop_simulation_process(&self, experiment_id: &str) -> Result<()> {
+        self.hold_simulation_process(experiment_id, Some("stopped"))
+    }
+
+    fn hold_simulation_process(&self, experiment_id: &str, hold: Option<&str>) -> Result<()> {
+        if experiment_id.is_empty() || experiment_id.len() > 64
+            || !experiment_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(StoreError::Invalid("invalid simulation process ID".into()));
+        }
+        let key = format!("queue.pause.{experiment_id}");
+        if let Some(value) = hold {
+            self.set_meta(&key, value)?;
+        } else {
+            self.conn().execute("DELETE FROM meta WHERE key = ?1", [&key])?;
+        }
+        Ok(())
+    }
+
+    pub fn simulation_process_running_jobs(&self, experiment_id: &str) -> Result<Vec<String>> {
+        let conn = self.read();
+        let mut statement = conn.prepare(
+            "SELECT id FROM queue_job WHERE state IN ('sending', 'sent') AND EXISTS (
+                SELECT 1 FROM json_each(queue_job.trial_ids_json) AS member
+                JOIN trial t ON t.id = member.value
+                WHERE json_extract(t.capsule_json, '$.experimentId') = ?1
+            )",
+        )?;
+        let rows = statement.query_map([experiment_id], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The POST succeeded: record where to poll, and mark the trials running.
@@ -563,17 +634,23 @@ impl Store {
                 .filter(|j| job_ids.is_empty() || job_ids.contains(&j.id))
             {
                 let (state, trial_state) = if job.location_url.is_some() {
-                    report.reread += job.trial_ids.len() as u32;
                     ("sent", "running")
                 } else {
-                    report.resent += job.trial_ids.len() as u32;
                     ("queued", "queued")
                 };
-                tx.execute(
-                    "UPDATE queue_job SET state = ?2, not_before = ?3, last_error = NULL, updated_at = ?3
-                     WHERE id = ?1 AND state = 'failed'",
+                let changed = tx.execute(
+                    &format!("UPDATE queue_job SET state = ?2, not_before = ?3, last_error = NULL, updated_at = ?3
+                     WHERE id = ?1 AND state = 'failed' AND NOT EXISTS ({STOPPED_CAMPAIGN_TRIAL})"),
                     params![job.id, state, now],
                 )?;
+                if changed == 0 {
+                    continue;
+                }
+                if job.location_url.is_some() {
+                    report.reread += job.trial_ids.len() as u32;
+                } else {
+                    report.resent += job.trial_ids.len() as u32;
+                }
                 for t in &job.trial_ids {
                     tx.execute(
                         "UPDATE trial SET state = ?2, error_json = NULL, updated_at = ?3
@@ -676,8 +753,8 @@ impl Store {
     /// An orphaned job's simulation was not found at BRAIN: send it again.
     pub fn requeue_orphan(&self, job_id: &str) -> Result<()> {
         let n = self.conn().execute(
-            "UPDATE queue_job SET state = 'queued', not_before = 0, updated_at = ?2
-             WHERE id = ?1 AND state = 'orphaned'",
+            &format!("UPDATE queue_job SET state = 'queued', not_before = 0, updated_at = ?2
+             WHERE id = ?1 AND state = 'orphaned' AND NOT EXISTS ({STOPPED_CAMPAIGN_TRIAL})"),
             params![job_id, now_ms()],
         )?;
         if n == 0 {
@@ -751,11 +828,15 @@ impl Store {
             }
         }
         let (queued, held, running): (u32, u32, u32) = conn.query_row(
-            "SELECT
-                COALESCE(SUM(CASE WHEN state = 'queued' AND not_before < ?1 THEN json_array_length(trial_ids_json) END), 0),
-                COALESCE(SUM(CASE WHEN state = 'queued' AND not_before >= ?1 THEN json_array_length(trial_ids_json) END), 0),
-                COALESCE(SUM(CASE WHEN state IN ('sending', 'sent') THEN json_array_length(trial_ids_json) END), 0)
-             FROM queue_job WHERE state IN ('queued', 'sending', 'sent')",
+            &format!("SELECT
+                COALESCE(SUM(CASE WHEN state = 'queued' AND NOT held THEN n END), 0),
+                COALESCE(SUM(CASE WHEN state = 'queued' AND held THEN n END), 0),
+                COALESCE(SUM(CASE WHEN state IN ('sending', 'sent') THEN n END), 0)
+             FROM (
+                SELECT state, json_array_length(trial_ids_json) AS n,
+                    CASE WHEN state = 'queued' THEN not_before >= ?1 OR EXISTS ({PAUSED_EXPERIMENT_TRIAL}) ELSE 0 END AS held
+                FROM queue_job WHERE state IN ('queued', 'sending', 'sent')
+             )"),
             [HELD],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
@@ -801,12 +882,23 @@ impl Store {
 
     /// Cancels a campaign's jobs not yet sent. Returns how many.
     pub fn cancel_campaign_jobs(&self, campaign_id: &str) -> Result<usize> {
-        let jobs = self.campaign_jobs(campaign_id, &["queued", "orphaned"])?;
-        let n = jobs.len();
-        for j in jobs {
-            self.cancel_job(&j)?;
-        }
-        Ok(n)
+        self.tx(|tx| {
+            let mut stmt = tx.prepare(
+                "UPDATE queue_job SET state = 'cancelled', updated_at = ?2
+                 WHERE state IN ('queued', 'orphaned') AND EXISTS (
+                     SELECT 1 FROM json_each(queue_job.trial_ids_json) member
+                     JOIN trial_campaign tc ON tc.trial_id = member.value
+                     WHERE tc.campaign_id = ?1)
+                 RETURNING id",
+            )?;
+            let jobs = stmt.query_map(params![campaign_id, now_ms()], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+            for job in &jobs {
+                set_trials(tx, job, "cancelled", now_ms())?;
+            }
+            Ok(jobs.len())
+        })
     }
 
     /// Stops following a job BRAIN is already running: it is marked cancelled here and its result,
@@ -880,6 +972,10 @@ impl Store {
                     "job {job_id} cannot go from {current} to {state}"
                 )));
             }
+            let state = if state == "queued" && tx.query_row(
+                &format!("SELECT EXISTS({STOPPED_CAMPAIGN_TRIAL}) FROM queue_job WHERE id = ?1"),
+                [job_id], |row| row.get(0),
+            )? { "cancelled" } else { state };
             tx.execute(
                 "UPDATE queue_job SET state = ?2, last_error = COALESCE(?3, last_error),
                     not_before = COALESCE(?4, not_before), updated_at = ?5
@@ -889,6 +985,7 @@ impl Store {
             match state {
                 "queued" => set_trials(tx, job_id, "queued", now),
                 "failed" => set_trials(tx, job_id, "failed", now),
+                "cancelled" => set_trials(tx, job_id, "cancelled", now),
                 _ => Ok(()),
             }
         })

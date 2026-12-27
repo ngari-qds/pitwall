@@ -261,14 +261,11 @@ pub async fn run(env: &Env, cmd: &OsmosisCommand) -> Res {
             let held: i64 = r.holding.iter().map(|(_, p)| p).sum();
             let _ = writeln!(
                 s,
-                "{} alpha(s) in the scope hold {held} points now; each is set to None first.",
+                "{} alpha(s) in the scope held {held} points at review.",
                 r.holding.len()
             );
             for (id, before, after) in &r.changes {
                 let _ = writeln!(s, "{id:<12} {before:>7} → {after:>7}");
-            }
-            for (id, before) in &r.others_holding {
-                let _ = writeln!(s, "{id:<12} {before:>7} → None (outside the plan)");
             }
             let _ = write!(
                 s,
@@ -286,8 +283,8 @@ pub async fn run(env: &Env, cmd: &OsmosisCommand) -> Res {
             } else {
                 let _ = write!(
                     s,
-                    "\nCleared {} alpha(s), then set {} on BRAIN.",
-                    r.cleared, r.set
+                    "\nCompleted {} point changes. Exact BRAIN read-back: {}.",
+                    r.completed_writes, if r.verified { "verified" } else { "pending" }
                 );
                 for (id, e) in &r.failed {
                     let _ = write!(s, "\n  {id}: {e}");

@@ -387,6 +387,8 @@ pub fn combo_lab(store: &Store, req: &ComboRequest) -> Result<ComboLab> {
                     days: s.days,
                     pnl: s.values,
                     os_start: r.os_start.as_deref().and_then(pw_store::series::day_number),
+                    os_sharpe: None,
+                    is_sharpe: None,
                     turnover: r.turnover,
                     investability_ratio: None,
                 });

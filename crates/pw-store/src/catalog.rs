@@ -381,6 +381,39 @@ pub struct FinderRow {
     pub value_score: Option<f64>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldMatrixRow {
+    pub id: String,
+    pub markets: Vec<Option<FinderRow>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldMatrix {
+    pub rows: Vec<FieldMatrixRow>,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldSet {
+    pub name: String,
+    pub scopes: Vec<ScopeKey>,
+    pub fields: Vec<String>,
+}
+
+const FIELD_SETS: &str = "catalog.field_sets";
+
+fn validate_matrix_scopes(scopes: &[ScopeKey]) -> Result<()> {
+    if !(1..=8).contains(&scopes.len())
+        || scopes.iter().collect::<std::collections::HashSet<_>>().len() != scopes.len()
+    {
+        return Err(StoreError::Invalid("Choose 1–8 different scopes".into()));
+    }
+    Ok(())
+}
+
 /// A dataset in a scope, for planning.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -447,35 +480,83 @@ const OPERATOR_ACCESS_SQL: &str = "
 /// The names called in an expression (`name(`), however it is written; the caller keeps the ones
 /// that are operators.
 pub fn calls_in(code: &str) -> Vec<String> {
-    let bytes = code.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c.is_ascii_alphabetic() || c == b'_' {
-            let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let mut j = i;
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'(' {
-                out.push(code[start..i].to_string());
-            }
-        } else if c == b'"' || c == b'\'' {
-            // Skip a quoted value (`range = "0, 1, 0.1"`).
-            i += 1;
-            while i < bytes.len() && bytes[i] != c {
-                i += 1;
-            }
-            i += 1;
-        } else {
-            i += 1;
+    let mut calls = Vec::new();
+    walk_code(code, |node| {
+        if let Some(name) = node.call_name() {
+            calls.push(name.to_string());
+        }
+    });
+    calls
+}
+
+/// Visits expression nodes in source order. Each assignment is visited before its binding.
+pub(crate) fn walk_code(code: &str, mut visit: impl FnMut(&pw_fx::ast::Expr)) {
+    let parsed = pw_fx::parse(code);
+    walk_program(&parsed.program, &mut visit);
+}
+
+fn walk_program(program: &pw_fx::ast::Program, mut visit: impl FnMut(&pw_fx::ast::Expr)) {
+    use pw_fx::ast::StmtKind;
+    for statement in &program.stmts {
+        if let StmtKind::Assign { value, .. } | StmtKind::Expr(value) = &statement.kind {
+            value.walk(&mut visit);
         }
     }
-    out
+}
+
+/// The BRAIN names for calls and symbolic operators.
+pub(crate) fn expression_operator(node: &pw_fx::ast::Expr) -> Option<&str> {
+    use pw_fx::ast::{BinOp, ExprKind, UnaryOp};
+    Some(match &node.kind {
+        ExprKind::Call { callee, .. } => &callee.name,
+        ExprKind::Binary { op, .. } => match op {
+            BinOp::Add => "add",
+            BinOp::Sub => "subtract",
+            BinOp::Mul => "multiply",
+            BinOp::Div => "divide",
+            BinOp::And => "and",
+            BinOp::Or => "or",
+            BinOp::Lt => "less",
+            BinOp::Le => "less_equal",
+            BinOp::Gt => "greater",
+            BinOp::Ge => "greater_equal",
+            BinOp::Eq => "equal",
+            BinOp::Ne => "not_equal",
+        },
+        ExprKind::Unary { op: UnaryOp::Neg, .. } => "reverse",
+        ExprKind::Unary { op: UnaryOp::Not, .. } => "not",
+        ExprKind::Ternary { .. } => "if_else",
+        _ => return None,
+    })
+}
+
+/// Distinct operators used by a Fast Expression, including arithmetic and comparisons.
+pub fn operators_in(code: &str) -> std::collections::BTreeSet<String> {
+    let mut used = std::collections::BTreeSet::new();
+    walk_code(code, |node| {
+        if let Some(op) = expression_operator(node) {
+            used.insert(op.to_string());
+        }
+    });
+    used
+}
+
+/// A failed parse cannot prove that any operator is absent from an alpha.
+pub fn checked_operators_in(code: &str) -> Option<std::collections::BTreeSet<String>> {
+    let program = submitted_program(code)?;
+    let mut operators = std::collections::BTreeSet::new();
+    walk_program(&program, |node| {
+        if let Some(name) = expression_operator(node) { operators.insert(name.to_ascii_lowercase()); }
+    });
+    Some(operators)
+}
+
+/// Existing BRAIN records can end with a binding. Its value still has a complete syntax tree,
+/// even though the draft compiler asks a new simulation to end with a bare expression.
+pub(crate) fn submitted_program(code: &str) -> Option<pw_fx::ast::Program> {
+    let parsed = pw_fx::parse(code);
+    let invalid = parsed.diagnostics.iter().any(|d| d.severity == pw_fx::Severity::Error && d.code != "FX0002");
+    (!invalid && !parsed.program.stmts.is_empty()).then_some(parsed.program)
 }
 
 impl Store {
@@ -509,7 +590,7 @@ impl Store {
         })?;
         // What your alphas already use is open to this account, whatever its level says.
         self.confirm_operators_from_alphas()?;
-        Ok(())
+        self.touch_fx_learned()
     }
 
     /// The operators BRAIN lists, each with whether this account uses it; with `only_usable`, the
@@ -623,12 +704,12 @@ impl Store {
         let codes: Vec<String> = {
             let conn = self.read();
             let mut stmt = conn.prepare(
-                "SELECT COALESCE(code, '') || ' ' || COALESCE(selection, '') || ' ' || COALESCE(combo, '') FROM alpha",
+                "SELECT code FROM alpha WHERE code IS NOT NULL UNION SELECT selection FROM alpha WHERE selection IS NOT NULL UNION SELECT combo FROM alpha WHERE combo IS NOT NULL",
             )?;
             stmt.query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?
         };
-        let mut names: Vec<String> = codes.iter().flat_map(|c| calls_in(c)).collect();
+        let mut names: Vec<String> = codes.iter().flat_map(|c| operators_in(c)).collect();
         names.sort();
         names.dedup();
         self.confirm_operators(&names, "an alpha of yours uses it", false)
@@ -796,6 +877,10 @@ impl Store {
     /// ranked among its first few thousand matches, so a search stays instant on a catalog of a
     /// hundred thousand fields.
     pub fn search_fields(&self, query: &str, scope: Option<&ScopeKey>, limit: u32) -> Result<Vec<FieldHit>> {
+        self.search_fields_kind(query, scope, None, limit)
+    }
+
+    pub fn search_fields_kind(&self, query: &str, scope: Option<&ScopeKey>, kind: Option<&str>, limit: u32) -> Result<Vec<FieldHit>> {
         let Some(q) = fts_query(query) else {
             return Ok(Vec::new());
         };
@@ -828,11 +913,11 @@ impl Store {
                  FROM datafield f
                  LEFT JOIN datafield_availability a ON a.field_id = f.id
                     AND a.instrument_type = ?2 AND a.region = ?3 AND a.delay = ?4 AND a.universe = ?5
-                 WHERE f.id = ?1 AND (?6 = 0 OR a.field_id IS NOT NULL)"
+                 WHERE f.id = ?1 AND (?6 = 0 OR a.field_id IS NOT NULL) AND (?7 IS NULL OR {KIND_IN_SCOPE} = ?7)"
                 ),
             )?
             .query_map(
-                params![exact_id, it, region, delay, universe, scope.is_some()],
+                params![exact_id, it, region, delay, universe, scope.is_some(), kind],
                 hit,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -844,7 +929,7 @@ impl Store {
                 JOIN datafield f ON f.rowid = datafield_fts.rowid
                 LEFT JOIN datafield_availability a ON a.field_id = f.id
                    AND a.instrument_type = ?2 AND a.region = ?3 AND a.delay = ?4 AND a.universe = ?5
-                WHERE datafield_fts MATCH ?1 AND (?6 = 0 OR a.field_id IS NOT NULL)
+                WHERE datafield_fts MATCH ?1 AND (?6 = 0 OR a.field_id IS NOT NULL) AND (?8 IS NULL OR {KIND_IN_SCOPE} = ?8)
                 LIMIT 3000
              ) ORDER BY score LIMIT ?7"
         ))?;
@@ -857,7 +942,8 @@ impl Store {
                     delay,
                     universe,
                     scope.is_some(),
-                    limit + out.len() as u32
+                    limit + out.len() as u32,
+                    kind
                 ],
                 hit,
             )?
@@ -903,7 +989,12 @@ impl Store {
 
     /// Every field available in `scope`, with its dataset's category and its crowding.
     pub fn field_pool(&self, scope: &ScopeKey) -> Result<Vec<PoolField>> {
+        self.field_pool_for_datasets(scope, &[])
+    }
+
+    pub fn field_pool_for_datasets(&self, scope: &ScopeKey, datasets: &[String]) -> Result<Vec<PoolField>> {
         let conn = self.read();
+        let datasets_json = to_json(datasets)?;
         let mut stmt = conn.prepare(&format!(
             "SELECT f.id, {KIND_IN_SCOPE}, f.dataset_id, d.category, a.coverage, a.user_count, a.alpha_count, f.description,
                     da.value_score
@@ -914,11 +1005,12 @@ impl Store {
                   AND da.instrument_type = a.instrument_type AND da.region = a.region
                   AND da.delay = a.delay AND da.universe = a.universe
              WHERE a.instrument_type = ?1 AND a.region = ?2 AND a.delay = ?3 AND a.universe = ?4
+               AND (?5 = '[]' OR f.dataset_id IN (SELECT value FROM json_each(?5)))
              ORDER BY f.id"
         ))?;
         let rows = stmt
             .query_map(
-                params![scope.instrument_type, scope.region, scope.delay, scope.universe],
+                params![scope.instrument_type, scope.region, scope.delay, scope.universe, datasets_json],
                 |r| {
                     Ok(PoolField {
                         id: r.get(0)?,
@@ -935,6 +1027,86 @@ impl Store {
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// Compare exact catalog scopes. A missing metric never passes a positive coverage floor.
+    pub fn field_matrix(
+        &self,
+        scopes: &[ScopeKey],
+        minimum: usize,
+        query: &str,
+        coverage: f64,
+        offset: usize,
+    ) -> Result<FieldMatrix> {
+        validate_matrix_scopes(scopes)?;
+        if !(1..=scopes.len()).contains(&minimum) || !(0.0..=1.0).contains(&coverage) {
+            return Err(StoreError::Invalid("Invalid field matrix thresholds".into()));
+        }
+        let query = query.trim().to_ascii_lowercase();
+        let mut rows = std::collections::BTreeMap::new();
+        for (index, scope) in scopes.iter().enumerate() {
+            for field in self.finder_fields(scope)? {
+                if coverage > 0.0 && field.coverage.is_none_or(|value| value < coverage) {
+                    continue;
+                }
+                let markets = rows.entry(field.id.clone())
+                    .or_insert_with(|| vec![None; scopes.len()]);
+                markets[index] = Some(field);
+            }
+        }
+        let mut total = 0;
+        let mut page = Vec::new();
+        for (id, markets) in rows {
+            let present = markets.iter().flatten();
+            let matches = query.is_empty() || id.to_ascii_lowercase().contains(&query)
+                || present.clone().any(|field| {
+                    [field.dataset_id.as_deref(), field.description.as_deref()]
+                        .into_iter().flatten().any(|value| value.to_ascii_lowercase().contains(&query))
+                });
+            if matches && present.count() >= minimum {
+                if total >= offset && page.len() < 60 {
+                    page.push(FieldMatrixRow { id, markets });
+                }
+                total += 1;
+            }
+        }
+        Ok(FieldMatrix { rows: page, total })
+    }
+
+    pub fn field_sets(&self) -> Result<Vec<FieldSet>> {
+        self.meta(FIELD_SETS)?.map_or_else(|| Ok(Vec::new()), |value| from_json(&value))
+    }
+
+    pub fn edit_field_set(&self, name: &str, set: Option<FieldSet>) -> Result<Vec<FieldSet>> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 100 {
+            return Err(StoreError::Invalid("Use a field set name of 1–100 characters".into()));
+        }
+        let set = set.map(|mut set| -> Result<FieldSet> {
+            validate_matrix_scopes(&set.scopes)?;
+            set.name = name.to_owned();
+            set.fields.sort_unstable();
+            set.fields.dedup();
+            if !(1..=500).contains(&set.fields.len())
+                || set.fields.iter().any(|id| id.is_empty() || id.len() > 512) {
+                return Err(StoreError::Invalid("Choose 1–500 fields for the set".into()));
+            }
+            Ok(set)
+        }).transpose()?;
+        self.tx(|tx| {
+            let stored: Option<String> = tx.query_row(
+                "SELECT value FROM meta WHERE key = ?1", [FIELD_SETS], |row| row.get(0),
+            ).optional()?;
+            let mut sets: Vec<FieldSet> = stored.map_or_else(|| Ok(Vec::new()), |value| from_json(&value))?;
+            sets.retain(|saved| !saved.name.eq_ignore_ascii_case(name));
+            sets.extend(set);
+            sets.sort_by_cached_key(|saved| saved.name.to_ascii_lowercase());
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![FIELD_SETS, to_json(&sets)?],
+            )?;
+            Ok(sets)
+        })
     }
 
     /// Every field in `scope` with what a field finder weighs: coverage, history (date coverage),

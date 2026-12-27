@@ -7,6 +7,7 @@ import { fmtInt } from '../lib/format';
 import { useRemembered } from '../lib/useRemembered';
 import { openSettings } from '../lib/intent';
 import { Brief } from './mission/Brief';
+import { QuotaPlanner } from './mission/QuotaPlanner';
 import { CampaignDrawer, DossierDialog } from './mission/CampaignDrawer';
 import { AutopilotPanel } from './mission/AutopilotPanel';
 import { AgentsPanel } from './mission/AgentsPanel';
@@ -14,16 +15,16 @@ import { CrewRoomPanel } from './mission/CrewRoom';
 import { CoveragePanel } from './mission/CoveragePanel';
 import { LearningPanel } from './mission/LearningPanel';
 import { MissionView } from './mission/MissionView';
-import { KnowledgePanel, ReviewQueue, TasksPanel } from './mission/Panels';
+import { KnowledgePanel, ReviewQueue } from './mission/Panels';
 import { PlanEditor } from './mission/PlanEditor';
 import { StatusBadge, fmtTime } from './mission/shared';
 import { ScreenGuide } from '../components/ScreenGuide';
 import { useScreenActive } from '../lib/screenActive';
 
-type Tab = 'missions' | 'coverage' | 'learned' | 'autopilot' | 'agents' | 'review' | 'tasks' | 'room' | 'knowledge';
+type Tab = 'missions' | 'coverage' | 'learned' | 'autopilot' | 'agents' | 'review' | 'room' | 'knowledge';
 // What you run and where to aim it, what waits for you, then what the crew did and learned. AI
 // settings live in Settings.
-const TABS: Tab[] = ['missions', 'coverage', 'learned', 'autopilot', 'agents', 'review', 'tasks', 'room', 'knowledge'];
+const TABS: Tab[] = ['missions', 'coverage', 'learned', 'autopilot', 'agents', 'review', 'room', 'knowledge'];
 
 /** Tell Pitwall what you want (or let it recommend), review the plan, press Start. */
 export function MissionControl() {
@@ -46,12 +47,20 @@ export function MissionControl() {
   const [dossier, setDossier] = useState<string | null>(null);
   const [showTrash, setShowTrash] = useState(false);
   const missionRef = useRef<HTMLElement>(null);
+  const actionRevision = useRef(0);
+  const actionPending = useRef(false);
 
   const refresh = useCallback(() => {
-    api
+    if (actionPending.current) return;
+    const revision = actionRevision.current;
+    return api
       .researchOverview()
-      .then(setOverview)
-      .catch((e) => toast.error(errorMessage(e)));
+      .then((next) => {
+        if (revision === actionRevision.current) setOverview(next);
+      })
+      .catch((e) => {
+        if (revision === actionRevision.current) toast.error(errorMessage(e));
+      });
   }, []);
 
   useEffect(() => {
@@ -69,16 +78,21 @@ export function MissionControl() {
       return;
     }
     let alive = true;
-    const load = () =>
+    const load = () => {
+      if (actionPending.current) return;
+      const revision = actionRevision.current;
       api
         .missionDetail(selected)
-        .then((d) => alive && setDetail(d))
+        .then((d) => {
+          if (alive && revision === actionRevision.current) setDetail(d.mission.deletedAt ? null : d);
+        })
         .catch((e) => {
-          if (alive) {
+          if (alive && revision === actionRevision.current) {
             toast.error(errorMessage(e));
             setSelected(null);
           }
         });
+    };
     load();
     const t = setInterval(load, 2500);
     return () => {
@@ -128,9 +142,39 @@ export function MissionControl() {
   }
 
   async function missionAction(id: string, a: MissionAction) {
-    await step(api.missionAction(id, a), `${a[0].toUpperCase()}${a.slice(1)}d`);
-    if (a === 'delete' || a === 'purge') setSelected(null);
-    else if (selected === id) api.missionDetail(id).then(setDetail).catch(() => undefined);
+    if (busy || actionPending.current) return;
+    actionPending.current = true;
+    actionRevision.current += 1;
+    setBusy(true);
+    const messages = { pause: 'Paused', resume: 'Resumed', stop: 'Stopped', delete: 'Moved to Trash', purge: 'Deleted permanently', restore: 'Restored' };
+    try {
+      await api.missionAction(id, a);
+      toast.success(messages[a]);
+      if (a === 'delete') {
+        setOverview((previous) => {
+          const removed = previous?.missions.find((mission) => mission.id === id);
+          return previous && {
+            ...previous,
+            missions: previous.missions.filter((mission) => mission.id !== id),
+            trash: removed ? [removed, ...previous.trash] : previous.trash,
+          };
+        });
+        setShowTrash(true);
+        setSelected((current) => current === id ? null : current);
+        setDetail((current) => current?.mission.id === id ? null : current);
+        setCampaign(null);
+      } else if (a === 'purge' || a === 'restore') {
+        setOverview((previous) => previous && { ...previous, trash: previous.trash.filter((mission) => mission.id !== id) });
+      } else if (selected === id) {
+        setDetail(await api.missionDetail(id));
+      }
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      actionPending.current = false;
+      refresh();
+      setBusy(false);
+    }
   }
 
   const crew = overview?.crew ?? 'rules';
@@ -166,7 +210,6 @@ export function MissionControl() {
           { value: 'autopilot', label: 'Autopilot', icon: Plane },
           { value: 'agents', label: 'Research agents', icon: Bot },
           { value: 'review', label: 'Review', icon: ListChecks, badge: overview?.review ? <Badge variant="accent">{overview.review}</Badge> : undefined },
-          { value: 'tasks', label: 'Tasks', icon: Activity, badge: overview && overview.tasks.failed ? <Badge variant="danger">{overview.tasks.failed}</Badge> : undefined },
           { value: 'room', label: 'Crew room', icon: MessagesSquare },
           { value: 'knowledge', label: 'Lessons & archetypes', icon: BookOpen },
         ]}
@@ -185,9 +228,10 @@ export function MissionControl() {
           <div className="grid h-full min-h-0 gap-4 xl:grid-cols-[20rem_minmax(0,1fr)]">
             <aside className="flex min-h-0 flex-col gap-3" aria-label="Missions">
               <Brief crew={crew} busy={busy} onPlan={plan} onStarted={(d) => { setDetail(d); setSelected(d.mission.id); refresh(); }} />
+              <QuotaPlanner onPlanned={(d) => { setDetail(d); setSelected(d.mission.id); refresh(); }} />
               <div className="grid min-h-24 flex-1 content-start gap-2 overflow-y-auto pr-1">
               {(overview?.missions ?? []).map((m) => (
-                <MissionTile key={m.id} m={m} active={m.id === selected} onClick={() => setSelected(m.id)} />
+                <MissionTile key={m.id} m={m} active={m.id === selected} onClick={() => { if (!busy) setSelected(m.id); }} />
               ))}
               {overview && overview.missions.length === 0 ? <p className="text-sm text-lo">No missions yet. Describe one, or press Recommend.</p> : null}
               {overview?.trash.length ? (
@@ -200,8 +244,8 @@ export function MissionControl() {
                     <Card key={m.id} className="p-3" flat>
                       <p className="truncate text-sm text-md">{m.title}</p>
                       <div className="mt-2 flex gap-1">
-                        <Button size="sm" variant="ghost" onClick={() => missionAction(m.id, 'restore')}>Restore</Button>
-                        <Button size="sm" variant="danger" onClick={() => missionAction(m.id, 'purge')}>Delete for good</Button>
+                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => missionAction(m.id, 'restore')}>Restore</Button>
+                        <Button size="sm" variant="danger" disabled={busy} onClick={() => missionAction(m.id, 'purge')}>Delete permanently</Button>
                       </div>
                     </Card>
                   ))
@@ -209,7 +253,7 @@ export function MissionControl() {
               </div>
             </aside>
             <section ref={missionRef} className="min-h-0 overflow-y-auto pr-1" aria-label="Selected mission">
-              {detail ? (
+              {detail?.mission.id === selected ? (
                 detail.mission.status === 'draft' ? (
                   <PlanEditor
                     detail={detail}
@@ -261,7 +305,6 @@ export function MissionControl() {
       {tab === 'agents' ? <div className="h-full overflow-y-auto pr-1"><AgentsPanel /></div> : null}
       {tab === 'review' ? <div className="h-full overflow-y-auto pr-1"><ReviewQueue onDossier={setDossier} /></div> : null}
       {tab === 'room' ? <CrewRoomPanel /> : null}
-      {tab === 'tasks' ? <div className="h-full overflow-y-auto pr-1"><TasksPanel /></div> : null}
       {tab === 'learned' ? <LearningPanel /> : null}
       {tab === 'knowledge' ? <div className="h-full overflow-y-auto pr-1"><KnowledgePanel /></div> : null}
       </div>

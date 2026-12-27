@@ -23,6 +23,10 @@ pub const LOCKABLE: &[Feature] = &[
         label: "Operator Ladder",
     },
     Feature {
+        id: "advanced-alpha",
+        label: "Advanced alpha methods",
+    },
+    Feature {
         // Owner-only tools (issuing licences). Lock this out of every public release so the capability
         // is absent, not merely hidden — issuing is impossible in a locked build even with a key file.
         id: "owner",

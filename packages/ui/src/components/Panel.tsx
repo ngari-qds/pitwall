@@ -65,8 +65,8 @@ export function Panel({
   };
   const bodyId = useId();
   return (
-    <section className={cn('ah bg-s1', flat ? 'border border-border' : 'rounded shadow-card', className)}>
-      <div className="flex flex-wrap items-center gap-3 px-5 py-4">
+    <section className={cn('ah pw-panel min-w-0 bg-s1', flat ? 'border border-border' : 'rounded shadow-card', className)}>
+      <div className="pw-panel-heading flex flex-wrap items-center gap-3 px-5 py-4">
         <button
           type="button"
           className="ah-focus-ring group flex min-w-0 flex-1 items-center gap-3 text-left"
@@ -84,7 +84,7 @@ export function Panel({
         {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
       </div>
       {open ? (
-        <div id={bodyId} className={cn('border-t border-border px-5 py-4', bodyClassName)}>
+        <div id={bodyId} className={cn('pw-panel-body min-w-0 border-t border-border px-5 py-4', bodyClassName)}>
           {children}
         </div>
       ) : null}

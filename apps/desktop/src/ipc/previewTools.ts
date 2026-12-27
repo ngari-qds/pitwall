@@ -6,7 +6,9 @@
 import { PREVIEW_POOL } from './previewTemplates';
 import type { AlphaRow, Api, AuditedOperator, Frontier, FoundField, GeniusSnapshot, HarvestAction, HarvestItem, LadderSkipped, ManualTrial, MarketRecord, PowerPoolCandidate, PowerPoolTagged, RecordStat, Rung, RungItem, TrialJudged } from './types';
 
-type ToolsApi = Pick<Api, 'ladderRung' | 'ladderJudge' | 'operatorStanding' | 'yourRecord' | 'harvest' | 'harvestCorrelation' | 'untappedFields' | 'powerPool' | 'powerPoolReview' | 'osmosisFrontier' | 'geniusHistory'>;
+type ToolsApi = Pick<Api, 'ladderRung' | 'ladderJudge' | 'operatorStanding' | 'operatorQuarter' | 'operatorSubmissions' | 'refreshQuarterOperators' | 'yourRecord' | 'harvest' | 'harvestCorrelation' | 'untappedFields' | 'powerPool' | 'powerPoolReview' | 'osmosisFrontier' | 'geniusHistory'>;
+
+const previewNegation = (expression: string) => /^[\w.]+\(.*\)$/.test(expression) ? `-${expression}` : `-(${expression})`;
 
 /** Single-input operators as the preview's account lists them: name, category, how it takes a field. */
 const OPS: { name: string; category: string; build: (x: string, d: number, g: string) => string; windowed: boolean }[] = [
@@ -63,76 +65,14 @@ export function previewTools(gate: () => void, alphas: () => AlphaRow[], trials:
         ops = OPS.filter((o) => !usedThisQuarter.has(o.name));
         notes.push(`${ops.length} operator(s) not used yet in 2026Q4`);
       }
-      // Bred from your expression: fields swapped (slow ones get longer windows), operators renamed
-      // within the chosen set, no more expressions than the set has operators.
-      if (req.engineer && !req.wrap.length) {
-        const eng = req.engineer;
-        const original = eng.expression.trim();
-        if (!original || (original.match(/\(/g) ?? []).length !== (original.match(/\)/g) ?? []).length) return { rung: 0, items: [], skipped: [], operators: ops.map((o) => o.name), notes: [original ? 'your expression does not compile here: unbalanced brackets' : 'write the expression to breed from'] };
-        const own = PREVIEW_POOL.map((f) => f.id).filter((id) => new RegExp(`\\b${id}\\b`).test(original));
-        const from = own[0] ?? original.match(/\(([a-z]\w*)/)?.[1] ?? 'close';
-        const pool = (req.fields.length ? req.fields : PREVIEW_POOL.filter((f) => f.users === 0).map((f) => f.id)).filter((id) => id !== from && !own.includes(id));
-        const cap = eng.sample ? Math.min(500, Math.max(1, eng.sample)) : Math.max(1, ops.length);
-        // An explicit sample is not curated: candidates are shuffled and the first `cap` kept, so a
-        // sample of N is N drawn at random. The generation buffer stays a little wider than cap so
-        // enough survive dedup.
-        const breadth = cap;
-        const fieldKids = eng.fields
-          ? pool.map((to) => {
-              let e = original.replace(new RegExp(`\\b${from}\\b`, 'g'), to);
-              const notes = [`${from} → ${to}`];
-              if (eng.lookbacks && SLOW.test(to) && !SLOW.test(from)) {
-                const changed: string[] = [];
-                e = e.replace(/,\s*(\d+)\s*\)/g, (m, d) => (Number(d) < 63 ? (changed.push(`${d}→63`), ', 63)') : m));
-                if (changed.length) notes.push(`lookbacks ${changed.join(', ')} for slow data`);
-              }
-              return { e, notes };
-            })
-          : [];
-        const names = ops.map((o) => o.name);
-        const swapOp = (e: string, k: number) => {
-          const present = names.filter((n) => new RegExp(`\\b${n}\\(`).test(e));
-          const target = present[k % Math.max(1, present.length)] ?? e.match(/^(\w+)\(/)?.[1];
-          const choices = names.filter((n) => n !== target && (OPS.find((o) => o.name === n)?.windowed ?? false) === (OPS.find((o) => o.name === target)?.windowed ?? false));
-          const to = choices[(k * 7 + eng.seed) % Math.max(1, choices.length)];
-          return target && to ? { e: e.replace(new RegExp(`\\b${target}\\(`), `${to}(`), note: `${target} → ${to}` } : null;
-        };
-        const drafts: { e: string; notes: string[] }[] = [];
-        if (eng.mode === 'one') {
-          for (let i = 0; drafts.length < breadth * 2 && i < breadth * 2; i++) {
-            if (fieldKids[i]) drafts.push(fieldKids[i]);
-            const op = eng.operators ? swapOp(original, i) : null;
-            if (op) drafts.push({ e: op.e, notes: [op.note] });
-          }
-        } else {
-          const bases = fieldKids.length ? fieldKids : [{ e: original, notes: [] as string[] }];
-          for (let i = 0; i < breadth * 2; i++) {
-            const b = bases[i % bases.length];
-            const op = eng.operators ? swapOp(b.e, i) : null;
-            drafts.push(op ? { e: op.e, notes: [...b.notes, op.note] } : b);
-          }
-        }
-        // An explicit sample draws at random: shuffle the candidates (deterministically by seed) so
-        // the first `cap` kept are an unbiased N. Without a sample the default order is kept.
-        if (eng.sample) drafts.sort((a, b) => hash(a.e + eng.seed) - hash(b.e + eng.seed));
-        const items: RungItem[] = [];
-        for (const d of drafts) {
-          if (items.length >= cap || items.some((i) => i.expression === d.e) || d.e === original) continue;
-          items.push({ expression: d.e, operator: 'genetic', category: null, input: original, window: null, parent: null, canonicalHash: `h${Math.round(hash(d.e) * 1e9)}`, familyHash: 'fgenetic', structure: 'singleField', fields: PREVIEW_POOL.map((f) => f.id).filter((id) => new RegExp(`\\b${id}\\b`).test(d.e)), note: d.notes.join('; ') });
-        }
-        // Spread the simulation order across fields and operators (the sample itself is already random).
-        const bred = items.length;
-        items.sort((a, b) => hash(a.canonicalHash + eng.seed) - hash(b.canonicalHash + eng.seed));
-        const said = eng.sample
-          ? bred < eng.sample
-            ? `bred ${bred} from yours: no more could be made than that (you asked for ${eng.sample})`
-            : `${bred} bred from yours, drawn at random (you asked for ${eng.sample})`
-          : `bred ${bred} expression(s) from yours; at most ${cap}, as many as the chosen operators`;
-        return { rung: 0, items, skipped: [], operators: names, notes: [...notes, said] };
-      }
       const inputs = req.wrap.length
-        ? req.wrap.map((id) => ({ expression: trials().find((t) => t.id === id)?.expression ?? '', parent: id })).filter((i) => i.expression)
-        : req.fields.map((f) => ({ expression: f, parent: null as string | null }));
+        ? req.wrap.flatMap((id) => {
+          const trial = trials().find((t) => t.id === id);
+          if (!trial?.expression) return [];
+          const expression = (trial.sharpe ?? 0) < 0 ? previewNegation(trial.expression) : trial.expression;
+          return [{ expression, parent: id }];
+        })
+        : req.fields.map((field) => ({ expression: field, parent: null }));
       if (!inputs.length) notes.push(req.wrap.length ? 'none of these trials has an expression to wrap' : 'choose one or more fields to start from');
       const items: RungItem[] = [];
       const skipped: LadderSkipped[] = [...NOT_SINGLE];
@@ -189,7 +129,7 @@ export function previewTools(gate: () => void, alphas: () => AlphaRow[], trials:
         const s = sharpe == null ? null : Math.abs(sharpe);
         const f = fitness == null ? null : reversed ? -fitness : fitness;
         const expression = t?.expression ?? null;
-        const signedExpression = expression == null ? null : reversed ? (/^[\w.]+\(.*\)$/.test(expression) ? `-${expression}` : `-(${expression})`) : expression;
+        const signedExpression = expression == null ? null : reversed ? previewNegation(expression) : expression;
         const passesSigned = (s ?? 0) >= 1.25 && (f ?? 0) >= 1 && (t?.turnover ?? 0) <= 0.7;
         return { trialId: id, state: t?.state ?? 'unknown', expression, alphaId: t?.alphaId ?? null, sharpe, fitness, turnover: t?.turnover ?? null, passes: !fails.length && sharpe != null, unreliable, fails, repair, rank: null, meetsTarget: !unreliable && passesSigned && (s ?? 0) >= spec.targetSharpe && (f ?? 0) >= spec.targetFitness, reversed, signedExpression };
       });
@@ -198,6 +138,7 @@ export function previewTools(gate: () => void, alphas: () => AlphaRow[], trials:
       ranked.forEach((r, i) => (r.rank = i + 1));
       return rows.sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9));
     },
+    async refreshQuarterOperators() { gate(); },
     async operatorStanding() {
       gate();
       const audit = (o: (typeof OPS)[number], used: boolean): AuditedOperator => ({ name: o.name, category: o.category, regular: used ? 1 + Math.floor(hash(o.name) * 6) : 0, selection: o.name === 'rank' ? 2 : 0, combo: 0, scopes: o.name === 'rank' ? ['REGULAR', 'COMBO', 'SELECTION'] : ['REGULAR'] });
@@ -206,12 +147,36 @@ export function previewTools(gate: () => void, alphas: () => AlphaRow[], trials:
         primary: [{ name: 'rank', count: 31 }, { name: 'group_neutralize', count: 12 }, { name: 'ts_decay_linear', count: 7 }],
         secondary: [{ name: 'ts_mean', count: 18 }, { name: 'ts_delta', count: 15 }, { name: 'ts_zscore', count: 6 }],
         runnable: OPS.length,
-        audit: { quarter: '2026Q4', since: '2026-10-01', alphas: 6, used: OPS.filter((o) => usedThisQuarter.has(o.name)).map((o) => audit(o, true)), unused: OPS.filter((o) => !usedThisQuarter.has(o.name)).map((o) => audit(o, false)) },
+        unusedRunnable: OPS.filter((o) => !usedThisQuarter.has(o.name)).length,
+        audit: { quarter: '2026Q4', since: '2026-10-01', alphas: 6, unreadableAlphas: 0, syncedAt: Date.now(), complete: true, used: OPS.filter((o) => usedThisQuarter.has(o.name)).map((o) => audit(o, true)), unused: OPS.filter((o) => !usedThisQuarter.has(o.name)).map((o) => audit(o, false)) },
       };
+    },
+    async operatorQuarter(quarter) {
+      const { audit } = await this.operatorStanding();
+      if (quarter === audit.quarter) return audit;
+      const [year, season] = quarter.split('Q').map(Number);
+      return { ...audit, quarter, since: `${year}-${String((season - 1) * 3 + 1).padStart(2, '0')}-01`, alphas: 0,
+        used: [], unused: [], complete: false, syncedAt: null };
+    },
+    async operatorSubmissions(quarter, operator) {
+      gate();
+      return alphas().flatMap((alpha) => {
+        const date = alpha.dateSubmitted?.slice(0, 10);
+        if (!date || `${date.slice(0, 4)}Q${Math.ceil(Number(date.slice(5, 7)) / 3)}` !== quarter) return [];
+        const calls = (alpha.code ?? '').matchAll(/\b([a-z_][a-z_0-9]*)\s*\(/gi);
+        return [...calls].some(([, name]) => name === operator)
+          ? [{ alphaId: alpha.alphaId, date, parts: ['Regular' as const] }] : [];
+      });
     },
     async yourRecord(req) {
       gate();
-      const mine = alphas().filter((a) => (a.kind ?? 'REGULAR') === 'REGULAR' && (!req.submittedOnly || a.dateSubmitted) && (!req.region || a.region === req.region));
+      const mine = alphas().filter((a) => {
+        const date = a.dateSubmitted?.slice(0, 10);
+        return (a.kind ?? 'REGULAR') === (req.kind ?? 'REGULAR')
+          && (!req.submittedOnly || date) && (!req.region || a.region === req.region)
+          && (!req.submittedFrom || (date && date >= req.submittedFrom))
+          && (!req.submittedThrough || (date && date <= req.submittedThrough));
+      });
       const by = new Map<string, AlphaRow[]>();
       for (const a of mine) {
         const k = `${a.region} D${a.delay} ${a.universe}`;
@@ -229,6 +194,8 @@ export function previewTools(gate: () => void, alphas: () => AlphaRow[], trials:
           datasets: [stat('pv1', n, prior, os), stat('fundamental6', 3, prior, os), stat('analyst4', 2, prior, false)],
           categories: [stat('pv', n, prior, os), stat('fundamental', 3, prior, os)],
           outerOperators: [stat('rank', Math.ceil(n / 2), prior, os), stat('group_neutralize', 2, prior, os)],
+          operators: [{ ...stat('rank', n, prior, os), sampleIds: rows.slice(0, 12).map((a) => a.alphaId) }],
+          fields: [],
           crowding: [stat('1–5', 2, prior + 0.4, os), stat('6–50', 3, prior + 0.1, os), stat('over 500', n, prior - 0.2, os)],
           coverage: [stat('90% or more', n, prior + 0.2, os), stat('50–70%', 2, prior - 0.3, os)],
           fieldCount: [stat('2 fields', 2, prior + 0.25, os), stat('1 field', n, prior, os)],

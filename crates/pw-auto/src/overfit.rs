@@ -78,6 +78,8 @@ pub fn check(
                 days: s.days,
                 pnl: s.values,
                 os_start: os_start(id),
+                os_sharpe: None,
+                is_sharpe: None,
                 turnover: None,
                 investability_ratio: None,
             });

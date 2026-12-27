@@ -413,6 +413,15 @@ pub struct Alpha {
 }
 
 impl Alpha {
+    /// The operator count BRAIN returned for this regular alpha.
+    pub fn operator_count(&self) -> Option<u32> {
+        let read = |v: &Value| {
+            v.as_u64().and_then(|n| u32::try_from(n).ok()).or_else(|| v.as_str()?.parse().ok())
+        };
+        self.regular.as_ref().and_then(|c| c.extra.get("operatorCount")).and_then(read)
+            .or_else(|| self.extra.get("operatorCount").and_then(read))
+    }
+
     /// The out-of-sample start date (`os.startDate`), if BRAIN reported one.
     pub fn os_start_date(&self) -> Option<&str> {
         self.os.as_ref()?.get("startDate")?.as_str()
@@ -541,6 +550,52 @@ impl AlphaQuery {
     }
 }
 
+/// Account-visible competition fields used by Pitwall. BRAIN also returns leaderboard identities.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Competition {
+    pub id: String,
+    pub name: String,
+    pub start_date: Option<chrono::DateTime<chrono::FixedOffset>>,
+    pub end_date: Option<chrono::DateTime<chrono::FixedOffset>>,
+    pub status: Option<String>,
+    pub scoring: Option<String>,
+    pub submissions: Option<bool>,
+    pub team_based: Option<bool>,
+}
+
+impl Competition {
+    pub fn active_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.start_date.is_some_and(|date| date <= now) && self.end_date.is_some_and(|date| now <= date)
+    }
+
+    /// These events score ordinary Alpha submissions after BRAIN verifies an Alpha's event match.
+    pub fn accepts_alpha(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.active_at(now)
+            && self.status.as_deref() == Some("ACCEPTED")
+            && self.scoring.as_deref() == Some("PERFORMANCE")
+            && self.submissions == Some(false)
+            && self.team_based == Some(false)
+    }
+
+    pub fn matches_alpha(&self, checks: &[Check]) -> bool {
+        checks.iter().any(|check| {
+            check.name == "MATCHES_COMPETITION"
+                && check.passed() == Some(true)
+                && check
+                    .extra
+                    .get("competitions")
+                    .and_then(Value::as_array)
+                    .or_else(|| check.extra.get("matched").and_then(Value::as_array))
+                    .is_some_and(|matches| {
+                        matches
+                            .iter()
+                            .any(|event| event.get("id").and_then(Value::as_str) == Some(self.id.as_str()))
+                    })
+        })
+    }
+}
+
 /// One page of a paginated list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Page<T> {
@@ -553,6 +608,33 @@ pub struct Page<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn competition_requires_active_accepted_individual_entry_and_exact_pass() {
+        let mut event: Competition = serde_json::from_value(serde_json::json!({
+            "id": "EVENT", "name": "Research event", "status": "ACCEPTED", "scoring": "PERFORMANCE",
+            "startDate": "2026-12-07T00:00:00-05:00", "endDate": "2026-12-31T23:59:59-05:00",
+            "submissions": false, "teamBased": false
+        }))
+        .unwrap();
+        let now = "2026-12-15T20:00:00Z".parse().unwrap();
+        assert!(event.accepts_alpha(now));
+        assert!(!event.accepts_alpha("2027-01-02T00:00:00Z".parse().unwrap()));
+        event.submissions = Some(true);
+        assert!(!event.accepts_alpha(now));
+
+        let check = |result: &str, field: &str, id: &str| -> Check {
+            serde_json::from_value(serde_json::json!({
+                "name": "MATCHES_COMPETITION", "result": result, (field): [{"id": id}]
+            }))
+            .unwrap()
+        };
+        assert!(event.matches_alpha(&[check("PASS", "competitions", "EVENT")]));
+        assert!(event.matches_alpha(&[check("PASS", "matched", "EVENT")]));
+        assert!(!event.matches_alpha(&[check("PENDING", "competitions", "EVENT")]));
+        assert!(!event.matches_alpha(&[check("PASS", "competitions", "EVENT2")]));
+        assert!(!event.matches_alpha(&[check("PASS", "unmatched", "EVENT")]));
+    }
 
     #[test]
     fn request_serialises_like_the_brain_examples() {

@@ -270,7 +270,7 @@ pub async fn generate_for_bench(
             "delay": settings.delay,
             "universe": settings.universe,
             "avoid": "the worked example's mechanism and helpers; ranks of one field's level alone",
-            "invent": "each draft its own NumPy operation, written as a helper of its own",
+            "invent": "Use one signal transform and at most two fields. Prefer a change, mean, spread or guarded ratio with one rank or z-score. Keep helper code short.",
         });
         match crew.draft_python(&facts).await {
             Ok(drafts) => {

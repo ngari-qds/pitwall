@@ -105,3 +105,19 @@ export function AllocationBars({ r, current }: { r: OsmosisMethodResult; current
     </div>
   );
 }
+
+export function ContributionTable({ result }: { result: OsmosisMethodResult }) {
+  const evidence = result.contribution;
+  return <div className="grid gap-1">
+    <h3 className="text-sm text-hi">Out-of-sample contribution</h3>
+    {!evidence?.rows.length ? <p className="text-xs text-lo">Requires two allocated alphas with known out-of-sample start dates and at least 63 shared daily observations.</p> : <>
+      <p className="text-xs text-lo">{evidence.commonOsDays} shared out-of-sample days. The deltas compare this allocation with removing each alpha and redistributing its points proportionally. Positive Sharpe and negative drawdown deltas are favorable.</p>
+      <div className="overflow-x-auto"><table className="w-full text-left text-xs">
+        <thead><tr>{['Alpha', 'Sharpe Δ', 'Drawdown Δ', 'Concentration Δ', '63-day wins'].map((label) => <th key={label} scope="col" className="p-1">{label}</th>)}</tr></thead>
+        <tbody>{evidence.rows.map((row) => <tr key={row.alphaId} className="border-t border-border font-data">
+          <th scope="row" className="p-1 font-normal">{row.alphaId}</th><td className="p-1">{num(row.sharpeDelta)}</td><td className="p-1">{num(row.drawdownDelta)}</td><td className="p-1">{num(row.concentrationDelta, 3)}</td><td className="p-1">{row.positiveWindows}/{row.windows}</td>
+        </tr>)}</tbody>
+      </table></div>
+    </>}
+  </div>;
+}

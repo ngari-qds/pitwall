@@ -10,7 +10,7 @@
 //! out of sample; coverage under 50% worst; two fields beat one) with your own evidence, and feeds
 //! the Untapped Fields ranking.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use pw_store::Store;
 use pw_store::alphas::AlphaFilter;
@@ -24,11 +24,14 @@ pub const SHRINK: f64 = 5.0;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RecordRequest {
+    pub kind: Option<String>,
     pub region: Option<String>,
     pub delay: Option<u8>,
     pub universe: Option<String>,
     /// Alphas created on or after this day (`YYYY-MM-DD`).
     pub since: Option<String>,
+    pub submitted_from: Option<String>,
+    pub submitted_through: Option<String>,
     /// Only submitted alphas (the default); otherwise every regular alpha with figures.
     pub submitted_only: bool,
 }
@@ -36,10 +39,13 @@ pub struct RecordRequest {
 impl Default for RecordRequest {
     fn default() -> Self {
         Self {
+            kind: None,
             region: None,
             delay: None,
             universe: None,
             since: None,
+            submitted_from: None,
+            submitted_through: None,
             submitted_only: true,
         }
     }
@@ -57,6 +63,7 @@ pub struct Stat {
     pub n_os: u32,
     /// For ranking: shrunk toward the market's average, out-of-sample counted in.
     pub score: f64,
+    pub sample_ids: Vec<String>,
 }
 
 /// One market's record.
@@ -79,6 +86,8 @@ pub struct MarketRecord {
     pub categories: Vec<Stat>,
     /// The outermost operator of the alpha's last statement (after a minus).
     pub outer_operators: Vec<Stat>,
+    pub operators: Vec<Stat>,
+    pub fields: Vec<Stat>,
     /// The fewest researchers using any of its fields.
     pub crowding: Vec<Stat>,
     /// The lowest coverage of its fields.
@@ -111,6 +120,7 @@ pub struct Record {
 }
 
 struct Row {
+    alpha_id: String,
     sharpe: Option<f64>,
     fitness: Option<f64>,
     os: Option<f64>,
@@ -160,6 +170,7 @@ fn stats(rows: &[Row], group: &str, prior: f64) -> Vec<Stat> {
                 os_sharpe: os,
                 n_os,
                 score,
+                sample_ids: rs.iter().take(12).map(|r| r.alpha_id.clone()).collect(),
             }
         })
         .collect();
@@ -227,22 +238,32 @@ pub fn outer_operator(code: &str) -> Option<String> {
 
 /// Your record, by market.
 pub fn record(store: &Store, req: &RecordRequest) -> pw_store::Result<Record> {
-    let alphas = store.alphas(&AlphaFilter {
-        kind: Some("REGULAR".into()),
+    const LIMIT: u32 = 10_000;
+    let (kind, cohort) = match req.kind.as_deref() {
+        None | Some("REGULAR") => ("REGULAR", "regular alphas"),
+        Some("SUPER") => ("SUPER", "SuperAlphas"),
+        Some(_) => return Err(pw_store::StoreError::Invalid("Choose regular alphas or SuperAlphas".into())),
+    };
+    let filter = AlphaFilter {
+        kind: Some(kind.into()),
         region: req.region.clone(),
         delay: req.delay.map(i64::from),
         universe: req.universe.clone(),
-        limit: Some(20_000),
+        submitted_only: req.submitted_only,
+        submitted_from: req.submitted_from.clone(),
+        submitted_through: req.submitted_through.clone(),
+        limit: Some(LIMIT),
         ..AlphaFilter::default()
-    })?;
+    };
+    let alphas = store.alphas(&filter)?;
+    let limited = alphas.len() == LIMIT as usize && !store.alphas(&AlphaFilter {
+        offset: Some(LIMIT), limit: Some(1), ..filter
+    })?.is_empty();
     // Each market's fields, loaded once.
-    let mut fields: HashMap<ScopeKey, HashMap<String, PoolField>> = HashMap::new();
+    let mut fields: HashMap<ScopeKey, (HashMap<String, PoolField>, BTreeSet<String>)> = HashMap::new();
     let mut markets: BTreeMap<(String, String, u8, String), Vec<Row>> = BTreeMap::new();
     let mut left_out = 0;
     for row in alphas {
-        if req.submitted_only && row.date_submitted.is_none() {
-            continue;
-        }
         if let Some(since) = &req.since
             && row
                 .date_created
@@ -251,7 +272,7 @@ pub fn record(store: &Store, req: &RecordRequest) -> pw_store::Result<Record> {
         {
             continue;
         }
-        let (Some(code), Some(is)) = (row.code.as_deref(), row.is.as_ref()) else {
+        let Some(is) = row.is.as_ref() else {
             left_out += 1;
             continue;
         };
@@ -264,16 +285,32 @@ pub fn record(store: &Store, req: &RecordRequest) -> pw_store::Result<Record> {
             continue;
         };
         let scope = ScopeKey::new(&s.instrument_type, &s.region, s.delay, &s.universe);
-        let known = fields.entry(scope.clone()).or_insert_with(|| {
-            store
+        let (known, names) = fields.entry(scope.clone()).or_insert_with(|| {
+            let known: HashMap<_, _> = store
                 .field_pool(&scope)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|f| (f.id.clone(), f))
-                .collect()
+                .collect();
+            let names = known.keys().cloned().collect();
+            (known, names)
         });
-        let names: std::collections::BTreeSet<String> = known.keys().cloned().collect();
-        let (_, used) = pw_store::intel::operators_and_fields(code, &names);
+        let programs: Vec<_> = if kind == "SUPER" {
+            [row.selection.as_deref(), row.combo.as_deref()].into_iter().flatten().collect()
+        } else {
+            row.code.as_deref().into_iter().collect()
+        };
+        if programs.is_empty() {
+            left_out += 1;
+            continue;
+        }
+        let mut operators = BTreeSet::new();
+        let mut used = BTreeSet::new();
+        for program in &programs {
+            let (ops, fields) = pw_store::intel::operators_and_fields(program, names);
+            operators.extend(ops);
+            used.extend(fields);
+        }
         let used: Vec<&PoolField> = used
             .iter()
             .filter_map(|f| known.get(f))
@@ -285,7 +322,9 @@ pub fn record(store: &Store, req: &RecordRequest) -> pw_store::Result<Record> {
             ("decay", decay_band(s.decay)),
             ("truncation", truncation_band(s.truncation)),
         ];
+        keys.extend(operators.into_iter().map(|op| ("operator", op)));
         for f in &used {
+            keys.push(("field", f.id.clone()));
             if let Some(d) = &f.dataset_id {
                 keys.push(("dataset", d.clone()));
             }
@@ -295,7 +334,7 @@ pub fn record(store: &Store, req: &RecordRequest) -> pw_store::Result<Record> {
         }
         keys.sort();
         keys.dedup();
-        if let Some(op) = outer_operator(code) {
+        for op in programs.iter().filter_map(|program| outer_operator(program)).collect::<BTreeSet<_>>() {
             keys.push(("outer", op));
         }
         if !used.is_empty() {
@@ -332,6 +371,7 @@ pub fn record(store: &Store, req: &RecordRequest) -> pw_store::Result<Record> {
             ))
             .or_default()
             .push(Row {
+                alpha_id: row.alpha_id,
                 sharpe: is.sharpe,
                 fitness: is.fitness,
                 os,
@@ -355,6 +395,8 @@ pub fn record(store: &Store, req: &RecordRequest) -> pw_store::Result<Record> {
             datasets: stats(&rows, "dataset", prior),
             categories: stats(&rows, "category", prior),
             outer_operators: stats(&rows, "outer", prior),
+            operators: stats(&rows, "operator", prior).into_iter().take(100).collect(),
+            fields: stats(&rows, "field", prior).into_iter().take(100).collect(),
             crowding: stats(&rows, "crowding", prior),
             coverage: stats(&rows, "coverage", prior),
             field_count: stats(&rows, "fields", prior),
@@ -367,11 +409,14 @@ pub fn record(store: &Store, req: &RecordRequest) -> pw_store::Result<Record> {
     }
     out.sort_by(|a, b| b.alphas.cmp(&a.alphas).then_with(|| a.market.cmp(&b.market)));
     let mut notes = Vec::new();
+    if limited {
+        notes.push(format!("Showing the newest {LIMIT} matching {cohort}. Narrow the date range or market for a complete cohort."));
+    }
     if out.is_empty() {
         notes.push(if req.submitted_only {
-            "no submitted regular alphas with settings and figures yet: fetch your alphas on the Data screen, or include unsubmitted ones".into()
+            format!("No submitted {cohort} with settings and figures yet.")
         } else {
-            "no regular alphas with settings and figures yet: fetch your alphas on the Data screen".into()
+            format!("No {cohort} with settings and figures yet.")
         });
     }
     Ok(Record {
@@ -406,6 +451,7 @@ mod tests {
     #[test]
     fn small_groups_are_pulled_toward_the_average() {
         let row = |f: f64, os: Option<f64>, v: &str| Row {
+            alpha_id: format!("{v}-{f}"),
             sharpe: Some(f),
             fitness: Some(f),
             os,

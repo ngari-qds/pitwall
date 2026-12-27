@@ -10,9 +10,75 @@
 html, body, #root { height: 100%; }
 body { overflow: hidden; }
 
+@layer components {
+  .pw-terminal {
+    background-color: color-mix(in srgb, var(--c-base) 80%, var(--c-surface-2));
+  }
+  .pw-terminal .pw-page-header {
+    padding: 0.65rem 0.85rem;
+    border: 1px solid var(--c-border);
+    border-left: 2px solid var(--c-accent);
+    border-radius: var(--radius-md);
+    background: var(--c-surface-1);
+  }
+  .pw-terminal .pw-page-header h1 { font-size: 1.6rem; text-transform: none; }
+  .pw-terminal .pw-section-heading :is(h2, h3) { font-size: 1.25rem; text-transform: none; }
+  .pw-terminal .pw-section-heading .ah-accent-rule { display: none; }
+  .pw-terminal .pw-tabs {
+    gap: 0.25rem;
+    border: 1px solid var(--c-border);
+    border-radius: var(--radius-md);
+    padding: 0.25rem;
+    background: var(--c-surface-1);
+  }
+  .pw-terminal .pw-tabs > [role='tab'] {
+    margin: 0;
+    padding: 0.45rem 0.6rem;
+    border-bottom-width: 0;
+    border-radius: var(--radius-sm);
+    gap: 0.4rem;
+    font-size: 0.78rem;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+  .pw-terminal .pw-tabs > [role='tab']:hover { background: var(--c-surface-2); }
+  .pw-terminal .pw-tabs > [aria-selected='true'] {
+    background: rgb(var(--twc-accent) / 0.12);
+    box-shadow: inset 0 -2px var(--c-accent);
+  }
+  .pw-terminal .pw-steps {
+    border: 1px solid var(--c-border);
+    border-radius: var(--radius-md);
+    padding: 0.2rem;
+    background: var(--c-surface-1);
+  }
+  .pw-terminal .pw-steps button { gap: 0.45rem; padding: 0.35rem 0.45rem; }
+  .pw-terminal .pw-steps button > span:first-child { height: 1.2rem; width: 1.2rem; }
+  .pw-terminal .pw-steps button > span:last-child > span:first-child { text-transform: none; letter-spacing: 0; }
+  .pw-terminal .pw-card:where(.p-4, .p-5) { padding: 0.8rem; }
+  .pw-terminal .pw-card:where(.p-6) { padding: 1rem; }
+  .pw-terminal :is(.pw-card, .pw-panel, .pw-stat) { border-radius: var(--radius-md); }
+  .pw-terminal .pw-panel-heading { padding: 0.6rem 0.8rem; }
+  .pw-terminal .pw-panel-body { padding: 0.7rem 0.8rem; }
+  .pw-terminal .pw-stat { padding: 0.75rem; }
+  .pw-terminal .ah-field:not(textarea) { height: 2rem; }
+  .pw-terminal :where(table) { font-variant-numeric: tabular-nums; }
+  .pw-terminal :where(thead) { background: var(--c-surface-2); }
+  .pw-terminal :where(thead th) { color: var(--c-text-md); }
+  .pw-terminal :where(tbody tr:hover:not([aria-hidden])) { background-color: rgb(var(--twc-accent) / 0.045); }
+}
+
 /* A screen's single-column grid never grows past the window: its column is the width there is,
    so a long line wraps or truncates inside it instead of pushing the page sideways. */
 main > div > div.grid:not([class*='grid-cols']),
 main > div > div > div.grid:not([class*='grid-cols']) {
   grid-template-columns: minmax(0, 1fr);
+}
+@keyframes pw-nav-enter {
+  from { opacity: 0; transform: translateX(-0.25rem); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pw-nav-flyout { animation: pw-nav-enter 115ms ease-out both; }
 }

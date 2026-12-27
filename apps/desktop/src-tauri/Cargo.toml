@@ -18,6 +18,7 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+chrono = { workspace = true }
 pw-ai = { workspace = true }
 pw-auto = { workspace = true }
 pw-brain = { workspace = true }
@@ -25,7 +26,6 @@ pw-fx = { workspace = true }
 pw-pyalpha = { workspace = true }
 pw-quant = { workspace = true }
 pw-governor = { workspace = true }
-pw-music = { workspace = true }
 pw-license = { workspace = true }
 reqwest = { workspace = true }
 base64 = { workspace = true }

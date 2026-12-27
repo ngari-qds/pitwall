@@ -161,6 +161,8 @@ export interface AlphaFilter {
   /** RED, YELLOW, GREEN, BLUE, PURPLE, or NONE for alphas without one. */
   color?: string | null;
   nameContains?: string | null;
+  submittedFrom?: string | null;
+  submittedThrough?: string | null;
   ids?: string[] | null;
   order?: AlphaOrder;
   limit?: number | null;
@@ -912,7 +914,7 @@ export interface TemplateView {
 
 export type TemplateFill =
   | { mode: 'manual'; values: Record<string, string[]> }
-  | { mode: 'auto'; strategy: DataStrategy; categories: string[]; datasets: string[]; fields?: string[]; datasetGroups?: boolean; rules?: FieldRules };
+  | { mode: 'auto'; strategy: DataStrategy; categories: string[]; datasets: string[]; fields?: string[]; datasetGroups?: boolean; rules?: FieldRules; slotData?: Record<string, Pick<DataChoice, 'categories' | 'datasets' | 'fields'> & { kinds?: string[] }> };
 
 export interface TemplateFillRequest {
   templateId: string;
@@ -1571,6 +1573,7 @@ export interface OsmosisConstraints {
 
 export interface OsmosisOptions {
   constraints: OsmosisConstraints;
+  novemberReview?: boolean;
   methods: OsmosisMethod[];
   maxChange: number;
   /** Allocate to the scope's SuperAlphas too (off: regular alphas only). */
@@ -1647,9 +1650,14 @@ export interface OsmosisMethodResult {
   moved: number | null;
   /** Mean absolute pairwise correlation of the allocated alphas' daily PnL (lower is more diverse); null with fewer than two or too little history. */
   innerCorrelation: number | null;
+  contribution?: {
+    commonOsDays: number;
+    rows: { alphaId: string; sharpeDelta: number; drawdownDelta: number; concentrationDelta: number; positiveWindows: number; windows: number }[];
+  } | null;
 }
 
 export interface OsmosisComparison {
+  novemberScreen?: { screened: number; eligible: number; eligibleMissingPnl: number; weak: number; missingMetrics: number } | null;
   scope: CatalogScope;
   label: string;
   alphas: OsmosisAlpha[];
@@ -1658,6 +1666,8 @@ export interface OsmosisComparison {
   recommended: number | null;
   why: string[];
   currentTotal: number;
+  currentInnerCorrelation?: number | null;
+  currentRecentSharpe?: number | null;
   nextLock: string;
 }
 
@@ -1675,20 +1685,20 @@ export interface OsmosisPlan {
   allocations: { alphaId: string; points: number; previous: number }[];
   metrics: { sharpe?: number; testSharpe?: number | null; recentSharpe?: number | null; moved?: number; limitedBy?: number | null; why?: string[] };
   status: 'draft' | 'applied' | 'superseded';
+  review?: { completedWrites: number; interruptedWrite: boolean; verified: boolean } | null;
   appliedAt: number | null;
   createdAt: number;
   updatedAt: number;
 }
 
-/**
- * Applying a plan works the way Osmosis does: the scope's points are re-read from BRAIN, every alpha
- * holding points is set to None first, then each alpha in the plan is set to its points.
- */
+/** The reviewed point differences and the result of applying and verifying them. */
 export interface OsmosisApplyReport {
+  verified?: boolean;
+  completedWrites?: number;
   dryRun: boolean;
-  /** Whether the scope's points were re-read from BRAIN just before (else the mirror's were used). */
+  /** Whether the scope's points were re-read from BRAIN before calculating the diff. */
   refreshed: boolean;
-  /** Every alpha in the scope holding points now: each is set to None first. */
+  /** Every alpha holding points at the time of review. */
   holding: [string, number][];
   /** [alpha, points now, points in the plan] for every alpha whose points change. */
   changes: [string, number, number][];
@@ -1699,8 +1709,7 @@ export interface OsmosisApplyReport {
   set: number;
   patched: number;
   failed: [string, string][];
-  /** [planned alpha, the alpha that took its points instead, points]: an alpha that would not take
-   * its allocation had its points given to the next eligible alpha rather than wasted. */
+  /** Reserved for older reports. */
   substituted: [string, string, number][];
   /** Points the scope holds afterwards (in a dry run: would hold). */
   totalAfter: number;
@@ -1779,6 +1788,7 @@ export type SyncJob =
   | { job: 'access' }
   /** Your account's own figures from BRAIN: pyramid counts and multipliers, daily simulations (the streak) and submissions, your Genius level. */
   | { job: 'account' }
+  | { job: 'keeperCorrelations'; alphaIds: string[] }
   | { job: 'catalog'; scopes: CatalogScope[]; fields: boolean; mode: CatalogMode; datasets: string[]; /** Fetch every universe separately instead of sharing a dataset's fields across universes. */ exact?: boolean }
   | { job: 'alphas'; full: boolean; scope: AlphaScope; set?: AlphaSet; filter?: AlphaFetchFilter; /** Do not fetch daily PnL for live submitted alphas. */ skipPnl?: boolean }
   | {
@@ -1974,110 +1984,6 @@ export interface PyTranslation {
   aiError: string | null;
 }
 
-/** Spotify, as a remote for the Spotify app you run: whether a Client ID is set and an account connected. */
-export interface MusicStatus {
-  clientId: string | null;
-  connected: boolean;
-  /** The Spotify account's display name, once read. */
-  user: string | null;
-  /** What to register as your Spotify app's redirect URI. */
-  redirectUri: string;
-}
-
-export interface MusicTrack {
-  name: string;
-  artists: string[];
-  album: string | null;
-  art: string | null;
-  uri: string | null;
-  url: string | null;
-  durationMs: number;
-}
-
-export interface MusicDevice {
-  id: string | null;
-  name: string;
-  kind: string;
-  active: boolean;
-  volume: number | null;
-  fixedVolume: boolean;
-}
-
-export interface MusicPlayer {
-  playing: boolean;
-  progressMs: number;
-  track: MusicTrack | null;
-  device: MusicDevice | null;
-  shuffle: boolean;
-  repeat: 'off' | 'context' | 'track';
-  context: string | null;
-}
-
-export interface MusicPlaylist {
-  id: string;
-  name: string;
-  uri: string;
-  tracks: number;
-  image: string | null;
-  owner: string | null;
-}
-
-export type MusicControl =
-  | { action: 'play' }
-  | { action: 'pause' }
-  | { action: 'next' }
-  | { action: 'previous' }
-  | { action: 'volume'; percent: number }
-  | { action: 'shuffle'; on: boolean }
-  | { action: 'repeat'; mode: 'off' | 'context' | 'track' }
-  | { action: 'seek'; ms: number }
-  | { action: 'transfer'; device: string }
-  | { action: 'playContext'; uri: string; device?: string | null }
-  | { action: 'playTracks'; uris: string[]; device?: string | null };
-
-export interface MusicAlbum {
-  name: string;
-  artists: string[];
-  uri: string;
-  image: string | null;
-  year: string | null;
-}
-
-/** What a Spotify search found (ten of each). */
-export interface MusicSearchResults {
-  tracks: MusicTrack[];
-  albums: MusicAlbum[];
-  playlists: MusicPlaylist[];
-}
-
-/** An internet radio station the window can play (https, no HLS). */
-export interface RadioStation {
-  id: string;
-  name: string;
-  url: string;
-  homepage: string | null;
-  favicon: string | null;
-  tags: string[];
-  country: string | null;
-  codec: string;
-  bitrate: number;
-  listeners: number;
-}
-
-/** A full track on Audius the window can play. */
-export interface FreeTrack {
-  id: string;
-  title: string;
-  artist: string;
-  art: string | null;
-  durationS: number;
-  genre: string | null;
-  mood: string | null;
-  plays: number;
-  streamUrl: string;
-  pageUrl: string | null;
-}
-
 /** A field (or a whole dataset) treated as another type than the listings say. */
 export interface KindCorrection {
   /** `field:<id>` or `dataset:<id>`. */
@@ -2118,7 +2024,7 @@ export interface DecorrelateVariant {
   /** Settings of its own, for a variant that changes the settings rather than the code. */
   settings?: SimSettings;
   /** How it was made: `rewrite`, `wrap`, `settings` or `genetic`. */
-  method: 'rewrite' | 'wrap' | 'settings' | 'genetic';
+  method: 'rewrite' | 'wrap' | 'settings' | 'genetic' | 'field';
 }
 
 /** An operator that can take a site's place. */
@@ -2174,6 +2080,7 @@ export interface DecorrelatePlan {
   original: DecorrelateOriginal;
   variants: DecorrelateVariant[];
   anatomy: Anatomy;
+  replacementKinds?: ('MATRIX' | 'VECTOR')[];
   /** The field the rewrites pair the alpha with. */
   field: string | null;
 }
@@ -2197,6 +2104,7 @@ export interface DecorrelateRow {
   failedChecks?: string[];
   openChecks?: string[];
   rhoOriginal: number | null;
+  pnlDependence?: { observations: number; spearman: number | null; recentPearson: number | null; jointLossRate: number } | null;
   maxLiveRho: number | null;
   maxLiveWith: string | null;
   needsPnl: boolean;
@@ -2533,6 +2441,44 @@ export interface JobView {
   batch: string;
 }
 
+export interface ExperimentSummary {
+  id: string;
+  title: string;
+  attempts: number;
+  done: number;
+  failed: number;
+  uniqueRequests: number;
+  families: number;
+  bestIsSharpe: number | null;
+  updatedAt: number;
+}
+
+export interface ExperimentTrial {
+  id: string;
+  alphaId: string | null;
+  expression: string;
+  settings: Partial<SimSettings>;
+  fields: string[];
+  origin: string;
+  state: string;
+  hypothesis: string | null;
+  isSharpe: number | null;
+  parentTrialId?: string | null;
+  specVersion?: number | null;
+  stage?: string | null;
+  rejectGate?: string | null;
+  osSharpe: number | null;
+  fitness: number | null;
+  error: { message?: string } | null;
+  updatedAt: number;
+}
+
+export interface ExperimentView {
+  feedback?: string | null;
+  summary: ExperimentSummary;
+  trials: ExperimentTrial[];
+}
+
 export interface ManualTrial {
   id: string;
   kind: AlphaKind;
@@ -2557,6 +2503,9 @@ export interface ManualTrial {
   source?: SimSource;
   /** The campaign that ran it. */
   campaign?: string | null;
+  campaignId?: string | null;
+  experimentId?: string | null;
+  processPaused?: boolean;
   /** The hypothesis it is filed under. */
   hypothesis?: string | null;
 }
@@ -2584,10 +2533,29 @@ export interface QueueOverview {
   concurrency: Concurrency;
   /** Every simulation waiting or with BRAIN now, whatever started it. */
   active: ManualTrial[];
+  processes: SimulationProcess[];
   /** Simulations by where they came from. */
   sources: SourceCount[];
   /** New simulations wait until then (ms) after running ones were stopped. */
   sendsHeldUntil?: number | null;
+}
+
+export interface SimulationProcess {
+  id: string;
+  source: SimSource;
+  experimentId?: string | null;
+  campaignId?: string | null;
+  campaign?: string | null;
+  label?: string | null;
+  scope?: string | null;
+  updatedAt?: number;
+  processStopped?: boolean;
+  processPaused: boolean;
+  waiting: number;
+  running: number;
+  done: number;
+  failed: number;
+  cancelled: number;
 }
 
 /** An SPC prompt as kept (the competition: a thesis an LLM turns into a long/short equity portfolio). */
@@ -2664,6 +2632,18 @@ export interface SpcView {
   stability?: number | null;
   /** Right after the Engineer wrote it: what the reviewer pass changed. */
   reviewed?: string[] | null;
+  design?: { constraints: Record<string, unknown>[]; feasibility: string } | null;
+}
+
+export interface SpcRunRecord {
+  id: string;
+  createdAt: number;
+  provider: string | null;
+  modelVersion: string | null;
+  searched: boolean | null;
+  searches: number | null;
+  problems: string[];
+  currentPrompt: boolean;
 }
 
 export interface SpcCoverage {
@@ -2679,6 +2659,40 @@ export interface SpcCoverage {
   short: string[];
 }
 
+export interface ResearchModel {
+  provider: string;
+  model: string;
+  canSearch: boolean;
+  isDefault: boolean;
+}
+
+export interface PublicResearch {
+  provider: string;
+  model: string;
+  searches: number;
+  report: { summary: string; gaps: string; sources: { url: string; title: string; finding: string }[] };
+}
+
+export interface PublicPage {
+  url: string;
+  title: string;
+  text: string;
+  links: string[];
+  via: string;
+}
+
+export type CommunityKind = 'question' | 'tip' | 'idea' | 'discussion' | 'feedback';
+export interface CommunityDraft {
+  id: string;
+  kind: CommunityKind;
+  title: string;
+  body: string;
+  updatedAt: number;
+}
+export type CommunityEdit =
+  | { type: 'save'; id: string | null; kind: CommunityKind; title: string; body: string }
+  | { type: 'delete'; id: string };
+
 export interface SpcOverview {
   prompts: SpcView[];
   coverage: SpcCoverage;
@@ -2689,8 +2703,21 @@ export interface SpcOverview {
   models: string[];
   /** Whether the AI Engineer's provider can search the web for a run. */
   canSearch: boolean;
+  executionModels: ResearchModel[];
   /** Whether an OpenFIGI API key is kept (faster listing checks). */
   openfigiKey: boolean;
+}
+
+export interface SpcRemoteCoverage {
+  reviewed: number;
+  usableSamples: number;
+  legacySamples: number;
+  legacyActive: number;
+  missingSamples: number;
+  unrecognizedSamples: number;
+  uniqueInstruments: number;
+  unclassifiedInstruments: number;
+  segments: Record<string, number>;
 }
 
 export interface SpcPromptDraft {
@@ -3395,6 +3422,21 @@ export interface TransferDataset {
   shared: string[];
 }
 
+export type FieldMatrixCell = Pick<ScopeField, 'kind' | 'datasetId' | 'coverage' | 'userCount' | 'alphaCount' | 'valueScore'> & {
+  dateCoverage: number | null;
+};
+
+export interface FieldMatrix {
+  rows: { id: string; markets: (FieldMatrixCell | null)[] }[];
+  total: number;
+}
+
+export interface FieldSet {
+  name: string;
+  scopes: CatalogScope[];
+  fields: string[];
+}
+
 export interface TransferStudy {
   from: string;
   to: string;
@@ -3447,26 +3489,9 @@ export interface RungRequest {
   spec: LadderSpec;
   rung: number;
   /** Rung 0 bred from your own expression instead of built from fields (`fields` are then the ones to swap in; none: every field the rule lets in). */
-  engineer?: LadderEngineer | null;
 }
 
 /** Genetic engineering of your own expression as the Ladder's rung 0: no more expressions than the chosen operators number. */
-export interface LadderEngineer {
-  expression: string;
-  /** Swap its data field(s) for others. */
-  fields: boolean;
-  /** Replace its operators by others of the chosen set that fit. */
-  operators: boolean;
-  /** Set its lookbacks by each new field's cadence (sparse data gets longer windows). */
-  lookbacks: boolean;
-  mode: 'one' | 'all';
-  sameFamily: boolean;
-  seed: number;
-  /** How many to breed, drawn at random from a wider pool (at most 500); null: as many as the chosen operators. */
-  sample?: number | null;
-  /** Replace only these operators of the expression (by name); empty: every operator in it. */
-  onlyOps?: string[];
-}
 
 export interface RungItem {
   expression: string;
@@ -3497,6 +3522,7 @@ export interface Rung {
 }
 
 export interface TrialJudged {
+  selfCorrelation?: number | null;
   trialId: string;
   state: string;
   expression: string | null;
@@ -3549,6 +3575,9 @@ export interface OperatorAudit {
   quarter: string;
   since: string;
   alphas: number;
+  unreadableAlphas: number;
+  syncedAt: number | null;
+  complete: boolean;
   used: AuditedOperator[];
   unused: AuditedOperator[];
 }
@@ -3559,14 +3588,24 @@ export interface OperatorStanding {
   secondary: OperatorUse[];
   /** Operators a ladder can run here. */
   runnable: number;
+  unusedRunnable: number;
   audit: OperatorAudit;
 }
 
+export interface OperatorSubmission {
+  alphaId: string;
+  date: string;
+  parts: ('Regular' | 'Selection' | 'Combo')[];
+}
+
 export interface RecordRequest {
+  kind?: 'REGULAR' | 'SUPER';
   region?: string | null;
   delay?: number | null;
   universe?: string | null;
   since?: string | null;
+  submittedFrom?: string | null;
+  submittedThrough?: string | null;
   submittedOnly: boolean;
 }
 
@@ -3578,6 +3617,7 @@ export interface RecordStat {
   osSharpe: number | null;
   nOs: number;
   score: number;
+  sampleIds?: string[];
 }
 
 export interface MarketRecord {
@@ -3595,6 +3635,8 @@ export interface MarketRecord {
   datasets: RecordStat[];
   categories: RecordStat[];
   outerOperators: RecordStat[];
+  operators: RecordStat[];
+  fields: RecordStat[];
   crowding: RecordStat[];
   coverage: RecordStat[];
   fieldCount: RecordStat[];
@@ -3669,6 +3711,8 @@ export interface PowerPoolMarks {
   singleField: boolean;
   includeSubmitted: boolean;
   count: number;
+  ordering?: 'strongestFirst' | 'lowestAverage' | 'lowestWorstPair';
+  requireOverlap?: boolean;
 }
 
 export interface PowerPoolCandidate {
@@ -3685,6 +3729,8 @@ export interface PowerPoolCandidate {
   submitted: boolean;
   fails: string | null;
   maxCorrelation: number | null;
+  comparedWith?: string | null;
+  sharedDays?: number | null;
   picked: boolean;
 }
 
@@ -3875,7 +3921,38 @@ export interface Ensemble {
   combo: string;
 }
 
+export interface BrainCompetition {
+  id: string;
+  name: string;
+  startDate: string | null;
+  endDate: string | null;
+  status: string | null;
+  scoring: string | null;
+  submissions: boolean | null;
+  teamBased: boolean | null;
+}
+
+export interface AqpPlan {
+  eventId: string;
+  allocated: number;
+  candidates: { alphaId: string; name: string | null; sharpe: number; sample: 'OS' | 'IS'; maxOverlap: number | null }[];
+}
+
+export interface SpcRemote {
+  count: number;
+  results: { id: string; name: string; modelFamily: string; status: string; weight: number | string; updateFrequency: string; prompt?: string; sampleOutput?: string; legacySample?: boolean }[];
+  form: { modelFamily: { choices: { label: string; items: { label: string; value: string }[] }[] } };
+}
+
 export interface Api {
+  aqpPlan(eventId: string): Promise<AqpPlan>;
+  aqpAllocate(eventId: string, alphaId: string, confirm: boolean): Promise<void>;
+  spcRemote(offset: number): Promise<SpcRemote>;
+  spcSubmitLive(id: string, confirm: boolean): Promise<unknown>;
+  spcWeightLive(id: string, weight: number, confirm: boolean): Promise<void>;
+
+  activeCompetitions(): Promise<BrainCompetition[]>;
+  competitionSubmit(competitionId: string, alphaId: string, confirm: boolean): Promise<{ outcome: SubmitOutcome; review: Review }>;
   appInfo(): Promise<AppInfo>;
   /** The research kernel's method catalogue (rules and AI): what the system can do, for the Methods panel. */
   researchMethods(): Promise<ResearchMethod[]>;
@@ -3922,7 +3999,7 @@ export interface Api {
   ownerUsers(): Promise<CheckinRow[]>;
   homeSummary(): Promise<HomeSummary>;
   fxCheck(args: FxCheckArgs): Promise<FxReport>;
-  catalogSearch(query: string, scope: CatalogScope | null, limit: number): Promise<FieldHit[]>;
+  catalogSearch(query: string, scope: CatalogScope | null, limit: number, kind?: string): Promise<FieldHit[]>;
   /** Operators for one expression scope (`REGULAR`, `SELECTION`, `COMBO`), or all. */
   catalogOperators(scope: string | null): Promise<OperatorRow[]>;
   /** The account's operators with their parameters, and what BRAIN's refusals taught. */
@@ -3945,9 +4022,18 @@ export interface Api {
   spcOverview(): Promise<SpcOverview>;
   /** The AI Engineer writes a new prompt unlike the kept ones. */
   spcGenerate(guidance: string, region: string | null, sector: string | null): Promise<SpcView>;
+  spcDesign(thesis: string, region: string | null, sector: string | null): Promise<SpcView>;
+  spcSetSector(id: string, isin: string, sector: string): Promise<SpcView>;
+  spcRemoteCoverage(): Promise<SpcRemoteCoverage>;
   spcSave(draft: SpcPromptDraft): Promise<SpcView>;
   /** Runs a prompt with the AI Engineer (searching the web when `search` and its provider can) and checks the output as the competition does. */
-  spcRun(id: string, search: boolean): Promise<SpcView>;
+  spcRun(id: string, search: boolean, selected?: [provider: string, model: string]): Promise<SpcView>;
+  spcRunHistory(id: string): Promise<SpcRunRecord[]>;
+  publicResearch(question: string, selected: [provider: string, model: string], urls: string[], search: boolean): Promise<PublicResearch>;
+  readPublicPage(url: string): Promise<PublicPage>;
+  researchModels(): Promise<ResearchModel[]>;
+  communityDrafts(edit?: CommunityEdit): Promise<CommunityDraft[]>;
+  openCommunity(): Promise<void>;
   /** Looks each instrument up on OpenFIGI: listed on the exchange named, elsewhere, or no such ISIN. */
   spcVerify(id: string): Promise<SpcView>;
   /** Drops the positions a listing check found no such ISIN for. */
@@ -4010,6 +4096,8 @@ export interface Api {
   researchOverview(): Promise<ResearchOverview>;
   /** Plans a mission from what you want; an empty intent asks Pitwall to recommend one. */
   missionPlan(intent: string): Promise<MissionDetail>;
+  quotaExperiment(goal: string, scope: CatalogScope, budget: number): Promise<MissionDetail>;
+  researchMode(mode?: 'rules' | 'ai'): Promise<'rules' | 'ai'>;
   missionDetail(id: string): Promise<MissionDetail>;
   missionSavePlan(id: string, plan: MissionPlan): Promise<MissionDetail>;
   missionStart(id: string): Promise<MissionDetail>;
@@ -4120,6 +4208,9 @@ export interface Api {
   ledgerDelete(id: string): Promise<void>;
   ledgerNote(id: string, body: string): Promise<HypothesisView>;
   ledgerUnfiled(limit: number): Promise<LedgerTrial[]>;
+  experiments(): Promise<ExperimentSummary[]>;
+  experiment(reference: string): Promise<ExperimentView | null>;
+  experimentFeedback(id: string, feedback: string): Promise<void>;
   /** Files trials that ran without a hypothesis under one; it cannot be undone. */
   ledgerFile(trialIds: string[], hypothesisId: string, reason: string): Promise<number>;
   /** Write the hypothesis a potential alpha's expression implies (AI when connected, else a structural starter), create it, and file the given trials under it for re-simulation. */
@@ -4167,6 +4258,8 @@ export interface Api {
   advisorRun(dataset: string, scope: string): Promise<SetupSheet>;
   advisorReport(): Promise<AdvisorReport>;
   transferStudy(from: string, to: string): Promise<TransferStudy>;
+  fieldMatrix(scopes: CatalogScope[], minimum: number, query: string, coverage: number, offset: number): Promise<FieldMatrix>;
+  fieldSets(edit?: [name: string, set: FieldSet | null]): Promise<FieldSet[]>;
   /** Settings for each expression by a plan (the same, the Setup Sheet's for its data, or spread in turn). */
   settingsAllocate(base: SimSettings, expressions: string[], plan: SettingsPlan): Promise<SimSettings[]>;
   simPreflight(request: ManualRequest): Promise<Preflight>;
@@ -4182,6 +4275,8 @@ export interface Api {
   decorrelatePlan(alphaId: string, refresh?: boolean, goal?: ReworkGoal, field?: string | null): Promise<DecorrelatePlan>;
   /** Genetic engineering: the alpha's operators replaced as asked, each offspring checked in its scope and reading only its own data. */
   decorrelateGenetic(alphaId: string, goal: ReworkGoal, spec: GeneticSpec): Promise<DecorrelateVariant[]>;
+  /** Replace the original data fields with compatible choices in the alpha's scope. */
+  decorrelateFieldSwaps(alphaId: string, fields: string[]): Promise<DecorrelateVariant[]>;
   /** The simulated variants compared; `fetch` queues a daily-PnL fetch for those without it. */
   decorrelateCompare(alphaId: string, fetch: boolean, goal?: ReworkGoal): Promise<DecorrelateComparison>;
   /** BRAIN's checks run on every variant that passes the other bars and has not been checked; the comparison again. */
@@ -4198,6 +4293,9 @@ export interface Api {
   ladderJudge(trialIds: string[], spec: LadderSpec): Promise<TrialJudged[]>;
   /** Your best and usual operators, and the quarter's operator audit. */
   operatorStanding(): Promise<OperatorStanding>;
+  operatorQuarter(quarter: string): Promise<OperatorAudit>;
+  operatorSubmissions(quarter: string, operator: string): Promise<OperatorSubmission[]>;
+  refreshQuarterOperators(): Promise<void>;
   /** What did best for you in each market, from your submitted alphas. */
   yourRecord(req: RecordRequest): Promise<YourRecord>;
   /** Fetches the promising unsubmitted alphas (above the thresholds) and recommends an action for each. */
@@ -4219,11 +4317,15 @@ export interface Api {
   /** Makes Pitwall's own Python environment with NumPy (from the system's Python; NumPy from PyPI). */
   pySetup(): Promise<PythonSetup>;
   simQueue(requests: ManualRequest[], allowRepeat: boolean): Promise<Queued[]>;
-  queueOverview(): Promise<QueueOverview>;
+  queueOverview(compact?: boolean): Promise<QueueOverview>;
   /** Cancels before BRAIN has it; `abandon` also stops following one BRAIN is running (already charged). */
   queueCancel(jobId: string | null, trialId: string | null, abandon?: boolean): Promise<void>;
   /** Cancels many simulations not yet sent: the listed ones, or every one from a source, or every one except the campaigns'. Returns how many. */
   queueCancelMany(source: SimSource | null, trialIds: string[]): Promise<number>;
+  queuePauseProcess(experimentId: string, paused: boolean): Promise<void>;
+  queueStopProcess(experimentId: string): Promise<void>;
+  queueDismissProcess(id: string): Promise<void>;
+  queueCancelProcessWaiting(experimentId: string): Promise<number>;
   /** Clears everything fetched from BRAIN for this account (your research stays; a backup is taken first). Type RESET to confirm. */
   /** Starts the account over: every record, backup and export removed; you stay signed in. `forgetAi` also removes the AI providers and their keys. */
   dataReset(confirm: string, forgetAi: boolean): Promise<ResetReport>;
@@ -4235,6 +4337,7 @@ export interface Api {
   queueRetry(jobIds?: string[]): Promise<RetryReport>;
   queueSetConcurrency(limit: number): Promise<Concurrency>;
   /** The recent simulations from one source, newest first. */
+  queueProcessResults(id: string, offset: number, limit: number): Promise<ManualTrial[]>;
   queueTrials(source: SimSource | null, limit?: number): Promise<ManualTrial[]>;
   /** Clears from the Queue's view every finished result that showed no potential — of one source, or of all (null). The ledger is untouched; results with potential and live alphas are kept. Resolves with how many were cleared. */
   queueDismissNoPotential(source: SimSource | null): Promise<number>;
@@ -4274,6 +4377,7 @@ export interface Api {
   cleanupGet(): Promise<CleanupView>;
   cleanupSet(policy: CleanupPolicy): Promise<CleanupView>;
   cleanupNow(): Promise<CleanupReport>;
+  deleteLocalSimulations(): Promise<number>;
   /** Replaces the records with a backup's; returns the snapshot taken just before, to undo it. */
   backupRestore(name: string): Promise<BackupInfo>;
   /** One kind of record written to a new file in the exports folder. */
@@ -4298,7 +4402,7 @@ export interface Api {
   /** How many of your alphas each selection picks, as BRAIN counts them (no simulation spent). */
   superCount(settings: SimSettings, selections: string[]): Promise<SelectionCount[]>;
   /** Fresh selection templates and combo expressions generated without AI (random, non-repeating). */
-  superSuggest(settings: SimSettings, own: boolean, count: number): Promise<SuperSuggested>;
+  superSuggest(settings: SimSettings, own: boolean, count: number, pool?: 'atom' | 'powerPool' | 'both', combosOnly?: boolean): Promise<SuperSuggested>;
   /** The anti-overfit check of a SuperAlpha: its components re-run counted only from their OS start. */
   superOsRerun(alphaId: string): Promise<GateRecord>;
   /** Queues every selection × combo × universe × neutralization as a SuperAlpha (at most 200). */
@@ -4308,25 +4412,6 @@ export interface Api {
   submissionSubmit(alphaId: string, confirm: boolean): Promise<{ outcome: SubmitOutcome; review: Review }>;
   /** Notices from background work: simulations done, quota low, sign-in needed, syncs done. */
   onNotice(listener: (n: Notice) => void): Promise<() => void>;
-  /** Music while you work: Spotify as a remote for the Spotify app you run. The sign-in needs only your Spotify app's Client ID; its token stays in the OS keychain. */
-  musicStatus(): Promise<MusicStatus>;
-  musicSetClientId(clientId: string | null): Promise<MusicStatus>;
-  /** Opens Spotify's consent page in the browser and waits (up to three minutes) for it to return. */
-  musicConnect(): Promise<MusicStatus>;
-  musicDisconnect(): Promise<MusicStatus>;
-  /** What plays now; null when nothing plays on any device. */
-  musicPlayer(): Promise<MusicPlayer | null>;
-  musicDevices(): Promise<MusicDevice[]>;
-  musicPlaylists(): Promise<MusicPlaylist[]>;
-  /** Drives playback (needs Spotify Premium); what plays just after. */
-  musicControl(control: MusicControl): Promise<MusicPlayer | null>;
-  /** Spotify search: tracks, albums, playlists to play on your Spotify device. */
-  musicSearch(query: string): Promise<MusicSearchResults>;
-  /** Music the window plays itself, whatever else plays: radio stations by name or tag (most played without either)… */
-  musicStations(query: { name?: string | null; tag?: string | null; limit?: number | null }): Promise<RadioStation[]>;
-  musicStationPlayed(id: string): Promise<void>;
-  /** …and full Audius tracks by words, else what trends this week (in a genre). */
-  musicTracks(query: { query?: string | null; genre?: string | null; limit?: number | null }): Promise<FreeTrack[]>;
   notificationsGet(): Promise<boolean>;
   notificationsSet(enabled: boolean): Promise<boolean>;
 }
@@ -4487,13 +4572,14 @@ export interface GeniusStats {
   pyramidsFromBrain: boolean;
   avgOperators: number | null;
   avgFields: number | null;
-  /** What the averages are made of: operators summed over `operatorsOver` alphas (BRAIN's counts over the alphas carrying one; the code's only when none does), fields over every counted alpha. */
+  /** Operators summed over `operatorsOver` alphas with BRAIN or locally computed counts. */
   operatorsSum: number | null;
   operatorsOver: number;
   fieldsSum: number | null;
   /** Alphas averaged, and how many carried BRAIN's own operator count. */
   counted: number;
   operatorsFromBrain: number;
+  regularSubmissions: number;
   totalOperators: number;
   totalFields: number;
   /** Days in a row with a simulation, from BRAIN's daily records. */
@@ -4570,6 +4656,7 @@ export interface CleanupView {
   last: CleanupReport | null;
   /** Alphas the policy calls unpromising now. */
   unpromising: number;
+  localSimulations: number;
 }
 
 /** How often an automatic backup is written, and how many are kept (1 to 10). */

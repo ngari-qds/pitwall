@@ -59,6 +59,12 @@ pub fn dated_pearson(
     b: &[f64],
     window: Option<usize>,
 ) -> Option<Correlation> {
+    let (xa, xb) = aligned_pnl(a_days, a, b_days, b);
+    let start = window.map_or(0, |w| xa.len().saturating_sub(w));
+    pearson(&xa[start..], &xb[start..])
+}
+
+fn aligned_pnl(a_days: &[i32], a: &[f64], b_days: &[i32], b: &[f64]) -> (Vec<f64>, Vec<f64>) {
     let (mut i, mut j) = (0, 0);
     let (mut xa, mut xb) = (Vec::new(), Vec::new());
     while i < a_days.len().min(a.len()) && j < b_days.len().min(b.len()) {
@@ -73,8 +79,51 @@ pub fn dated_pearson(
             }
         }
     }
-    let start = window.map_or(0, |w| xa.len().saturating_sub(w));
-    pearson(&xa[start..], &xb[start..])
+    (xa, xb)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PnlDependence {
+    pub observations: usize,
+    pub spearman: Option<f64>,
+    pub recent_pearson: Option<f64>,
+    pub joint_loss_rate: f64,
+}
+
+fn midranks(values: &[f64]) -> Vec<f64> {
+    let mut indices: Vec<_> = (0..values.len()).collect();
+    indices.sort_unstable_by(|&a, &b| values[a].total_cmp(&values[b]));
+    let mut ranks = vec![0.0; indices.len()];
+    let mut start = 0;
+    while start < indices.len() {
+        let mut end = start + 1;
+        while end < indices.len() && values[indices[start]] == values[indices[end]] {
+            end += 1;
+        }
+        let rank = (start + end - 1) as f64 / 2.0;
+        for &i in &indices[start..end] { ranks[i] = rank; }
+        start = end;
+    }
+    ranks
+}
+
+/// Rank dependence, trailing Pearson and joint negative PnL frequency on shared finite dates.
+pub fn dated_dependence(a_days: &[i32], a: &[f64], b_days: &[i32], b: &[f64]) -> Option<PnlDependence> {
+    let (a, b) = aligned_pnl(a_days, a, b_days, b);
+    let (a, b): (Vec<_>, Vec<_>) = a.into_iter().zip(b)
+        .filter(|(x, y)| x.is_finite() && y.is_finite()).unzip();
+    let start = a.len().saturating_sub(1_000);
+    let (a, b) = (&a[start..], &b[start..]);
+    let observations = a.len();
+    if observations < 20 { return None; }
+    let joint = a.iter().zip(b).filter(|(x, y)| **x < 0.0 && **y < 0.0).count();
+    Some(PnlDependence {
+        observations,
+        spearman: pearson(&midranks(a), &midranks(b)).map(|c| c.rho),
+        recent_pearson: trailing_pearson(a, b, 63).map(|c| c.rho),
+        joint_loss_rate: joint as f64 / observations as f64,
+    })
 }
 
 /// Symmetric matrix (row-major) of [`dated_pearson`] over every pair of dated series. Pairs that share

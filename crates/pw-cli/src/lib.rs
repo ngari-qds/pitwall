@@ -1869,31 +1869,9 @@ pub enum LadderCommand {
     /// One rung: the fields (rung 0) or simulated trials to wrap, through every chosen operator;
     /// what was left out and why. With --simulate it is queued, simulated and judged.
     Rung {
-        /// Fields to start from (rung 0); with --breed, the fields to swap in (none: every field
-        /// the field rule lets in).
+        /// Starting fields (rung 0), or replacement fields when decorrelating an expression.
         #[arg(long = "field", value_name = "FIELD")]
         fields: Vec<String>,
-        /// Rung 0 bred from this expression: its fields swapped, its operators replaced from the
-        /// chosen set and its lookbacks set by each field's cadence; no more expressions than the
-        /// chosen operators number.
-        #[arg(long, value_name = "EXPRESSION")]
-        breed: Option<String>,
-        /// With --breed: every change at once instead of one change each.
-        #[arg(long)]
-        all_at_once: bool,
-        /// With --breed: keep its fields (only its operators change).
-        #[arg(long)]
-        keep_fields: bool,
-        /// With --breed: keep its operators (only its fields change).
-        #[arg(long)]
-        keep_operators: bool,
-        /// With --breed: keep its lookbacks as written when a field is swapped.
-        #[arg(long)]
-        keep_lookbacks: bool,
-        /// With --breed: how many to breed, drawn at random from a wider pool (20, 40, 80…; at
-        /// most 500). Default: as many as the chosen operators.
-        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=500))]
-        sample: Option<u32>,
         /// Trials whose expressions every operator wraps (a later rung).
         #[arg(long = "wrap", value_name = "TRIAL")]
         wrap: Vec<String>,

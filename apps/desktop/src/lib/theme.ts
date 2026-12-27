@@ -1,5 +1,5 @@
 /** Day, Night, following the system (the default), and named palettes. */
-export type ThemeChoice = 'system' | 'day' | 'night' | 'carbon' | 'paddock' | 'monaco' | 'ember' | 'dune' | 'glacier';
+export type ThemeChoice = 'system' | 'day' | 'night' | 'carbon' | 'slate' | 'paddock' | 'monaco' | 'ember' | 'dune' | 'glacier';
 
 /** Every theme: its name, whether it is dark, and colours for its swatch (page, surface, accent, text). */
 export const THEMES: { id: ThemeChoice; label: string; dark: boolean | null; swatch: [string, string, string, string]; hint: string }[] = [
@@ -7,6 +7,7 @@ export const THEMES: { id: ThemeChoice; label: string; dark: boolean | null; swa
   { id: 'day', label: 'Day', dark: false, swatch: ['#FFFFFF', '#F4F6F8', '#1E9AFF', '#111820'], hint: 'The standard light theme' },
   { id: 'night', label: 'Night', dark: true, swatch: ['#07111F', '#111E30', '#1E9AFF', '#E9EEF4'], hint: 'The standard dark theme' },
   { id: 'carbon', label: 'Carbon', dark: true, swatch: ['#050608', '#13161B', '#4DA8FF', '#ECEFF3'], hint: 'Near black, for OLED screens and late nights' },
+  { id: 'slate', label: 'Slate', dark: true, swatch: ['#12171E', '#202936', '#80D4EF', '#EEF4FC'], hint: 'Cool charcoal with cyan highlights' },
   { id: 'paddock', label: 'Paddock', dark: true, swatch: ['#06140F', '#0F251C', '#2BD99B', '#E6F3EC'], hint: 'Deep green with emerald' },
   { id: 'monaco', label: 'Monaco', dark: true, swatch: ['#0A0F1E', '#151E35', '#F2B544', '#EEF1F7'], hint: 'Navy with gold' },
   { id: 'ember', label: 'Ember', dark: true, swatch: ['#140D0A', '#241A15', '#FF7A3D', '#F6EEE9'], hint: 'Warm charcoal with orange' },

@@ -119,6 +119,7 @@ function overview(): StrategyOverview {
       fieldsSum: 24,
       counted: 13,
       operatorsFromBrain: 13,
+      regularSubmissions: 13,
       totalOperators: 21,
       totalFields: 17,
       streak: fetchedAt ? 214 : null,

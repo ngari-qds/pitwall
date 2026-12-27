@@ -60,7 +60,10 @@ export function CrewRoom({ thread, maxHeight = '28rem' }: { thread: string; maxH
     const id = setInterval(load, 4000);
     return () => clearInterval(id);
   }, [load, screenActive]);
-  useEffect(() => end.current?.scrollIntoView({ block: 'nearest' }), [messages?.length]);
+  useEffect(() => {
+    // Some WebViews return a promise from scrollIntoView. React expects no cleanup here.
+    void end.current?.scrollIntoView({ block: 'nearest' });
+  }, [messages?.length]);
 
   async function send() {
     if (!text.trim()) return;

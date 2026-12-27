@@ -133,6 +133,11 @@ const COLUMNS: &str = "id, kind, title, state, params_json, checkpoint_json, pro
     lease_owner, lease_until, wait_reason, not_before, last_error, parent_id, subject_id, created_at, updated_at,
     started_at, finished_at";
 
+const ACTIVE_CAMPAIGN_TASK: &str = "(task.kind <> 'campaign' OR task.subject_id IS NULL OR EXISTS (
+    SELECT 1 FROM campaign c LEFT JOIN mission m ON m.id = c.mission_id
+    WHERE c.id = task.subject_id AND c.status <> 'stopped' AND c.deleted_at IS NULL
+      AND (m.id IS NULL OR (m.status <> 'stopped' AND m.deleted_at IS NULL))))";
+
 type RawTask = (Task, String, String, String, String);
 
 fn row(r: &Row<'_>) -> rusqlite::Result<RawTask> {
@@ -296,6 +301,7 @@ impl Store {
                 .query_row(
                     &format!(
                         "SELECT {COLUMNS} FROM task WHERE state = 'queued' AND not_before <= ?1{kind_clause}
+                         AND {ACTIVE_CAMPAIGN_TASK}
                          ORDER BY priority DESC, created_at, id LIMIT 1"
                     ),
                     [now],
@@ -322,9 +328,9 @@ impl Store {
     pub fn claim_task_id(&self, id: &str, owner: &str, lease_ms: i64) -> Result<Option<Task>> {
         let now = now_ms();
         let n = self.conn().execute(
-            "UPDATE task SET state = 'running', lease_owner = ?2, lease_until = ?3, attempts = attempts + 1,
+            &format!("UPDATE task SET state = 'running', lease_owner = ?2, lease_until = ?3, attempts = attempts + 1,
                 wait_reason = NULL, started_at = COALESCE(started_at, ?4), updated_at = ?4
-             WHERE id = ?1 AND state = 'queued' AND not_before <= ?4",
+             WHERE id = ?1 AND state = 'queued' AND not_before <= ?4 AND {ACTIVE_CAMPAIGN_TASK}"),
             params![id, owner, now + lease_ms, now],
         )?;
         if n == 0 {
@@ -348,9 +354,9 @@ impl Store {
         let progress = progress.map(to_json).transpose()?;
         let checkpoint = checkpoint.map(to_json).transpose()?;
         let n = self.conn().execute(
-            "UPDATE task SET lease_until = ?3, progress_json = COALESCE(?4, progress_json),
+            &format!("UPDATE task SET lease_until = ?3, progress_json = COALESCE(?4, progress_json),
                 checkpoint_json = COALESCE(?5, checkpoint_json), updated_at = ?6
-             WHERE id = ?1 AND state = 'running' AND lease_owner = ?2",
+             WHERE id = ?1 AND state = 'running' AND lease_owner = ?2 AND {ACTIVE_CAMPAIGN_TASK}"),
             params![id, owner, now + lease_ms, progress, checkpoint, now],
         )?;
         if n == 0 {
@@ -480,15 +486,20 @@ impl Store {
             stmt.query_map([now], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?
         };
-        for id in &ids {
-            self.conn().execute(
-                "UPDATE task SET state = 'queued', lease_owner = NULL, lease_until = NULL, updated_at = ?2
-                 WHERE id = ?1",
+        let mut recovered = Vec::new();
+        for id in ids {
+            let changed = self.conn().execute(
+                &format!("UPDATE task SET state = 'queued', lease_owner = NULL, lease_until = NULL, updated_at = ?2
+                 WHERE id = ?1 AND state = 'running' AND COALESCE(lease_until, 0) < ?2
+                   AND {ACTIVE_CAMPAIGN_TASK}"),
                 params![id, now],
             )?;
-            self.log_task(id, "warn", "interrupted; resuming from the last checkpoint")?;
+            if changed > 0 {
+                self.log_task(&id, "warn", "interrupted; resuming from the last checkpoint")?;
+                recovered.push(id);
+            }
         }
-        Ok(ids)
+        Ok(recovered)
     }
 
     // ── Control (the user's CRUD) ────────────────────────────────────────────────────────────────
@@ -503,15 +514,22 @@ impl Store {
         self.control(id, "queued", &["paused"], "resumed")
     }
 
-    /// Re-queues a failed (or cancelled) task, keeping its checkpoint; its attempts count from
-    /// zero again, so a retry after an outage gets every wait-and-try-again a new task gets.
+    /// Requeues failed tasks and budget-capped PnL work while retaining their checkpoints.
     pub fn retry_task(&self, id: &str) -> Result<()> {
-        self.control(id, "queued", &["failed", "cancelled"], "retried")?;
-        self.conn().execute(
-            "UPDATE task SET attempts = 0, not_before = 0 WHERE id = ?1",
-            params![id],
+        let n = self.conn().execute(
+            &format!("UPDATE task SET state = 'queued', attempts = 0, not_before = 0,
+                    finished_at = NULL, lease_owner = NULL, lease_until = NULL, updated_at = ?2
+             WHERE id = ?1 AND (state IN ('failed', 'cancelled') OR
+                    (state = 'done' AND kind IN ('sync.pnl', 'sync.alphas')
+                     AND json_array_length(checkpoint_json, '$.pnlPending') > 0))
+               AND {ACTIVE_CAMPAIGN_TASK}"),
+            params![id, now_ms()],
         )?;
-        Ok(())
+        if n == 0 {
+            let state = self.task(id)?.state;
+            return Err(StoreError::Refused(format!("task {id} is {}; it cannot be retried", state.as_str())));
+        }
+        self.log_task(id, "info", "retried")
     }
 
     pub fn cancel_task(&self, id: &str) -> Result<()> {
@@ -591,7 +609,7 @@ impl Store {
         let n = self.conn().execute(
             &format!(
                 "UPDATE task SET state = ?2, lease_owner = NULL, lease_until = NULL, updated_at = ?3{finished}
-                 WHERE id = ?1 AND state IN ({})",
+                 WHERE id = ?1 AND state IN ({}) AND (?2 <> 'queued' OR {ACTIVE_CAMPAIGN_TASK})",
                 list.join(", ")
             ),
             params![id, to, now],

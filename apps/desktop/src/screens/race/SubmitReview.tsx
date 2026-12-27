@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Button, Callout, Card, Checkbox, Input, Panel, SectionHeading, cn } from '@pitwall/ui';
 import { CheckCircle2, CircleDashed, Download, FlaskConical, PenLine, Send, XCircle } from 'lucide-react';
-import { api, errorMessage, type ChecklistItem, type Instrument, type Review, type ReviewStep } from '../../ipc';
+import { api, errorMessage, type BrainCompetition, type ChecklistItem, type Instrument, type Review, type ReviewStep } from '../../ipc';
 import { fmtTime } from '../mission/shared';
 import { RobustnessPanel } from './RobustnessPanel';
 
@@ -65,7 +65,7 @@ function Item({ item, review, busy, onFetch, onRun, onWaive }: { item: Checklist
   const runnable = (item.key === 'plateau' || item.key === 'ablation') && item.state === 'pending';
   const state = item.waiver ? 'waived' : item.state;
   return (
-    <li className={cn('border p-3', blocking(item) ? 'border-danger/30' : 'border-border')}>
+    <li className={cn('rounded-sm border bg-s1 p-2.5', blocking(item) ? 'border-danger/40' : 'border-border')}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <Icon state={item.waiver ? 'pass' : item.state} />
@@ -146,13 +146,27 @@ function Item({ item, review, busy, onFetch, onRun, onWaive }: { item: Checklist
  * better sibling). Submit appears only when every required item passes or is waived with a written
  * reason, and still needs your confirmation.
  */
-export function SubmitReview({ alphaId, onClose, onSubmitted }: { alphaId: string; onClose?: () => void; onSubmitted?: () => void }) {
+type SubmitReviewProps = {
+  alphaId: string;
+  competition?: BrainCompetition;
+  onClose?: () => void;
+  onSubmitted?: () => void;
+};
+
+export function SubmitReview(props: SubmitReviewProps) {
+  return <ReviewChecklist key={`${props.alphaId}:${props.competition?.id ?? ''}`} {...props} />;
+}
+
+function ReviewChecklist({ alphaId, competition, onClose, onSubmitted }: SubmitReviewProps) {
   const [review, setReview] = useState<Review | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [done, setDone] = useState<string | null>(null);
   const [robustKey, setRobustKey] = useState(0);
+  const [batch, setBatch] = useState(false);
+  const stop = useRef(false);
+  useEffect(() => () => { stop.current = true; }, []);
 
   const load = useCallback(() => {
     api.submissionReview(alphaId).then(setReview).catch((e) => setError(errorMessage(e)));
@@ -174,8 +188,21 @@ export function SubmitReview({ alphaId, onClose, onSubmitted }: { alphaId: strin
 
   async function fetchAll() {
     if (!review) return;
-    for (const item of review.checklist) {
-      if (item.step && (item.state === 'pending' || item.state === 'skip')) await fetchStep(item);
+    stop.current = false;
+    setBatch(true);
+    setError(null);
+    try {
+      for (const item of review.checklist) {
+        if (stop.current) break;
+        if (!item.step || item.fetchedAt || !item.required) continue;
+        setBusy(item.key);
+        setReview(await api.submissionFetch(alphaId, STEP_ARG[item.step]));
+      }
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+      setBatch(false);
     }
   }
 
@@ -207,10 +234,14 @@ export function SubmitReview({ alphaId, onClose, onSubmitted }: { alphaId: strin
     setBusy('submit');
     setError(null);
     try {
-      const r = await api.submissionSubmit(alphaId, confirm);
+      const r = competition
+        ? await api.competitionSubmit(competition.id, alphaId, confirm)
+        : await api.submissionSubmit(alphaId, confirm);
       setReview(r.review);
       if (r.outcome.outcome === 'submitted') {
-        setDone('Submitted. BRAIN now lists this alpha as active.');
+        setDone(competition
+          ? 'BRAIN accepted the Alpha submission. Competition scoring updates separately.'
+          : 'Submitted. BRAIN now lists this alpha as active.');
         onSubmitted?.();
       } else if (r.outcome.outcome === 'pending') setDone('BRAIN is still processing the submission; its status updates on the next alpha sync.');
       else setError(r.outcome.message);
@@ -226,21 +257,23 @@ export function SubmitReview({ alphaId, onClose, onSubmitted }: { alphaId: strin
   const open = review.checklist.filter(blocking).length;
   const research = review.checklist.filter((c) => !c.step);
   const brain = review.checklist.filter((c) => c.step);
+  const missingBrain = brain.filter((c) => c.required && !c.fetchedAt).length;
   const regular = !review.checklist.some((c) => (c.key === 'plateau' || c.key === 'ablation') && c.state === 'skip' && !c.required);
   return (
     <Card className="p-6">
       <SectionHeading
         as="h3"
-        title={`Submit ${alphaId}`}
+        title={competition ? `Submit ${alphaId} for ${competition.name}` : `Submit ${alphaId}`}
         eyebrow="BRAIN's answers are fetched and recorded; the research record is checked; nothing is submitted without your click"
         action={onClose ? <Button size="sm" variant="ghost" onClick={onClose}>Close</Button> : undefined}
         className="[&_h3]:text-2xl"
       />
+      {competition ? <p className="mt-2 text-sm text-md">BRAIN records one Alpha submission and handles scoring for the competitions it matches.</p> : null}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {review.status ? <Badge variant={review.status === 'ACTIVE' ? 'success' : 'neutral'}>{review.status}</Badge> : null}
         <Badge variant={open ? 'danger' : 'success'}>{open ? `${open} open` : 'all clear'}</Badge>
         {r.submittedAt ? <span className="text-xs text-md">Submitted {fmtTime(r.submittedAt)} · {r.submitResult}</span> : null}
-        <Button size="sm" variant="outline" disabled={busy !== null} onClick={fetchAll}><Download className="h-4 w-4" aria-hidden="true" /> Fetch every BRAIN step</Button>
+        {batch ? <Button size="sm" variant="outline" onClick={() => { stop.current = true; }}>Pause after current read</Button> : <Button size="sm" variant="outline" disabled={busy !== null || !missingBrain} onClick={fetchAll}><Download className="h-4 w-4" aria-hidden="true" /> Fetch {missingBrain} remaining BRAIN checks</Button>}
       </div>
 
       <div className="mt-4 grid items-start gap-4 xl:grid-cols-2">
@@ -278,7 +311,7 @@ export function SubmitReview({ alphaId, onClose, onSubmitted }: { alphaId: strin
       ) : null}
       {review.ready ? (
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-border p-4">
-          <Checkbox label="I have read this review and want to submit this alpha" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
+          <Checkbox label={competition ? `I want to submit this Alpha to BRAIN for ${competition.name}` : 'I have read this review and want to submit this alpha'} checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
           <Button variant="fire" disabled={!confirm || busy !== null} loading={busy === 'submit'} onClick={submit}>
             <Send className="h-4 w-4" aria-hidden="true" /> Submit to BRAIN
           </Button>

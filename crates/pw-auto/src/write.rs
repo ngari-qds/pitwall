@@ -188,6 +188,9 @@ fn super_draft(
     combo: &str,
     rationale: &str,
 ) -> crate::race::Result<Option<WrittenDraft>> {
+    if !crate::combos::correlation_reducers(combo) {
+        return Ok(None);
+    }
     let selection = match req.own {
         Some(own) => match crate::supercampaign::with_own(selection, own) {
             Some(s) => s,

@@ -96,6 +96,15 @@ pub struct OsmosisPlan {
     pub applied_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+    pub review: Option<OsmosisReviewStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OsmosisReviewStatus {
+    pub completed_writes: u32,
+    pub interrupted_write: bool,
+    pub verified: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -470,9 +479,13 @@ impl Store {
     pub fn osmosis_plans(&self) -> Result<Vec<OsmosisPlan>> {
         let conn = self.read();
         let mut stmt = conn.prepare(
-            "SELECT id, lock_date, method, params_json, allocations_json, metrics_json, status, applied_at, created_at,
-                    updated_at
-             FROM osmosis_plan WHERE deleted_at IS NULL ORDER BY created_at DESC",
+            "SELECT p.id, p.lock_date, p.method, p.params_json, p.allocations_json, p.metrics_json,
+                    p.status, p.applied_at, p.created_at, p.updated_at,
+                    json_array_length(r.progress_json, '$.completedWrites'),
+                    COALESCE(json_type(r.progress_json, '$.inFlight') = 'array', 0),
+                    COALESCE(json_extract(r.progress_json, '$.verified'), 0)
+             FROM osmosis_plan p LEFT JOIN osmosis_review r ON r.plan_id = p.id
+             WHERE p.deleted_at IS NULL ORDER BY p.created_at DESC",
         )?;
         let rows = stmt
             .query_map([], |r| {
@@ -487,12 +500,15 @@ impl Store {
                     r.get::<_, Option<i64>>(7)?,
                     r.get::<_, i64>(8)?,
                     r.get::<_, i64>(9)?,
+                    r.get::<_, Option<u32>>(10)?.map(|completed_writes| Ok::<_, rusqlite::Error>(OsmosisReviewStatus {
+                        completed_writes, interrupted_write: r.get(11)?, verified: r.get(12)?,
+                    })).transpose()?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
             .map(
-                |(id, lock_date, method, p, a, m, status, applied_at, created_at, updated_at)| {
+                |(id, lock_date, method, p, a, m, status, applied_at, created_at, updated_at, review)| {
                     Ok(OsmosisPlan {
                         id,
                         lock_date,
@@ -504,18 +520,20 @@ impl Store {
                         applied_at,
                         created_at,
                         updated_at,
+                        review,
                     })
                 },
             )
             .collect()
     }
 
-    /// Marks a plan applied and every earlier applied plan superseded.
+    /// Marks a plan applied and supersedes earlier plans in the same scope.
     pub fn mark_osmosis_applied(&self, id: &str) -> Result<()> {
         let now = now_ms();
         self.tx(|tx| {
             tx.execute(
-                "UPDATE osmosis_plan SET status = 'superseded', updated_at = ?2 WHERE status = 'applied' AND id <> ?1",
+                "UPDATE osmosis_plan SET status = 'superseded', updated_at = ?2 WHERE status = 'applied' AND id <> ?1
+                 AND json_extract(params_json, '$.scope') IS (SELECT json_extract(params_json, '$.scope') FROM osmosis_plan WHERE id = ?1)",
                 params![id, now],
             )?;
             let n = tx.execute(
@@ -531,12 +549,14 @@ impl Store {
 
     pub fn delete_osmosis_plan(&self, id: &str) -> Result<()> {
         let n = self.conn().execute(
-            "UPDATE osmosis_plan SET deleted_at = ?2 WHERE id = ?1 AND status <> 'applied'",
+            "UPDATE osmosis_plan SET deleted_at = ?2 WHERE id = ?1 AND status <> 'applied'
+             AND NOT EXISTS (SELECT 1 FROM osmosis_review WHERE plan_id = ?1 AND json_extract(progress_json, '$.verified') = 0
+               AND (json_array_length(progress_json, '$.completedWrites') > 0 OR json_type(progress_json, '$.inFlight') = 'array'))",
             params![id, now_ms()],
         )?;
         if n == 0 {
             return Err(StoreError::Refused(
-                "the applied plan stays on record; apply another one first".into(),
+                "an applied or partially written plan stays on record".into(),
             ));
         }
         Ok(())

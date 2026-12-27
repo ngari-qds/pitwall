@@ -20,6 +20,7 @@ pub mod backup;
 pub mod campaigns;
 pub mod catalog;
 pub mod cleanup;
+pub mod community;
 pub mod compare;
 pub mod crew;
 pub mod export;
@@ -28,6 +29,7 @@ pub mod integrity;
 pub mod intel;
 pub mod knowledge;
 pub mod ledger;
+pub mod experiments;
 pub mod oplog;
 pub mod osmosis;
 pub mod paths;
@@ -82,6 +84,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0022_field_kinds.sql"),
     include_str!("../migrations/0023_trial_dismissed.sql"),
     include_str!("../migrations/0024_alpha_writeup.sql"),
+    include_str!("../migrations/0025_osmosis_review.sql"),
+    include_str!("../migrations/0026_spc_runs.sql"),
 ];
 
 /// A migration starting with this line runs with foreign-key enforcement off (needed to rebuild a

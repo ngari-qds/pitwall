@@ -316,6 +316,41 @@ impl MockBrain {
     }
 }
 
+fn competition_fixture() -> Value {
+    json!({
+        "id": "MOCKCOMP", "name": "Mock Alpha Competition",
+        "startDate": "2026-12-01T00:00:00-05:00", "endDate": "2026-12-31T23:59:59-05:00",
+        "status": "ACCEPTED", "scoring": "PERFORMANCE", "submissions": false, "teamBased": false,
+        "leaderboard": { "user": "unrelated-mock-user" }
+    })
+}
+
+async fn competitions(axum::extract::RawQuery(query): axum::extract::RawQuery) -> impl IntoResponse {
+    if !query.as_deref().is_some_and(|query| {
+        query.contains("limit=50") && query.contains("offset=0") && query.contains("endDate!%3C2026-12-15")
+    }) {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"detail": "Missing active-event query"})),
+        );
+    }
+    (
+        StatusCode::OK,
+        axum::Json(json!({"count": 1, "results": [competition_fixture()]})),
+    )
+}
+
+async fn competition(axum::extract::Path(id): axum::extract::Path<String>) -> impl IntoResponse {
+    if id == "MOCKCOMP" {
+        (StatusCode::OK, axum::Json(competition_fixture()))
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({"detail": "Unknown competition"})),
+        )
+    }
+}
+
 fn router(state: Shared) -> Router {
     Router::new()
         .route("/authentication", post(sign_in).get(auth_status).delete(sign_out))
@@ -340,6 +375,8 @@ fn router(state: Shared) -> Router {
         )
         .route("/users/self/alphas", get(list_alphas))
         .route("/users/self", get(user_self))
+        .route("/competitions", get(competitions))
+        .route("/competitions/{id}", get(competition))
         .route("/users/self/activities/{kind}", get(activity))
         .route("/data-sets", get(datasets))
         .route("/data-fields", get(data_fields))

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use pw_auto::Crew;
 use pw_auto::spc_prompts::{self as spc, Checked, Coverage};
-use pw_store::spc_prompts::{SpcInstrument, SpcPrompt, SpcPromptDraft};
+use pw_store::spc_prompts::{SpcInstrument, SpcPrompt, SpcPromptDraft, SpcRunOrigin, SpcRunRecord};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -37,6 +37,8 @@ pub struct SpcView {
     pub stability: Option<f64>,
     /// Right after the Engineer wrote it: what the reviewer pass changed.
     pub reviewed: Option<Vec<String>>,
+    /// The design assumptions for an unchanged rules-generated draft.
+    pub design: Option<Value>,
 }
 
 /// How an SPC run went.
@@ -65,6 +67,7 @@ pub struct SpcOverview {
     pub models: Vec<&'static str>,
     /// Whether the AI Engineer's provider can search the web for a run.
     pub can_search: bool,
+    pub execution_models: Vec<pw_auto::crew::SpcModel>,
     /// Whether an OpenFIGI API key is kept (listing checks go faster with one).
     pub openfigi_key: bool,
 }
@@ -78,13 +81,6 @@ fn ai_error(message: String) -> CommandError {
 }
 
 /// The output format, as the competition states it, added to a prompt that does not spell it out.
-const FORMAT: &str = "Output format: only a JSON array, nothing before or after it, of objects with exactly \
-these fields: company_name (string), ticker (string), isin (string, a real, structurally correct ISIN), mic \
-(string, the MIC of the exchange it trades on, such as XNAS or XETR), confidence_score (number from -1 to 1: \
-positive long, negative short, 0 no position), investment_horizon (integer, trading days until the thesis plays \
-out, tied to each company's own catalyst) and return_prediction (number, the positive move expected over that \
-horizon; its direction is the sign of confidence_score). Use the lowest temperature or most reproducible setting.";
-
 fn states_format(text: &str) -> bool {
     [
         "confidence_score",
@@ -106,7 +102,15 @@ fn known(list: &[&'static str], value: Option<&str>) -> Option<String> {
 }
 
 fn view(prompt: SpcPrompt, all: &[(String, SpcInstrument)]) -> SpcView {
-    let check = prompt.output_json.as_deref().map(spc::check_output);
+    let check = prompt.output_json.as_deref().map(|output| {
+        let mut check = spc::check_output(output);
+        for issue in &prompt.problems {
+            if !check.problems.contains(issue) {
+                check.problems.push(issue.clone());
+            }
+        }
+        check
+    });
     let mine: Vec<&SpcInstrument> = all
         .iter()
         .filter(|(p, _)| *p == prompt.id)
@@ -128,13 +132,17 @@ fn view(prompt: SpcPrompt, all: &[(String, SpcInstrument)]) -> SpcView {
         .filter(|c| !c.positions.is_empty())
         .map(|c| spc::frequency_for(&c.positions).to_string());
     SpcView {
-        segments: spc::segments_of(&prompt, &mine),
+        segments: spc::segments_of(&mine),
         chars: prompt.prompt_text.chars().count(),
         states_format: states_format(&prompt.prompt_text),
         instruments: mine.into_iter().cloned().collect(),
         last_run: None,
         stability: None,
         reviewed: None,
+        design: if prompt.source == "rules" {
+            let (original, design) = spc::design_prompt(&prompt.thesis, prompt.region.clone(), prompt.sector.clone());
+            (original.prompt_text == prompt.prompt_text).then_some(design)
+        } else { None },
         check,
         overlap,
         suggested_weight,
@@ -143,7 +151,84 @@ fn view(prompt: SpcPrompt, all: &[(String, SpcInstrument)]) -> SpcView {
     }
 }
 
+fn valid_weight(value: f64) -> bool {
+    (0.0..=1.0).contains(&value) && (value * 100.0 - (value * 100.0).round()).abs() <= 1e-8
+}
+
+fn spc_payload(prompt: &SpcPrompt, sample: &str, form: &Value) -> CmdResult<Value> {
+    for (field, value) in [
+        ("name", prompt.name.as_str()),
+        ("prompt", prompt.prompt_text.as_str()),
+        ("sampleOutput", sample),
+    ] {
+        let limit = form[field]["maxLength"]
+            .as_u64()
+            .ok_or_else(|| invalid("BRAIN has not published the SPC field limits"))?;
+        if value.trim().is_empty() || value.encode_utf16().count() as u64 > limit {
+            return Err(invalid(format!(
+                "{field} must be present and at most {limit} characters"
+            )));
+        }
+    }
+    if !valid_weight(prompt.weight) {
+        return Err(invalid(
+            "Weight must be between 0 and 1 with at most two decimal places",
+        ));
+    }
+    let model = prompt
+        .model_version
+        .as_deref()
+        .ok_or_else(|| invalid("Record the exact model version that produced the sample"))?;
+    let model = form["modelFamily"]["choices"].as_array().into_iter().flatten()
+        .flat_map(|family| family["items"].as_array().into_iter().flatten())
+        .filter_map(|item| item["value"].as_str())
+        .find(|candidate| *candidate == model)
+        .ok_or_else(|| invalid("The sample's model version is absent from BRAIN's current SPC model list. Run it with a supported model and paste that exact output."))?;
+    let frequency = form["updateFrequency"]["choices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|choice| choice["value"].as_str())
+        .find(|value| value.eq_ignore_ascii_case(&prompt.frequency))
+        .ok_or_else(|| invalid("The update frequency is absent from BRAIN's current form"))?;
+    Ok(
+        json!({"name": prompt.name, "prompt": prompt.prompt_text, "sampleOutput": sample,
+        "modelFamily": model, "updateFrequency": frequency, "weight": prompt.weight}),
+    )
+}
+
 impl Core {
+    pub async fn public_research(&self, question: String, selected: (String, String), urls: Vec<String>, search: bool) -> CmdResult<pw_auto::crew::PublicResearch> {
+        let question = question.trim();
+        if question.is_empty() || question.chars().count() > 6_000 {
+            return Err(invalid("Enter a public research question of 1–6,000 characters."));
+        }
+        let (cap, store) = self.gate().await?;
+        self.ensure_crew(cap.user_id(), &store, false).await;
+        if urls.len() > 4 || (!search && urls.is_empty()) {
+            return Err(invalid("Use web search or supply up to four public source URLs."));
+        }
+        let mut sources = Vec::new();
+        for url in urls {
+            let mut page = self.read_public_page(url).await?;
+            page.text = pw_auto::web::clip(&page.text, 5_000);
+            page.links.clear();
+            sources.push(page);
+        }
+        self.research().crew.public_research(question, (&selected.0, &selected.1), &sources, search).await.map_err(ai_error)
+    }
+
+    pub async fn read_public_page(&self, url: String) -> CmdResult<pw_auto::web::Page> {
+        self.gate().await?;
+        pw_auto::web::Web::new().fetch(&url).await.map_err(|error| CommandError::new("web", error))
+    }
+
+    pub async fn research_models(&self) -> CmdResult<Vec<pw_auto::crew::SpcModel>> {
+        let (cap, store) = self.gate().await?;
+        self.ensure_crew(cap.user_id(), &store, false).await;
+        Ok(self.research().crew.spc_models())
+    }
+
     async fn spc_view(&self, store: &pw_store::Store, id: &str) -> CmdResult<SpcView> {
         let all = store.spc_instruments()?;
         Ok(view(store.spc_prompt(id)?, &all))
@@ -151,21 +236,33 @@ impl Core {
 
     /// Every prompt with its check, and what they cover together against the competition's rules.
     pub async fn spc_overview(&self) -> CmdResult<SpcOverview> {
-        let (cap, store) = self.gate().await?;
-        self.ensure_crew(cap.user_id(), &store, false).await;
-        let all = store.spc_instruments()?;
-        let prompts = store.spc_prompts()?.into_iter().map(|p| view(p, &all)).collect();
-        Ok(SpcOverview {
-            prompts,
-            coverage: spc::coverage(&store)?,
-            crew: self.research().crew.name(),
-            regions: spc::REGIONS.to_vec(),
-            sectors: spc::SECTORS.to_vec(),
-            frequencies: spc::FREQUENCIES.to_vec(),
-            models: spc::MODELS.to_vec(),
-            can_search: self.research().crew.spc_can_search(),
-            openfigi_key: self.openfigi_key().is_some(),
+        let (_, store) = self.gate().await?;
+        let crew = self.research().crew.name();
+        let can_search = self.research().crew.spc_can_search();
+        let execution_models = self.research().crew.spc_models();
+        let openfigi_key = self.openfigi_key().is_some();
+        tokio::task::spawn_blocking(move || {
+            let all = store.spc_instruments()?;
+            let prompts = store
+                .spc_prompts()?
+                .into_iter()
+                .map(|prompt| view(prompt, &all))
+                .collect();
+            Ok(SpcOverview {
+                prompts,
+                coverage: spc::coverage(&store)?,
+                crew,
+                regions: spc::REGIONS.to_vec(),
+                sectors: spc::SECTORS.to_vec(),
+                frequencies: spc::FREQUENCIES.to_vec(),
+                models: spc::MODELS.to_vec(),
+                can_search,
+                execution_models,
+                openfigi_key,
+            })
         })
+        .await
+        .map_err(|err| CommandError::new("internal", err.to_string()))?
     }
 
     fn openfigi_key(&self) -> Option<String> {
@@ -251,14 +348,7 @@ impl Core {
         let json = serde_json::to_string_pretty(&positions).unwrap_or_default();
         let kept: Vec<SpcInstrument> = mine.into_iter().filter(|i| !gone.contains(&i.isin)).collect();
         let problems = spc::check_output(&json).problems;
-        store.record_spc_output(
-            &id,
-            &json,
-            &problems,
-            prompt.model.as_deref(),
-            prompt.model_version.as_deref(),
-            &kept,
-        )?;
+        store.record_spc_output(&id, &json, &problems, None, None, &kept)?;
         self.spc_view(&store, &id).await
     }
 
@@ -323,15 +413,21 @@ impl Core {
                     );
                 }
             }
-            if !states_format(&body) {
-                body = format!("{body}\n\n{FORMAT}");
-            }
-            if body.chars().count() > spc::TEXT_LIMIT {
-                return Err(ai_error(format!(
-                    "the Engineer wrote {} characters; the competition takes at most {}: generate again",
-                    body.chars().count(),
-                    spc::TEXT_LIMIT
-                )));
+            let thesis = text("thesis");
+            let thesis = if thesis.is_empty() { guidance.trim().to_owned() } else { thesis };
+            let region = known(&spc::REGIONS, d.get("region").and_then(Value::as_str))
+                .or_else(|| facts["region"].as_str().map(str::to_string));
+            let sector = known(&spc::SECTORS, d.get("sector").and_then(Value::as_str))
+                .or_else(|| facts["sector"].as_str().map(str::to_string));
+            let lower = body.to_ascii_lowercase();
+            let sections = ["research hypothesis", "universe", "web search", "thinking", "selection",
+                "horizon", "120", "240", "verified", "return []"];
+            if !states_format(&body) || sections.iter().any(|section| !lower.contains(section))
+                || body.encode_utf16().count() > spc::TEXT_LIMIT
+            {
+                let bounded_thesis: String = thesis.chars().take(400).collect();
+                body = spc::design_prompt(&bounded_thesis, region.clone(), sector.clone()).0.prompt_text;
+                reviewed.get_or_insert_with(Vec::new).push("Applied the validation-first format and retained the research hypothesis.".into());
             }
             if let Some((like, s)) = spc::repeats(&store, &body, None)? {
                 avoid.push(format!("{like} (it read {:.0}% like it)", s * 100.0));
@@ -343,12 +439,10 @@ impl Core {
                     let n = text("name");
                     if n.is_empty() { "SPC prompt".into() } else { n }
                 },
-                thesis: text("thesis"),
+                thesis,
                 prompt_text: body,
-                region: known(&spc::REGIONS, d.get("region").and_then(Value::as_str))
-                    .or_else(|| facts["region"].as_str().map(str::to_string)),
-                sector: known(&spc::SECTORS, d.get("sector").and_then(Value::as_str))
-                    .or_else(|| facts["sector"].as_str().map(str::to_string)),
+                region,
+                sector,
                 frequency: known(&spc::FREQUENCIES, d.get("frequency").and_then(Value::as_str))
                     .unwrap_or_else(|| "Weekly".into()),
                 weight: d.get("weight").and_then(Value::as_f64).unwrap_or(0.5),
@@ -384,27 +478,64 @@ impl Core {
         self.spc_view(&store, &saved.id).await
     }
 
+    pub async fn spc_design(&self, thesis: String, region: Option<String>, sector: Option<String>) -> CmdResult<SpcView> {
+        if thesis.chars().count() > 400 {
+            return Err(invalid("Describe the research hypothesis in at most 400 characters."));
+        }
+        let (_, store) = self.gate().await?;
+        let prompts = store.spc_prompts()?;
+        let coverage = spc::coverage(&store)?;
+        let next_target = |choices: &[&'static str], pick: fn(&SpcPrompt) -> Option<&str>| {
+            choices.iter().copied().min_by_key(|choice| {
+                let measured = coverage.segments.iter().find(|(segment, _)| segment == choice)
+                    .map_or(0, |(_, count)| *count);
+                let drafted = prompts.iter().filter(|prompt| pick(prompt) == Some(*choice)).count();
+                (measured, drafted)
+            }).map(str::to_owned)
+        };
+        let region = known(&spc::REGIONS, region.as_deref()).or_else(|| next_target(&spc::REGIONS, |p| p.region.as_deref()));
+        let sector = known(&spc::SECTORS, sector.as_deref()).or_else(|| next_target(&spc::SECTORS, |p| p.sector.as_deref()));
+        let (draft, _) = spc::design_prompt(&thesis, region, sector);
+        let saved = store.save_spc_prompt(&draft)?;
+        self.spc_view(&store, &saved.id).await
+    }
+
+    pub async fn spc_set_sector(&self, id: String, isin: String, sector: String) -> CmdResult<SpcView> {
+        let sector = known(&spc::SECTORS, Some(&sector)).ok_or_else(|| invalid("Choose a supported GICS sector."))?;
+        let (_, store) = self.gate().await?;
+        store.set_spc_sectors(&id, &std::collections::HashMap::from([(isin, sector)]))?;
+        self.spc_view(&store, &id).await
+    }
+
     /// Runs a prompt with the AI Engineer standing in for the competition's model, checks the
-    /// output as the competition validates it, and keeps it with the model that gave it. The first
-    /// passing run also sets the weight and update frequency it suggests (you can change both).
-    pub async fn spc_run(&self, id: String, search: bool) -> CmdResult<SpcView> {
+    /// output locally and keeps it with the model that gave it.
+    pub async fn spc_run(&self, id: String, search: bool, selected: Option<(String, String)>) -> CmdResult<SpcView> {
         let (cap, store) = self.gate().await?;
         self.ensure_crew(cap.user_id(), &store, false).await;
         let prompt = store.spc_prompt(&id)?;
         let crew = self.research().crew.clone();
+        if search && selected.is_none() && !crew.spc_can_search() {
+            return Err(invalid("Choose a connected model with web search, or paste an externally generated sample."));
+        }
         let run = crew
-            .spc_run(&prompt.prompt_text, search)
+            .spc_run_on(&prompt.prompt_text, search, selected.as_ref().map(|(provider, model)| (provider.as_str(), model.as_str())))
             .await
             .map_err(ai_error)?;
         let family = spc::model_family(&run.provider, &run.model);
         let version: String = run.model.chars().take(100).collect();
         let mut v = self
-            .spc_record(&store, &prompt, &run.text, Some(&family), Some(&version))
+            .spc_record(&store, &prompt, &run.text, Some(&family), Some(&version), SpcRunOrigin {
+                prompt_text: &prompt.prompt_text, provider: Some(&run.provider),
+                searched: Some(run.searched), searches: Some(run.searches),
+            })
             .await?;
         v.last_run = Some(RunInfo {
             searched: run.searched,
             searches: run.searches,
         });
+        if search && run.searches == 0 && let Some(check) = v.check.as_mut() {
+            check.warnings.push("The provider reported no web searches. Verify current evidence before using this sample.".into());
+        }
         Ok(v)
     }
 
@@ -418,13 +549,19 @@ impl Core {
     ) -> CmdResult<SpcView> {
         let (_, store) = self.gate().await?;
         let prompt = store.spc_prompt(&id)?;
-        let model = known(&spc::MODELS, model.as_deref()).or(prompt.model.clone());
+        let model = known(&spc::MODELS, model.as_deref());
         let version = model_version
             .map(|v| v.trim().chars().take(100).collect::<String>())
-            .filter(|v| !v.is_empty())
-            .or(prompt.model_version.clone());
-        self.spc_record(&store, &prompt, &output, model.as_deref(), version.as_deref())
+            .filter(|v| !v.is_empty());
+        self.spc_record(&store, &prompt, &output, model.as_deref(), version.as_deref(), SpcRunOrigin {
+            prompt_text: &prompt.prompt_text, provider: None, searched: None, searches: None,
+        })
             .await
+    }
+
+    pub async fn spc_run_history(&self, id: String) -> CmdResult<Vec<SpcRunRecord>> {
+        let (_, store) = self.gate().await?;
+        Ok(store.spc_run_history(&id)?)
     }
 
     async fn spc_record(
@@ -434,58 +571,38 @@ impl Core {
         text: &str,
         model: Option<&str>,
         version: Option<&str>,
+        origin: SpcRunOrigin<'_>,
     ) -> CmdResult<SpcView> {
         let checked = spc::check_output(text);
         // How much of the previous output this one repeats.
-        let stability = prompt
-            .output_json
-            .as_deref()
-            .and_then(|prev| spc::stability(prev, &checked));
+        let prior = store.spc_run_history(&prompt.id)?.into_iter().next();
+        let comparable = prior.is_some_and(|prior| prior.current_prompt
+            && prior.created_at == prompt.run_at.unwrap_or(0)
+            && prior.provider.as_deref() == origin.provider
+            && prior.searched == origin.searched);
+        let stability = if comparable && version.is_some() && prompt.model_version.as_deref() == version && prompt.problems.is_empty() {
+            prompt.output_json.as_deref().and_then(|prev| spc::stability(prev, &checked))
+        } else {
+            None
+        };
         let mut instruments = checked.instruments();
-        // Sectors the output does not give (a pasted one) are asked of the Engineer, so sector
-        // segments count by company; without an AI, the prompt's own sector stands in.
-        let missing: Vec<Value> = instruments
-            .iter()
-            .filter(|i| i.sector.is_none())
-            .map(|i| json!({"isin": i.isin, "ticker": i.ticker, "name": i.company}))
-            .collect();
-        if !missing.is_empty()
-            && checked.problems.is_empty()
-            && let Ok(found) = self.research().crew.spc_sectors(&Value::Array(missing)).await
-        {
-            for i in instruments.iter_mut().filter(|i| i.sector.is_none()) {
-                i.sector = found
-                    .get(&i.isin)
-                    .and_then(|s| spc::sector_named(s))
-                    .map(str::to_string);
+        // Carry forward confirmed local sector labels, including labels from an earlier run of this
+        // draft. A disagreement is left for the user to resolve.
+        let mut sectors = std::collections::HashMap::<String, HashSet<String>>::new();
+        for (_, saved) in store.spc_instruments()? {
+            if let Some(sector) = saved.sector.and_then(|label| known(&spc::SECTORS, Some(&label))) {
+                sectors.entry(saved.isin).or_default().insert(sector);
             }
         }
-        let kept = if checked.positions.is_empty() {
-            text.to_string()
-        } else {
-            checked.json.clone()
-        };
-        let first_pass = prompt.status == "draft" && checked.problems.is_empty();
-        store.record_spc_output(&prompt.id, &kept, &checked.problems, model, version, &instruments)?;
-        if first_pass {
-            let all = store.spc_instruments()?;
-            let v = view(store.spc_prompt(&prompt.id)?, &all);
-            let p = &v.prompt;
-            store.save_spc_prompt(&SpcPromptDraft {
-                id: Some(p.id.clone()),
-                name: p.name.clone(),
-                thesis: p.thesis.clone(),
-                prompt_text: p.prompt_text.clone(),
-                region: p.region.clone(),
-                sector: p.sector.clone(),
-                frequency: v
-                    .suggested_frequency
-                    .clone()
-                    .unwrap_or_else(|| p.frequency.clone()),
-                weight: v.suggested_weight.unwrap_or(p.weight),
-                source: p.source.clone(),
-            })?;
+        for instrument in &mut instruments {
+            if instrument.sector.is_none() && let Some(known) = sectors.get(&instrument.isin)
+                && known.len() == 1
+            {
+                instrument.sector = known.iter().next().cloned();
+            }
         }
+        let kept = text.trim().to_string();
+        store.record_spc_output_for(&prompt.id, &kept, &checked.problems, model, version, &instruments, Some(origin))?;
         let mut v = self.spc_view(store, &prompt.id).await?;
         v.stability = stability;
         if let (Some(s), Some(c)) = (stability, v.check.as_mut())
@@ -494,6 +611,140 @@ impl Core {
             c.warnings.push(w);
         }
         Ok(v)
+    }
+
+    /// Read the account's submission status alongside BRAIN's current model/weight options.
+    pub async fn spc_remote(&self, offset: u32) -> CmdResult<serde_json::Value> {
+        self.gate().await?;
+        self.governor().pace().await;
+        let rows = self
+            .session()
+            .run(|client| async move { client.spc_submissions(offset).await })
+            .await;
+        self.flush_calls().await;
+        let mut rows = rows.map_err(CommandError::from)?;
+        for row in &mut rows.results {
+            if spc::is_legacy_sample(&row["sampleOutput"]) && let Some(fields) = row.as_object_mut() {
+                fields.insert("legacySample".into(), Value::Bool(true));
+            }
+        }
+        self.governor().pace().await;
+        let schema = self
+            .session()
+            .run(|client| async move { client.spc_submission_options().await })
+            .await;
+        self.flush_calls().await;
+        Ok(
+            json!({"count": rows.count, "results": rows.results, "form": schema.map_err(CommandError::from)?["actions"]["POST"]}),
+        )
+    }
+
+    pub async fn spc_remote_coverage(&self) -> CmdResult<spc::RemoteCoverage> {
+        let (_, store) = self.gate().await?;
+        let mut rows = Vec::new();
+        let mut ids = HashSet::new();
+        let mut expected = None;
+        loop {
+            self.governor().pace().await;
+            let offset = rows.len() as u32;
+            let page = self.session().run(|client| async move { client.spc_submissions(offset).await }).await;
+            self.flush_calls().await;
+            let page = page.map_err(CommandError::from)?;
+            let total = *expected.get_or_insert(page.count);
+            if total != page.count || (page.results.is_empty() && (rows.len() as u64) < total) {
+                return Err(invalid("BRAIN's submissions list changed during the coverage check. Refresh and try again."));
+            }
+            for row in page.results {
+                if !row["id"].as_str().is_some_and(|id| ids.insert(id.to_owned())) {
+                    return Err(invalid("BRAIN returned a duplicate or unidentified submission during coverage checking."));
+                }
+                rows.push(row);
+            }
+            if rows.len() as u64 == total { break; }
+            if rows.len() as u64 > total { return Err(invalid("BRAIN returned more submissions than its reported count.")); }
+        }
+        Ok(spc::remote_coverage(&rows, &store.spc_instruments()?))
+    }
+
+    pub async fn spc_submit_live(&self, id: String, confirm: bool) -> CmdResult<Value> {
+        if !confirm {
+            return Err(invalid("Confirm this SPC submission"));
+        }
+        let _guard = self.spc_write_lock()?;
+        let (_, store) = self.gate().await?;
+        let prompt = store.spc_prompt(&id)?;
+        if prompt.status != "tested" || !prompt.problems.is_empty() {
+            return Err(invalid(
+                "Run or paste a passing sample before submitting this prompt",
+            ));
+        }
+        let sample = prompt
+            .output_json
+            .as_deref()
+            .ok_or_else(|| invalid("A sample output is required"))?;
+        let positions = serde_json::from_str::<Vec<spc::Position>>(sample)
+            .map_err(|_| invalid("Paste the exact seven-field JSON array from the model."))?;
+        if positions.is_empty() || positions.iter().any(|position| position.confidence_score == 0.0)
+            || !spc::check_output(sample).problems.is_empty()
+        {
+            return Err(invalid("Validate a nonempty sample with real signed positions before submitting."));
+        }
+        if matches!(prompt.source.as_str(), "rules" | "ai") && positions.len() < spc::MIN_GENERATED_POSITIONS {
+            return Err(invalid("This generated prompt needs at least three verified positions before live submission. Expand its research or revise the screen."));
+        }
+        let rejected = store.spc_instruments()?.into_iter().any(|(prompt_id, instrument)| {
+            prompt_id == id && matches!(instrument.listing.as_deref(), Some("notFound" | "otherExchange"))
+        });
+        if rejected {
+            return Err(invalid("A checked instrument is missing or on a different exchange. Correct the sample and verify it again."));
+        }
+        self.governor().pace().await;
+        let schema = self
+            .session()
+            .run(|client| async move { client.spc_submission_options().await })
+            .await;
+        self.flush_calls().await;
+        let schema = schema.map_err(CommandError::from)?;
+        let body = spc_payload(&prompt, sample, &schema["actions"]["POST"])?;
+        self.governor().pace().await;
+        let response = self
+            .session()
+            .run(|client| {
+                let body = body.clone();
+                async move { client.spc_submit(&body).await }
+            })
+            .await;
+        self.flush_calls().await;
+        let response = response.map_err(CommandError::from)?;
+        store.set_spc_submitted(&id, true)?;
+        Ok(response)
+    }
+
+    pub async fn spc_weight_live(&self, id: String, weight: f64, confirm: bool) -> CmdResult<()> {
+        if !confirm || !valid_weight(weight) {
+            return Err(invalid(
+                "Confirm a weight between 0 and 1 with at most two decimal places",
+            ));
+        }
+        let _guard = self.spc_write_lock()?;
+        self.gate().await?;
+        self.governor().pace().await;
+        let result = self
+            .session()
+            .run(|client| {
+                let id = id.clone();
+                async move { client.spc_set_weight(&id, weight).await }
+            })
+            .await;
+        self.flush_calls().await;
+        result.map_err(CommandError::from)
+    }
+
+    fn spc_write_lock(&self) -> CmdResult<tokio::sync::MutexGuard<'_, ()>> {
+        self.race_hub()
+            .spc_write
+            .try_lock()
+            .map_err(|_| CommandError::new("pending", "Another SPC write is processing"))
     }
 
     /// Marks a prompt as submitted by you (or not).

@@ -121,7 +121,7 @@ export function TasksPanel() {
               </p>
             </div>
             <div className="flex flex-wrap gap-1">
-              {ACTIONS[t.state].map((a) => (
+              {ACTIONS[t.state].filter((a) => a !== 'retry' || t.kind !== 'campaign' || t.state !== 'cancelled').map((a) => (
                 <Button key={a} size="sm" variant={a === 'delete' ? 'danger' : 'ghost'} onClick={() => act(t.id, a)}>{a}</Button>
               ))}
             </div>

@@ -53,6 +53,23 @@ async fn ready<T>(mut f: impl AsyncFnMut() -> pw_brain::Result<Fetch<T>>) -> T {
 }
 
 #[tokio::test]
+async fn reads_active_competitions_and_account_membership() {
+    let (_m, client) = signed_in(MockConfig::default()).await;
+    let now = "2026-12-15T20:00:00Z".parse().unwrap();
+    let page = client.competitions(now, 0).await.unwrap();
+    assert_eq!(page.count, 1);
+    let event = client.competition("MOCKCOMP").await.unwrap();
+    assert_eq!(page.results, vec![event.clone()]);
+    assert!(event.accepts_alpha(now));
+    let ipc = serde_json::to_value(event).unwrap();
+    assert!(ipc.get("leaderboard").is_none());
+    assert!(matches!(
+        client.competition("unknown").await,
+        Err(BrainError::Http { status: 404, .. })
+    ));
+}
+
+#[tokio::test]
 async fn sign_in_status_and_sign_out() {
     let (_m, c, cfg) = mock(MockConfig::default()).await;
     assert!(c.auth_status().await.unwrap().is_none());

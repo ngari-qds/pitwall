@@ -3,6 +3,7 @@ import { Badge, Button } from '@pitwall/ui';
 import { Lightbulb, Send, X } from 'lucide-react';
 import type { ManualTrial } from '../../ipc';
 import { Explain } from '../../components/Explain';
+import { ExperimentDrawer } from '../../components/ExperimentHistory';
 import { AlphaActions } from '../../components/AlphaActions';
 import { fmtTime } from '../mission/shared';
 
@@ -20,6 +21,7 @@ const num = (v: number | null, digits = 2) => (v === null ? '—' : v.toFixed(di
 /** One of your simulations: expression, scope, state and, once done, its in-sample numbers. */
 export function TrialRow({ trial: t, compact, onReview, onCancel }: { trial: ManualTrial; compact?: boolean; onReview?: () => void; onCancel?: () => void }) {
   const [explaining, setExplaining] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const explainable = !compact && t.state === 'done' && t.kind !== 'SUPER' && !!t.alphaId;
   return (
     <li className="border border-border p-3">
@@ -45,6 +47,7 @@ export function TrialRow({ trial: t, compact, onReview, onCancel }: { trial: Man
           {compact ? null : <p className="mt-0.5 font-data text-[11px] text-lo">{t.alphaId ?? t.id} · {fmtTime(t.createdAt)}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-1">
+          {compact ? null : <Button size="sm" variant="ghost" onClick={() => setHistoryOpen(true)}>Experiment</Button>}
           <AlphaActions alphaId={t.alphaId} expression={t.expression} submit={!onReview && t.state === 'done'} passes={t.state === 'done' && (t.sharpe ?? 0) >= 1.25 && (t.fitness ?? 0) >= 1 && t.returns != null && t.drawdown != null && Math.abs(t.drawdown) < t.returns} turnover={t.state === 'done' && t.kind !== 'SUPER' ? t.turnover : null} returns={t.kind !== 'SUPER' ? t.returns : null} drawdown={t.kind !== 'SUPER' ? t.drawdown : null} />
           {explainable ? (
             <Button size="sm" variant={explaining ? 'accent' : 'ghost'} onClick={() => setExplaining(!explaining)} aria-pressed={explaining} title="Why it came out like this, and what to try">
@@ -64,6 +67,7 @@ export function TrialRow({ trial: t, compact, onReview, onCancel }: { trial: Man
         </div>
       </div>
       {explaining && t.alphaId ? <Explain alphaId={t.alphaId} className="mt-2 border-t border-border pt-2" /> : null}
+      {historyOpen ? <ExperimentDrawer reference={t.id} onClose={() => setHistoryOpen(false)} /> : null}
     </li>
   );
 }

@@ -112,9 +112,17 @@ impl OpenAiProvider {
         })
     }
 
-    /// OpenRouter, whose web plugin searches for any model.
-    fn searches_by_plugin(&self) -> bool {
-        self.base.host_str().is_some_and(|h| h.ends_with("openrouter.ai"))
+    fn has_openrouter_tools(&self) -> bool {
+        self.base.scheme() == "https" && self.base.host_str() == Some("openrouter.ai")
+    }
+
+    fn has_google_grounding(&self, model: &ModelInfo) -> bool {
+        self.config.gemini
+            && self.base.scheme() == "https"
+            && self.base.host_str() == Some("generativelanguage.googleapis.com")
+            && ["gemini-2.5-", "gemini-3", "gemini-4"].iter().any(|prefix| model.id.starts_with(prefix))
+            && !["image", "audio", "tts", "live", "embedding", "robotics"]
+                .iter().any(|part| model.id.contains(part))
     }
 
     /// The request body. `schema_in_format` sends the answer schema as `response_format`.
@@ -214,11 +222,23 @@ impl OpenAiProvider {
                     .collect(),
             );
         }
-        // OpenRouter searches the web for any model through its web plugin.
-        if let Some(ws) = r.web_search
-            && self.searches_by_plugin()
-        {
-            body["plugins"] = json!([{"id": "web", "max_results": ws.max_uses.clamp(1, 10)}]);
+        if self.has_openrouter_tools() {
+            // Explicit opt-in, even if the account enabled the legacy plugin by default.
+            body["plugins"] = json!([{"id": "web", "enabled": false}]);
+            if let Some(web) = r.web_search {
+                let budget = web.max_uses.clamp(1, 20);
+                let tools = body.as_object_mut().expect("request object")
+                    .entry("tools").or_insert_with(|| json!([]));
+                tools.as_array_mut().expect("tools array").extend([
+                    json!({"type": "openrouter:web_search", "parameters": {
+                        "engine": "exa", "max_uses": budget, "max_results": 5
+                    }}),
+                    json!({"type": "openrouter:web_fetch", "parameters": {
+                        "engine": "openrouter", "max_uses": budget, "max_content_tokens": 3000
+                    }}),
+                ]);
+                body["max_tool_calls"] = json!(budget);
+            }
         }
         if schema_in_format && let Some(schema) = &r.output_schema {
             body["response_format"] = json!({
@@ -451,7 +471,7 @@ fn usage(v: &Value) -> Usage {
         output_tokens: n("/usage/completion_tokens"),
         cache_read_tokens: cached,
         cache_write_tokens: 0,
-        web_searches: 0,
+        web_searches: n("/usage/server_tool_use_details/web_search_requests"),
     }
 }
 
@@ -461,9 +481,10 @@ impl Provider for OpenAiProvider {
         &self.config.name
     }
 
-    /// OpenRouter (its web plugin, any model) and Perplexity (whose models search by themselves).
-    fn web_search(&self, _model: &ModelInfo) -> bool {
-        self.searches_by_plugin() || self.base.host_str().is_some_and(|h| h.ends_with("perplexity.ai"))
+    /// OpenRouter server tools and Perplexity models with built-in search.
+    fn web_search(&self, model: &ModelInfo) -> bool {
+        self.has_openrouter_tools() || self.has_google_grounding(model)
+            || (self.base.scheme() == "https" && self.base.host_str() == Some("api.perplexity.ai"))
     }
 
     fn is_local(&self) -> bool {
@@ -500,6 +521,9 @@ impl Provider for OpenAiProvider {
     }
 
     async fn chat(&self, request: &ChatRequest, model: &ModelInfo) -> Result<ChatResponse, AiError> {
+        if request.web_search.is_some() && request.tools.is_empty() && self.has_google_grounding(model) {
+            return self.gemini_grounded(request, model).await;
+        }
         // Some services list a model but refuse `json_schema` for it, or take no system message
         // for it: ask again with the schema in the prompt, then with the instructions in the user
         // message (the runner validates the answer either way).
@@ -564,6 +588,37 @@ impl Provider for OpenAiProvider {
 }
 
 impl OpenAiProvider {
+    async fn gemini_grounded(&self, request: &ChatRequest, model: &ModelInfo) -> Result<ChatResponse, AiError> {
+        let key = self.config.key.as_deref().filter(|key| !key.trim().is_empty()).ok_or(AiError::NoKey)?;
+        let mut url = self.base.join("../models/")
+            .map_err(|error| AiError::BadRequest(error.to_string()))?;
+        url.path_segments_mut().map_err(|()| AiError::BadRequest("invalid Gemini endpoint".into()))?
+            .pop_if_empty().push(&format!("{}:generateContent", model.id));
+        // A schema in the instructions works on Gemini versions where structured output and
+        // grounding cannot share a request. The agent still validates the returned JSON.
+        let compatible = self.body(request, false);
+        let messages = compatible["messages"].as_array().ok_or_else(|| AiError::Invalid("missing conversation".into()))?;
+        let contents: Vec<_> = messages.iter().filter_map(|message| {
+            let role = match message["role"].as_str()? { "user" => "user", "assistant" => "model", _ => return None };
+            Some(json!({ "role": role, "parts": [{ "text": message["content"].as_str()? }] }))
+        }).collect();
+        let body = json!({
+            "systemInstruction": { "parts": [{ "text": messages[0]["content"] }] },
+            "contents": contents,
+            "tools": [{ "googleSearch": {} }, { "urlContext": {} }],
+            "generationConfig": { "temperature": 0, "maxOutputTokens": model.cap_output(request.max_tokens) }
+        });
+        let response = self.http.post(url).header("x-goog-api-key", key.trim()).json(&body).send().await
+            .map_err(|error| AiError::Network(error.to_string()))?;
+        let status = response.status();
+        let retry_after = crate::pace::reset_after(response.headers());
+        let value: Value = response.json().await.map_err(|error| AiError::Invalid(error.to_string()))?;
+        if !status.is_success() {
+            return Err(classify(status.as_u16(), &value, retry_after));
+        }
+        parse_gemini_grounded(&value, &model.id)
+    }
+
     /// The service's `models` list, chat models only.
     async fn compatible_models(&self) -> Result<Vec<ModelInfo>, AiError> {
         let v = self
@@ -674,6 +729,38 @@ impl OpenAiProvider {
         out.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(out)
     }
+}
+
+fn parse_gemini_grounded(value: &Value, asked: &str) -> Result<ChatResponse, AiError> {
+    let candidate = value.pointer("/candidates/0").ok_or_else(|| AiError::Refused {
+        category: value.pointer("/promptFeedback/blockReason").and_then(Value::as_str).map(str::to_owned),
+    })?;
+    let text = candidate.pointer("/content/parts").and_then(Value::as_array).into_iter().flatten()
+        .filter(|part| part["thought"] != true)
+        .filter_map(|part| part["text"].as_str()).collect::<String>();
+    let queries = candidate.pointer("/groundingMetadata/webSearchQueries").and_then(Value::as_array).into_iter().flatten()
+        .filter_map(Value::as_str).map(str::trim).filter(|query| !query.is_empty())
+        .collect::<std::collections::HashSet<_>>();
+    let n = |field| value["usageMetadata"][field].as_u64().unwrap_or(0);
+    let cache = n("cachedContentTokenCount");
+    let stop = match candidate["finishReason"].as_str() {
+        None | Some("STOP") => Stop::EndTurn,
+        Some("MAX_TOKENS") => Stop::MaxTokens,
+        Some(reason) => Stop::Refusal { category: Some(reason.to_owned()) },
+    };
+    Ok(ChatResponse {
+        parts: vec![Part::text(text)],
+        raw: None,
+        stop,
+        usage: Usage {
+            input_tokens: n("promptTokenCount").saturating_sub(cache).saturating_add(n("toolUsePromptTokenCount")),
+            output_tokens: n("candidatesTokenCount").saturating_add(n("thoughtsTokenCount")),
+            cache_read_tokens: cache,
+            cache_write_tokens: 0,
+            web_searches: queries.len() as u64,
+        },
+        model: value["modelVersion"].as_str().unwrap_or(asked).to_owned(),
+    })
 }
 
 /// The service's own words from an error body: `{"error": {"message"}}`, `{"error": "…"}`,

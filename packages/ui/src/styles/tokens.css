@@ -268,6 +268,80 @@
   --shadow-accent: 0 0 0 1px var(--c-accent), 0 0 20px var(--c-accent-glow);
 }
 
+/* Slate: cool dark. */
+:root[data-theme='slate'] {
+  color-scheme: dark;
+
+  --c-void: #12171E;
+  --c-base: #12171E;
+  --c-surface-1: #181F28;
+  --c-surface-2: #202936;
+  --c-surface-3: #2A3545;
+  --c-border: #344154;
+  --c-border-hi: #536680;
+  --c-accent: #80D4EF;
+  --c-accent-dim: #62BCD9;
+  --c-fire: #FF6000;
+  --c-fire-dim: #CC4D00;
+  --c-gold: #FFBA00;
+  --c-success: #00D68F;
+  --c-danger: #FF5C73;
+  --c-text-hi: #EEF4FC;
+  --c-text-md: #C8D4E1;
+  --c-text-lo: #A5B4C7;
+  --c-text-inv: #FFFFFF;
+  --c-ink: #07111F;
+  --c-accent-ink: #93DEF7;
+  --c-fire-ink: #FF8A47;
+  --c-gold-ink: #FFC933;
+  --c-success-ink: #2EE6A6;
+  --c-danger-ink: #FF7A8C;
+  --c-accent-solid: #216480;
+  --c-accent-press: #1B546E;
+  --c-fire-solid: #C24A00;
+  --c-fire-press: #A33E00;
+  --c-danger-solid: #D61F3C;
+  --c-chart-1: #7AC9EA;
+  --c-accent-glow: rgba(128, 212, 239, 0.18);
+  --c-overlay: rgba(0, 0, 0, 0.55);
+  --c-chrome: rgba(14, 20, 28, 0.97);
+
+  --twc-void: 18 23 30;
+  --twc-base: 18 23 30;
+  --twc-s1: 24 31 40;
+  --twc-s2: 32 41 54;
+  --twc-s3: 42 53 69;
+  --twc-border: 52 65 84;
+  --twc-border-hi: 83 102 128;
+  --twc-accent: 128 212 239;
+  --twc-accent-dim: 98 188 217;
+  --twc-fire: 255 96 0;
+  --twc-fire-dim: 204 77 0;
+  --twc-gold: 255 186 0;
+  --twc-success: 0 214 143;
+  --twc-danger: 255 92 115;
+  --twc-hi: 238 244 252;
+  --twc-md: 200 212 225;
+  --twc-lo: 165 180 199;
+  --twc-inv: 255 255 255;
+  --twc-ink: 7 17 31;
+  --twc-accent-ink: 147 222 247;
+  --twc-fire-ink: 255 138 71;
+  --twc-gold-ink: 255 201 51;
+  --twc-success-ink: 46 230 166;
+  --twc-danger-ink: 255 122 140;
+  --twc-accent-solid: 33 100 128;
+  --twc-accent-press: 27 84 110;
+  --twc-fire-solid: 194 74 0;
+  --twc-fire-press: 163 62 0;
+  --twc-danger-solid: 214 31 60;
+  --twc-chart-1: 122 201 234;
+
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--c-border);
+  --shadow-elevated: 0 18px 48px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--c-border-hi);
+  --shadow-accent: 0 0 0 1px var(--c-accent), 0 0 20px var(--c-accent-glow);
+}
+
 /* Paddock: dark. */
 :root[data-theme='paddock'] {
   color-scheme: dark;

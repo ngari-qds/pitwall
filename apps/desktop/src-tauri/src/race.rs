@@ -25,6 +25,9 @@ pub struct RaceHub {
     status: std::sync::Mutex<RunnerStatus>,
     /// The day (UTC, days since 1970) a low-quota notice was last shown.
     quota_warned: std::sync::Mutex<Option<i64>>,
+    submission: tokio::sync::Mutex<()>,
+    aqp_allocation: tokio::sync::Mutex<()>,
+    pub(crate) spc_write: tokio::sync::Mutex<()>,
 }
 
 impl Default for RaceHub {
@@ -33,6 +36,9 @@ impl Default for RaceHub {
             stop: Arc::new(AtomicBool::new(false)),
             status: std::sync::Mutex::new(RunnerStatus::default()),
             quota_warned: std::sync::Mutex::new(None),
+            submission: tokio::sync::Mutex::new(()),
+            aqp_allocation: tokio::sync::Mutex::new(()),
+            spc_write: tokio::sync::Mutex::new(()),
         }
     }
 }
@@ -112,6 +118,7 @@ pub struct QueueOverview {
     pub concurrency: pw_store::queue::Concurrency,
     /// Every simulation waiting or with BRAIN now, whatever started it.
     pub active: Vec<ManualTrial>,
+    pub processes: Vec<pw_store::race::SimulationProcess>,
     /// Simulations by where they came from (the Queue's tabs).
     pub sources: Vec<pw_store::race::SourceCount>,
     /// New simulations wait until then (ms) after running ones were stopped.
@@ -212,7 +219,7 @@ impl Core {
     }
 
     /// A notice per finished batch, only when an alpha in it beat the absolute Sharpe you chose
-    /// (1.25 unless changed), from your own simulations and campaigns alike; failures of your
+    /// (1.58 unless changed), from your own simulations and campaigns alike; failures of your
     /// own simulations are told once per batch.
     fn announce(&self, store: &pw_store::Store, report: &driver::StepReport) {
         let floor = store
@@ -236,8 +243,8 @@ impl Core {
                 (None, "checks") => "checks".into(),
                 _ => "the Workbench".into(),
             };
-            if let Some((alpha, sharpe)) = b.best(store)
-                && sharpe.abs() > floor
+            if let Some((alpha, sharpe, fitness)) = b.best_trusted(store)
+                && sharpe.abs() >= floor
             {
                 let flip = if sharpe < 0.0 {
                     " It is negative: with its sign flipped it would be positive."
@@ -246,15 +253,8 @@ impl Core {
                 };
                 self.notify_alpha(
                     "batch",
-                    format!("Potential alpha · Sharpe {sharpe:.2}"),
-                    format!(
-                        "{alpha} from {from}.{flip} See it in the Queue, {} tab.",
-                        if campaign.is_some() {
-                            "Campaigns"
-                        } else {
-                            source.as_str()
-                        }
-                    ),
+                    format!("Potential alpha · Sharpe {sharpe:.2} · Fitness {fitness:.2}"),
+                    format!("{alpha} from {from}.{flip} Open Alphas to review it."),
                     &alpha,
                 );
             }
@@ -314,11 +314,15 @@ impl Core {
     pub async fn sim_preflight(&self, request: ManualRequest) -> CmdResult<Preflight> {
         let (_, store) = self.gate().await?;
         let catalog = self.compiler_catalog(&store).await?;
-        let cat: &dyn pw_fx::Catalog = match &catalog {
-            Some(c) => c.as_ref(),
-            None => &pw_fx::NoCatalog,
-        };
-        race::preflight(&store, cat, &request).map_err(race_err)
+        tokio::task::spawn_blocking(move || {
+            let cat: &dyn pw_fx::Catalog = match &catalog {
+                Some(c) => c.as_ref(),
+                None => &pw_fx::NoCatalog,
+            };
+            race::preflight(&store, cat, &request).map_err(race_err)
+        })
+        .await
+        .map_err(|e| invalid(e.to_string()))?
     }
 
     /// A Python alpha checked against BRAIN's documented rules, line by line, in its scope.
@@ -391,17 +395,16 @@ impl Core {
             }
         }
         let catalog = self.compiler_catalog(&store).await?;
-        let cat: &dyn pw_fx::Catalog = match &catalog {
-            Some(c) => c.as_ref(),
-            None => &pw_fx::NoCatalog,
-        };
-        Ok(pw_auto::decorrelate::plan_for(
-            &store,
-            cat,
-            id,
-            goal,
-            field.as_deref(),
-        )?)
+        tokio::task::spawn_blocking(move || {
+            let cat: &dyn pw_fx::Catalog = match &catalog {
+                Some(c) => c.as_ref(),
+                None => &pw_fx::NoCatalog,
+            };
+            pw_auto::decorrelate::plan_for(&store, cat, alpha_id.trim(), goal, field.as_deref())
+        })
+        .await
+        .map_err(|err| invalid(err.to_string()))?
+        .map_err(CommandError::from)
     }
 
     /// The alpha's genetic offspring: its operators replaced as `spec` asks, each checked in its
@@ -414,17 +417,36 @@ impl Core {
     ) -> CmdResult<Vec<pw_auto::decorrelate::Variant>> {
         let (_, store) = self.gate().await?;
         let catalog = self.compiler_catalog(&store).await?;
-        let cat: &dyn pw_fx::Catalog = match &catalog {
-            Some(c) => c.as_ref(),
-            None => &pw_fx::NoCatalog,
-        };
-        Ok(pw_auto::decorrelate::genetic_for(
-            &store,
-            cat,
-            alpha_id.trim(),
-            goal,
-            &spec,
-        )?)
+        tokio::task::spawn_blocking(move || {
+            let cat: &dyn pw_fx::Catalog = match &catalog {
+                Some(c) => c.as_ref(),
+                None => &pw_fx::NoCatalog,
+            };
+            pw_auto::decorrelate::genetic_for(&store, cat, alpha_id.trim(), goal, &spec)
+        })
+        .await
+        .map_err(|err| invalid(err.to_string()))?
+        .map_err(CommandError::from)
+    }
+
+    /// Field substitutions from the Workbench field picker, checked in the original scope.
+    pub async fn decorrelate_field_swaps(
+        &self,
+        alpha_id: String,
+        fields: Vec<String>,
+    ) -> CmdResult<Vec<pw_auto::decorrelate::Variant>> {
+        let (_, store) = self.gate().await?;
+        let catalog = self.compiler_catalog(&store).await?;
+        tokio::task::spawn_blocking(move || {
+            let cat: &dyn pw_fx::Catalog = match &catalog {
+                Some(c) => c.as_ref(),
+                None => &pw_fx::NoCatalog,
+            };
+            pw_auto::decorrelate::field_swaps_for(&store, cat, alpha_id.trim(), &fields)
+        })
+        .await
+        .map_err(|err| invalid(err.to_string()))?
+        .map_err(CommandError::from)
     }
 
     /// The simulated variants compared with the original and your live alphas; with `fetch`, a
@@ -479,13 +501,17 @@ impl Core {
         seed: u64,
         ai: bool,
     ) -> CmdResult<pw_auto::pylane::PyGeneration> {
-        let (_, store) = self.gate().await?;
+        let (cap, store) = self.gate().await?;
         let catalog = self.compiler_catalog(&store).await?;
         let cat: &(dyn pw_fx::Catalog + Sync) = match &catalog {
             Some(c) => c.as_ref(),
             None => &pw_fx::NoCatalog,
         };
-        let (crew, _) = pw_auto::connect_crew(store.clone(), &self.keys()).await;
+        let crew: Arc<dyn pw_auto::Crew> = if ai {
+            self.research_crew(cap.user_id(), &store).await.0
+        } else {
+            Arc::new(pw_auto::RuleCrew)
+        };
         let out = pw_auto::pylane::generate_for_bench(
             &store,
             crew.as_ref(),
@@ -564,24 +590,29 @@ impl Core {
         }
         let (_, store) = self.gate().await?;
         let catalog = self.compiler_catalog(&store).await?;
-        let cat: &dyn pw_fx::Catalog = match &catalog {
-            Some(c) => c.as_ref(),
-            None => &pw_fx::NoCatalog,
-        };
-        race::queue_manual(&store, cat, &requests, allow_repeat).map_err(race_err)
+        tokio::task::spawn_blocking(move || {
+            let cat: &dyn pw_fx::Catalog = match &catalog {
+                Some(c) => c.as_ref(),
+                None => &pw_fx::NoCatalog,
+            };
+            race::queue_manual(&store, cat, &requests, allow_repeat).map_err(race_err)
+        })
+        .await
+        .map_err(|e| invalid(e.to_string()))?
     }
 
-    pub async fn queue_overview(&self) -> CmdResult<QueueOverview> {
+    pub async fn queue_overview(&self, compact: bool) -> CmdResult<QueueOverview> {
         let (_, store) = self.gate().await?;
         Ok(QueueOverview {
             counts: store.queue_counts()?,
             jobs: store.jobs(&[], 60)?.into_iter().map(JobView::from).collect(),
-            trials: store.manual_trials(100)?,
+            trials: if compact { Vec::new() } else { store.manual_trials(100)? },
             quota: self.governor().quota(),
             runner: self.race_hub().status(),
             api: store.api_stats_since(pw_store::now_ms() - 3_600_000)?,
             concurrency: store.concurrency()?,
-            active: store.queue_trials(None, true, 300)?,
+            active: if compact { Vec::new() } else { store.queue_trials(None, true, 300)? },
+            processes: store.simulation_processes()?,
             sources: store.queue_sources()?,
             sends_held_until: store.sends_held_until()?,
         })
@@ -700,6 +731,32 @@ impl Core {
         race::review(&store, cat, alpha_id, self.consultant()).map_err(race_err)
     }
 
+    pub async fn queue_pause_process(&self, experiment_id: &str, paused: bool) -> CmdResult<()> {
+        let (_, store) = self.gate().await?;
+        Ok(store.pause_simulation_process(experiment_id, paused)?)
+    }
+
+    pub async fn queue_stop_process(&self, experiment_id: &str) -> CmdResult<()> {
+        let (_, store) = self.gate().await?;
+        store.stop_simulation_process(experiment_id)?;
+        let running = store.simulation_process_running_jobs(experiment_id)?;
+        drop(store);
+        if !running.is_empty() {
+            self.queue_stop_running(running).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn queue_dismiss_process(&self, id: &str) -> CmdResult<()> {
+        let (_, store) = self.gate().await?;
+        Ok(store.dismiss_simulation_process(id)?)
+    }
+
+    pub async fn queue_cancel_process_waiting(&self, experiment_id: &str) -> CmdResult<usize> {
+        let (_, store) = self.gate().await?;
+        Ok(store.cancel_simulation_process_waiting(experiment_id)?)
+    }
+
     /// Accepts one checklist item as it is, with a reason kept for good, and returns the review.
     pub async fn submission_waive(&self, alpha_id: &str, item: &str, reason: &str) -> CmdResult<Review> {
         {
@@ -749,10 +806,14 @@ impl Core {
     pub async fn submission_fetch(&self, alpha_id: &str, step: &str) -> CmdResult<Review> {
         let step = ReviewStep::parse(step).ok_or_else(|| invalid("step is checks, self, prod or merged"))?;
         let (_, store) = self.gate().await?;
-        let ready = race::fetch_step(self.session(), &store, alpha_id, step)
-            .await
-            .map_err(race_err)?;
+        self.governor().pace().await;
+        let fetched = race::fetch_step(self.session(), &store, alpha_id, step).await;
         self.flush_calls().await;
+        let ready = fetched.map_err(|e| match e {
+            race::RaceError::Session(pw_session::SessionError::Brain(pw_brain::BrainError::RateLimited { .. })) =>
+                CommandError::new("rateLimited", e.to_string()),
+            _ => race_err(e),
+        })?;
         if !ready {
             return Err(CommandError::new(
                 "pending",
@@ -763,11 +824,241 @@ impl Core {
         self.submission_review(alpha_id).await
     }
 
+    async fn aqp_allocated(&self, store: &pw_store::Store, event_id: &str) -> CmdResult<usize> {
+        let key = format!("aqp.month.{event_id}");
+        let mut ids: std::collections::BTreeSet<String> = store
+            .meta(&key)?
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_default();
+        for hidden in [false, true] {
+            self.governor().pace().await;
+            let page = self
+                .session()
+                .run(|client| {
+                    let tag = event_id.to_string();
+                    async move { client.alphas_with_tag(&tag, hidden).await }
+                })
+                .await;
+            self.flush_calls().await;
+            let page = page.map_err(CommandError::from)?;
+            if page
+                .results
+                .iter()
+                .any(|alpha| !alpha.tags.iter().any(|tag| tag == event_id))
+            {
+                return Err(invalid("BRAIN returned Alphas outside the requested AQP tag"));
+            }
+            ids.extend(page.results.into_iter().map(|alpha| alpha.id));
+        }
+        for id in &ids {
+            store.set_meta(&format!("aqp.alpha.{id}"), event_id)?;
+        }
+        let history = serde_json::to_string(&ids).map_err(|err| invalid(err.to_string()))?;
+        store.set_meta(&key, &history)?;
+        Ok(ids.len())
+    }
+
+    async fn aqp_check_event(&self, event_id: &str) -> CmdResult<()> {
+        if !pw_auto::aqp::is_aqp_tag(event_id) {
+            return Err(invalid("Choose a monthly Alpha Quality Project event"));
+        }
+        self.governor().pace().await;
+        let event = self
+            .session()
+            .run(|client| {
+                let id = event_id.to_string();
+                async move { client.competition(&id).await }
+            })
+            .await;
+        self.flush_calls().await;
+        let event = event.map_err(CommandError::from)?;
+        if event.id != event_id || !event.accepts_alpha(chrono::Utc::now()) {
+            return Err(invalid(
+                "BRAIN does not show this AQP event as open for your account",
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn aqp_plan(&self, event_id: String) -> CmdResult<pw_auto::aqp::Plan> {
+        let (_, store) = self.gate().await?;
+        self.aqp_check_event(&event_id).await?;
+        let allocated = self.aqp_allocated(&store, &event_id).await?;
+        tokio::task::spawn_blocking(move || pw_auto::aqp::plan(&store, &event_id, allocated))
+            .await
+            .map_err(|err| CommandError::new("internal", err.to_string()))?
+            .map_err(CommandError::from)
+    }
+
+    /// Tag one existing Alpha from the reviewed monthly plan. Re-read its state before writing.
+    pub async fn aqp_allocate(&self, event_id: String, alpha_id: String, confirm: bool) -> CmdResult<()> {
+        if !confirm {
+            return Err(invalid("Confirm this monthly AQP allocation"));
+        }
+        let _guard = self
+            .race_hub()
+            .aqp_allocation
+            .try_lock()
+            .map_err(|_| CommandError::new("pending", "Another AQP allocation is processing"))?;
+        let (_, store) = self.gate().await?;
+        self.aqp_check_event(&event_id).await?;
+        if self.aqp_allocated(&store, &event_id).await? >= pw_auto::aqp::MONTHLY_TARGET {
+            return Err(invalid("This month's three AQP places are already filled"));
+        }
+        self.governor().pace().await;
+        let latest = self
+            .session()
+            .run(|client| {
+                let id = alpha_id.clone();
+                async move { client.get_alpha(&id).await }
+            })
+            .await;
+        self.flush_calls().await;
+        let pw_brain::Fetch::Ready(mut alpha) = latest.map_err(CommandError::from)? else {
+            return Err(CommandError::new(
+                "pending",
+                "BRAIN is still preparing this Alpha",
+            ));
+        };
+        if alpha.status.as_deref() != Some("ACTIVE")
+            || alpha.kind != Some(pw_brain::SimulationKind::Regular)
+            || !alpha
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.region.eq_ignore_ascii_case("USA"))
+            || alpha.tags.iter().any(|tag| pw_auto::aqp::is_aqp_tag(tag))
+            || pw_auto::aqp::allocated_before(&store, &alpha_id)?
+        {
+            return Err(invalid(
+                "This Alpha is outside the AQP candidate pool or already has an AQP allocation",
+            ));
+        }
+        alpha.tags.push(event_id.clone());
+        self.governor().pace().await;
+        let result = self
+            .session()
+            .run(|client| {
+                let id = alpha_id.clone();
+                let body = serde_json::json!({"tags": alpha.tags});
+                async move { client.set_properties(&id, &body).await }
+            })
+            .await;
+        self.flush_calls().await;
+        result.map_err(CommandError::from)?;
+        store.set_meta(&format!("aqp.alpha.{alpha_id}"), &event_id)?;
+        let history_key = format!("aqp.month.{event_id}");
+        let mut history: std::collections::BTreeSet<String> = store
+            .meta(&history_key)?
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_default();
+        history.insert(alpha_id);
+        store.set_meta(
+            &history_key,
+            &serde_json::to_string(&history).map_err(|err| invalid(err.to_string()))?,
+        )?;
+        let hashes = pw_sync::code_hashes(&alpha);
+        store.upsert_alpha(&alpha, hashes.as_ref())?;
+        Ok(())
+    }
+
+    pub async fn active_competitions(&self) -> CmdResult<Vec<pw_brain::Competition>> {
+        self.gate().await?;
+        let now = chrono::Utc::now();
+        let mut events = Vec::new();
+        let mut offset = 0;
+        loop {
+            self.governor().pace().await;
+            let result = self
+                .session()
+                .run(|client| async move { client.competitions(now, offset).await })
+                .await;
+            self.flush_calls().await;
+            let page = result.map_err(CommandError::from)?;
+            if page.results.is_empty() {
+                break;
+            }
+            offset = offset.saturating_add(page.results.len() as u32);
+            events.extend(page.results.into_iter().filter(|event| event.active_at(now)));
+            if u64::from(offset) >= page.count {
+                break;
+            }
+        }
+        events.sort_by(|a, b| a.end_date.cmp(&b.end_date).then_with(|| a.id.cmp(&b.id)));
+        Ok(events)
+    }
+
+    /// Validate membership and fit before using the ordinary BRAIN Alpha submission route.
+    pub async fn competition_submit(
+        &self,
+        competition_id: &str,
+        alpha_id: &str,
+        confirm: bool,
+    ) -> CmdResult<SubmitResult> {
+        if !confirm {
+            return Err(invalid("submitting needs your explicit confirmation"));
+        }
+        if pw_auto::aqp::is_aqp_tag(competition_id) {
+            return Err(invalid(
+                "Use the monthly AQP allocation to tag an existing active Alpha",
+            ));
+        }
+        self.gate().await?;
+        self.governor().pace().await;
+        let event = self
+            .session()
+            .run(|client| {
+                let id = competition_id.to_string();
+                async move { client.competition(&id).await }
+            })
+            .await;
+        self.flush_calls().await;
+        let event = event.map_err(CommandError::from)?;
+        if event.id != competition_id || !event.accepts_alpha(chrono::Utc::now()) {
+            return Err(invalid(
+                "BRAIN does not show this event as open to individual Alpha submissions for your account",
+            ));
+        }
+        self.governor().pace().await;
+        let alpha = self
+            .session()
+            .run(|client| {
+                let id = alpha_id.to_string();
+                async move { client.get_alpha(&id).await }
+            })
+            .await;
+        self.flush_calls().await;
+        let pw_brain::Fetch::Ready(alpha) = alpha.map_err(CommandError::from)? else {
+            return Err(CommandError::new(
+                "pending",
+                "BRAIN is still checking this Alpha's competition eligibility",
+            ));
+        };
+        let checks = alpha
+            .in_sample
+            .as_ref()
+            .map_or(&[][..], |stats| stats.checks.as_slice());
+        if !event.matches_alpha(checks) {
+            return Err(invalid(format!(
+                "BRAIN did not report a passing competition match for {}",
+                event.name
+            )));
+        }
+        if !event.active_at(chrono::Utc::now()) {
+            return Err(invalid("The competition has closed"));
+        }
+        self.submission_submit(alpha_id, confirm).await
+    }
+
     /// Submits after your click, only when the review is complete and clean.
     pub async fn submission_submit(&self, alpha_id: &str, confirm: bool) -> CmdResult<SubmitResult> {
         if !confirm {
             return Err(invalid("submitting needs your explicit confirmation"));
         }
+        let _submission = self
+            .race_hub()
+            .submission
+            .try_lock()
+            .map_err(|_| CommandError::new("pending", "Another Alpha submission is still processing"))?;
         let (_, store) = self.gate().await?;
         let consultant = self.consultant();
         let catalog = self.compiler_catalog(&store).await?;
@@ -826,7 +1117,7 @@ mod tests {
         core.set_notifier(Arc::new(move |n: &crate::core::Notice| {
             log.lock().unwrap().push(n.kind)
         }));
-        assert_eq!(core.queue_overview().await.unwrap_err().kind, "locked");
+        assert_eq!(core.queue_overview(false).await.unwrap_err().kind, "locked");
         core.session().restore().await;
         core.sign_in("r@example.com", "pw", true).await.unwrap();
 
@@ -865,7 +1156,7 @@ mod tests {
         let mut trials = Vec::new();
         for _ in 0..200 {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            let o = core.queue_overview().await.unwrap();
+            let o = core.queue_overview(false).await.unwrap();
             if o.trials.len() == 20 && o.trials.iter().all(|t| t.state == "done") {
                 trials = o.trials;
                 break;
@@ -975,7 +1266,7 @@ mod tests {
             async move {
                 for _ in 0..300 {
                     tokio::time::sleep(Duration::from_millis(100)).await;
-                    let o = core.queue_overview().await.unwrap();
+                    let o = core.queue_overview(false).await.unwrap();
                     if o.trials.len() >= n && o.trials.iter().all(|t| t.state == "done") {
                         return o.trials;
                     }
@@ -1003,12 +1294,20 @@ mod tests {
             .unwrap();
         assert!(plan.original.expression.contains("ts_mean(returns, 21)"));
         assert!(plan.variants.len() >= 8, "{:?}", plan.variants);
+        let field_swaps = core
+            .decorrelate_field_swaps(original.clone(), vec!["close".into(), "returns".into()])
+            .await
+            .unwrap();
+        assert_eq!(field_swaps.len(), 1);
+        assert_eq!(field_swaps[0].method, "field");
+        assert!(field_swaps[0].expression.contains("ts_mean(close, 21)"));
         let label = pw_auto::decorrelate::label_for(&original);
         let chosen: Vec<ManualRequest> = plan
             .variants
             .iter()
             .filter(|v| v.kind == "history" || v.kind == "smooth")
-            .take(4)
+            .take(3)
+            .chain(field_swaps.iter())
             .map(|v| req(&v.expression, Some(label.clone())))
             .collect();
         assert_eq!(chosen.len(), 4);

@@ -645,7 +645,30 @@ pub enum Fill {
         /// Fields picked by what they are (prefix, words, type, meaning, crowding, coverage).
         #[serde(default)]
         rules: Box<crate::fieldrules::FieldRules>,
+        #[serde(default, rename = "slotData")]
+        slot_data: BTreeMap<String, SlotData>,
     },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SlotData {
+    pub kinds: Vec<String>,
+    pub categories: Vec<String>,
+    pub datasets: Vec<String>,
+    pub fields: Vec<String>,
+}
+
+impl SlotData {
+    fn allows(&self, field: &PoolField) -> bool {
+        let matches = |choices: &[String], value: Option<&str>| {
+            choices.is_empty() || value.is_some_and(|v| choices.iter().any(|x| x.eq_ignore_ascii_case(v)))
+        };
+        matches(&self.categories, field.category.as_deref())
+            && matches(&self.datasets, field.dataset_id.as_deref())
+            && matches(&self.fields, Some(&field.id))
+            && matches(&self.kinds, Some(&field.kind))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -767,6 +790,7 @@ fn fill_any(
     template: &Archetype,
     slots: &[Slot],
     fields: &[&PoolField],
+    slot_data: &BTreeMap<String, SlotData>,
     groups: &[String],
     vocab: &crate::grammar::Vocabulary,
     want: usize,
@@ -790,6 +814,7 @@ fn fill_any(
                     let free: Vec<&PoolField> = fields
                         .iter()
                         .copied()
+                        .filter(|f| slot_data.get(&s.name).is_none_or(|choice| choice.allows(f)))
                         .filter(|f| !used.iter().any(|u| u.id == f.id))
                         .collect();
                     let related: Vec<&PoolField> = match (structure, used.first()) {
@@ -923,6 +948,7 @@ pub fn fill(store: &Store, catalog: &dyn Catalog, req: &FillRequest) -> Result<V
             fields,
             dataset_groups,
             rules,
+            slot_data,
         } => {
             if pool.fields.is_empty() {
                 return Err(invalid(format!(
@@ -965,21 +991,25 @@ pub fn fill(store: &Store, catalog: &dyn Catalog, req: &FillRequest) -> Result<V
                 }
             }
             let seed = req.seed.unwrap_or_else(|| pw_store::now_ms() % 1_000_000);
-            let mut drafts: Vec<(String, BTreeMap<String, String>)> = generator::wave(
-                &spec,
-                &wave_pool,
-                &History::default(),
-                seed,
-                0,
-                &HashMap::new(),
-                &mut |_| false,
-            )
-            .into_iter()
-            .map(|p| {
-                let b = bindings_of(&template.template, &p.expression).unwrap_or_default();
-                (p.expression, b)
-            })
-            .collect();
+            let mut drafts: Vec<(String, BTreeMap<String, String>)> = if slot_data.is_empty() {
+                generator::wave(
+                    &spec,
+                    &wave_pool,
+                    &History::default(),
+                    seed,
+                    0,
+                    &HashMap::new(),
+                    &mut |_| false,
+                )
+                .into_iter()
+                .map(|p| {
+                    let b = bindings_of(&template.template, &p.expression).unwrap_or_default();
+                    (p.expression, b)
+                })
+                .collect()
+            } else {
+                Vec::new()
+            };
             // The template's structure may ask for what the data cannot give (two datasets when
             // you chose one, say): the rest come from the fields you chose, exactly as a campaign
             // reads your choice (categories, datasets, single fields, rules; any letter case).
@@ -997,6 +1027,7 @@ pub fn fill(store: &Store, catalog: &dyn Catalog, req: &FillRequest) -> Result<V
                     &template,
                     &slots,
                     &eligible,
+                    slot_data,
                     &pool.groups,
                     &vocab,
                     count - drafts.len(),

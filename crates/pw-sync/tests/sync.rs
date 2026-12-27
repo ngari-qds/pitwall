@@ -442,6 +442,23 @@ async fn access_comes_from_the_account_and_drives_the_catalog_sync() {
 use pw_store::tasks::TaskState;
 use pw_sync::jobs::{JobOutcome, SyncJob, queue_everything, queue_sync, run_queued_syncs, sync_tasks};
 
+#[tokio::test]
+async fn keeper_correlation_job_persists_results_and_counts_unavailable_records() {
+    let (_mock, _dir, session, store) = rig(4).await;
+    sync_alphas(&session, &store, AlphaSyncOptions::all(), &quiet).await.unwrap();
+    let job = SyncJob::KeeperCorrelations { alpha_ids: vec!["EXIST00002".into(), "absent-alpha".into()] };
+    let id = queue_sync(&store, &job).unwrap();
+    assert_eq!(queue_sync(&store, &job).unwrap(), id);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let outcome = pw_sync::jobs::run_sync_now(&session, &store, None, &id, "test", &stop).await.unwrap();
+    assert!(matches!(outcome, JobOutcome::Done(_)));
+    let review = store.review_record("EXIST00002").unwrap();
+    assert!(review.prod_at.is_some());
+    let task = store.task(&id).unwrap();
+    assert_eq!(task.checkpoint["keeperOffset"], 2);
+    assert_eq!(task.checkpoint["result"]["unavailable"], 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sync_jobs_queue_once_run_in_order_and_record_their_results() {
     let (_mock, _dir, session, store) = rig(8).await;
@@ -739,15 +756,18 @@ async fn yearly_stats_and_turnover_are_fetched_beside_pnl_within_a_call_budget()
     assert_eq!((first.requests, first.stored), (10, 6));
     assert!(first.budget_reached);
     assert_eq!(first.left, 8);
-    // The next run fetches only what is still missing.
-    let second = sync_pnl(
+    assert_eq!(first.pending.len(), 8);
+    // Resume only the exact sets that were held back, even if refresh is enabled.
+    let second = pw_sync::pnl::sync_pnl_resuming(
         &session,
         &store,
         None,
         &PnlSyncOptions {
             sets,
+            refresh: true,
             ..PnlSyncOptions::default()
         },
+        Some(&first.pending),
         &quiet,
     )
     .await

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Button, Input, KeyValue, ToggleRow } from '@pitwall/ui';
+import { Button, Card, Input, KeyValue, ToggleRow } from '@pitwall/ui';
 import { Check, Copy } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api, errorMessage, type TagMode, type TagState } from '../../ipc';
@@ -44,7 +44,8 @@ export function TagPanel() {
   if (!state) return <p className="text-sm text-lo">Loading…</p>;
   const selection = `in(tags, "${state.tag}")`;
   return (
-    <div className="grid max-w-3xl gap-5">
+    <div className="grid items-start gap-2 xl:grid-cols-2">
+      <Card flat className="grid gap-3 p-3">
       <div className="flex min-w-0 flex-wrap items-center gap-3 border border-border bg-s2/40 px-4 py-3">
         <span className="font-data text-2xl text-hi">{state.tags.join(', ')}</span>
         <Button size="sm" variant="ghost" onClick={() => navigator.clipboard?.writeText(state.tag).then(() => toast.success('Copied'))}>
@@ -100,6 +101,9 @@ export function TagPanel() {
         </Button>
         <span className="pb-2 text-[11px] text-lo">2 to 12 lowercase letters, digits or _. Alphas tagged before keep their tag.</span>
       </form>
+      </Card>
+      <Card flat className="grid gap-3 p-3">
+      <h3 className="text-sm font-semibold text-hi">Tagging activity</h3>
       <ToggleRow label="Tag the alphas Pitwall simulates" checked={state.enabled} disabled={busy} onChange={(e) => void save({ enabled: e.target.checked })} />
       <KeyValue
         items={[
@@ -111,6 +115,7 @@ export function TagPanel() {
       <p className="text-xs leading-relaxed text-lo">
         The queue tags each new alpha after its simulation, three at a time between sends and polls, paced like every other request, and keeps the alpha’s other tags. On BRAIN, filter your alphas by the tag; in a SuperAlpha, <code className="font-data text-md">{selection}</code> picks only the ones Pitwall simulated.
       </p>
+      </Card>
     </div>
   );
 }

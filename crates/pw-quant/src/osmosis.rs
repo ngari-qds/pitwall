@@ -1,6 +1,6 @@
 //! Osmosis allocation: how to spread 100,000 points across your alphas in each scope.
 //!
-//! Every method works on **date-aligned daily PnL**. A day an alpha has no PnL counts as zero.
+//! Every method works on dates with observed daily PnL for each alpha in the book.
 //!
 //! | Method | Weights |
 //! | --- | --- |
@@ -33,6 +33,9 @@ pub struct AlphaInput {
     pub pnl: Vec<f64>,
     /// First out-of-sample day (submission), if submitted.
     pub os_start: Option<i32>,
+    /// BRAIN's reported quality where available.
+    pub os_sharpe: Option<f64>,
+    pub is_sharpe: Option<f64>,
     /// Average daily turnover as a fraction (0.12 = 12 %).
     pub turnover: Option<f64>,
     /// Investability-constrained Sharpe divided by raw Sharpe.
@@ -209,10 +212,15 @@ pub enum OsmosisError {
     TooFew { needed: usize, have: usize },
     #[error("alpha {0} has no PnL")]
     NoPnl(String),
+    #[error("the candidate alphas share only {have} observed PnL days; this method needs {needed}")]
+    TooLittleSharedPnl { needed: usize, have: usize },
 }
 
 /// Allocates one scope.
 pub fn allocate(alphas: &[AlphaInput], method: &Method, c: &Constraints) -> Result<Allocation, OsmosisError> {
+    if alphas.len() < c.min_alphas {
+        return Err(OsmosisError::TooFew { needed: c.min_alphas, have: alphas.len() });
+    }
     for a in alphas {
         if a.pnl.is_empty() || a.pnl.len() != a.days.len() {
             return Err(OsmosisError::NoPnl(a.id.clone()));
@@ -221,6 +229,10 @@ pub fn allocate(alphas: &[AlphaInput], method: &Method, c: &Constraints) -> Resu
     let mut diag = Diagnostics::default();
     let window = method_window(method, c.window);
     let full = Aligned::new(alphas, window);
+    let needed = window.clamp(20, 63);
+    if full.days < needed {
+        return Err(OsmosisError::TooLittleSharedPnl { needed, have: full.days });
+    }
     let keep = filter(alphas, &full, c, &mut diag);
     if keep.len() < c.min_alphas {
         return Err(OsmosisError::TooFew {
@@ -272,8 +284,11 @@ pub fn allocate(alphas: &[AlphaInput], method: &Method, c: &Constraints) -> Resu
         raw = weights_for(method, &chosen, &m, c, &mut diag);
     }
     let w = cap_and_normalise(&raw, c.min_weight, effective_cap(c.max_weight, chosen.len()));
-    diag.sharpe = book_sharpe(&m, &w, 0, m.days);
     let points = to_points_floored(&w, c.total_points, c.min_points);
+    let total: f64 = points.iter().map(|&p| f64::from(p)).sum();
+    let allocated_weights: Vec<_> = points.iter().map(|&p| f64::from(p) / total).collect();
+    diag.sharpe = book_sharpe(&m, &allocated_weights, 0, m.days);
+    diag.notes.push(format!("Portfolio Sharpe uses {} days with observed PnL for all allocated alphas.", m.days));
     Ok(Allocation {
         method: method.clone(),
         weights: chosen
@@ -352,8 +367,7 @@ fn points_with_floor(weights: &[f64], total: u32, floor: u32) -> Vec<u32> {
 
 // ── Alignment ─────────────────────────────────────────────────────────────────────────────────
 
-/// Daily PnL of several alphas on one calendar: the union of their days within the last `window`
-/// days of the latest date; a missing day is zero.
+/// Daily PnL on the latest `window` dates with observations for every alpha.
 struct Aligned {
     /// `cols[i][t]`: alpha i on calendar day t.
     cols: Vec<Vec<f64>>,
@@ -364,28 +378,23 @@ struct Aligned {
 
 impl Aligned {
     fn new(alphas: &[AlphaInput], window: usize) -> Self {
-        let mut calendar: Vec<i32> = alphas.iter().flat_map(|a| a.days.iter().copied()).collect();
-        calendar.sort_unstable();
-        calendar.dedup();
-        if calendar.len() > window {
-            calendar.drain(..calendar.len() - window);
-        }
-        let cols = alphas
-            .iter()
-            .map(|a| {
-                let mut col = vec![0.0; calendar.len()];
-                let mut j = 0;
-                for (t, d) in calendar.iter().enumerate() {
-                    while j < a.days.len() && a.days[j] < *d {
-                        j += 1;
-                    }
-                    if j < a.days.len() && a.days[j] == *d {
-                        col[t] = a.pnl[j];
-                    }
+        let mut calendar = Vec::new();
+        let mut cols = vec![Vec::new(); alphas.len()];
+        if let Some(shortest) = alphas.iter().min_by_key(|a| a.days.len()) {
+            for day in shortest.days.iter().rev() {
+                if calendar.len() >= window { break; }
+                let row = alphas.iter().map(|alpha| {
+                    let index = alpha.days.binary_search(day).ok()?;
+                    alpha.pnl.get(index).copied().filter(|v| v.is_finite())
+                }).collect::<Option<Vec<_>>>();
+                if let Some(row) = row {
+                    calendar.push(*day);
+                    for (col, observed) in cols.iter_mut().zip(row) { col.push(observed); }
                 }
-                col
-            })
-            .collect();
+            }
+        }
+        calendar.reverse();
+        for col in &mut cols { col.reverse(); }
         let days = calendar.len();
         Self { cols, days, calendar }
     }
@@ -504,6 +513,11 @@ fn weights_for(
         Method::MaxSharpe => max_sharpe(m, 0, m.days, c.min_weight, cap),
         Method::Optimised2y { window, test, folds } => {
             let test = (*test).min(m.days.saturating_sub(20));
+            if test == 0 {
+                diag.accepted = Some(false);
+                diag.notes.push("No holdout days were available. Using equal risk.".into());
+                return equal_risk(m, 0, m.days);
+            }
             let fit_len = window.saturating_sub(test).max(20);
             // The latest test period is the window's own; earlier ones walk back one test period
             // at a time, each fitted on the `fit_len` days before it.
@@ -572,48 +586,54 @@ fn weights_for(
             }
         }
         Method::OsBased { min_days } => {
-            let mut w = vec![0.0; n];
-            let mut have = vec![false; n];
-            for (i, a) in alphas.iter().enumerate() {
-                let Some(start) = a.os_start else { continue };
-                let os: Vec<f64> = a
-                    .days
-                    .iter()
-                    .zip(&a.pnl)
-                    .filter(|(d, _)| **d >= start)
-                    .map(|(_, v)| *v)
-                    .collect();
-                if os.len() < *min_days {
-                    continue;
-                }
-                let sd = std_dev(&os);
-                if sd > 0.0 {
-                    w[i] = annual_sharpe(&os).max(0.0) / sd;
-                    have[i] = true;
-                }
-            }
-            let known: Vec<f64> = w
+            let mut fallback = 0;
+            let weights: Vec<f64> = alphas
                 .iter()
-                .zip(&have)
-                .filter(|(_, h)| **h)
-                .map(|(w, _)| *w)
+                .enumerate()
+                .map(|(i, alpha)| {
+                    let os: Vec<f64> = alpha
+                        .os_start
+                        .map(|start| {
+                            alpha
+                                .days
+                                .iter()
+                                .zip(&alpha.pnl)
+                                .filter(|(day, _)| **day >= start)
+                                .map(|(_, pnl)| *pnl)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let os_vol = std_dev(&os);
+                    if os.len() >= *min_days && os_vol > 0.0 {
+                        let sharpe = alpha
+                            .os_sharpe
+                            .filter(|v| v.is_finite())
+                            .unwrap_or_else(|| annual_sharpe(&os));
+                        return sharpe.max(0.0) / os_vol;
+                    }
+                    let vol = std_dev(&m.cols[i]);
+                    if vol == 0.0 {
+                        return 0.0;
+                    }
+                    if let Some(sharpe) = alpha.os_sharpe.filter(|v| v.is_finite()) {
+                        return sharpe.max(0.0) / vol;
+                    }
+                    fallback += 1;
+                    // Damp in-sample quality because it includes the alpha research period.
+                    alpha.is_sharpe.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0) / (2.0 * vol)
+                })
                 .collect();
-            if known.iter().all(|x| *x <= 0.0) {
+            if weights.iter().all(|weight| *weight <= 0.0) {
                 diag.notes
-                    .push("No alpha has a positive OS Sharpe over enough days; using equal risk.".into());
+                    .push("No positive OS or IS quality is available; using equal risk.".into());
                 return equal_risk(m, 0, m.days);
             }
-            let fill = median(&known);
-            let missing = have.iter().filter(|h| !**h).count();
-            if missing > 0 {
+            if fallback > 0 {
                 diag.notes.push(format!(
-                    "{missing} alphas without enough OS days get the median OS weight."
+                    "{fallback} alphas without OS evidence use discounted in-sample Sharpe where available."
                 ));
             }
-            w.iter()
-                .zip(&have)
-                .map(|(w, h)| if *h { *w } else { fill })
-                .collect()
+            weights
         }
         Method::TurnoverBuckets => {
             let bucket = |a: &AlphaInput| match a.turnover {
@@ -916,16 +936,6 @@ fn std_dev(x: &[f64]) -> f64 {
     (x.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt()
 }
 
-fn median(x: &[f64]) -> f64 {
-    let mut v = x.to_vec();
-    v.sort_by(f64::total_cmp);
-    match v.len() {
-        0 => 0.0,
-        n if n % 2 == 1 => v[n / 2],
-        n => 0.5 * (v[n / 2 - 1] + v[n / 2]),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -962,6 +972,8 @@ mod tests {
                     days: (0..days as i32).map(|d| 18_000 + d).collect(),
                     pnl,
                     os_start: (i % 2 == 0).then_some(18_000 + days as i32 - 200),
+                    os_sharpe: None,
+                    is_sharpe: None,
                     turnover: Some([0.05, 0.15, 0.3][i % 3]),
                     investability_ratio: Some(if i == 5 { 0.2 } else { 0.9 }),
                 }
@@ -1042,6 +1054,15 @@ mod tests {
             // The investability filter removed A05 (not unique: it shares the market factor).
             assert!(a.weights.iter().all(|(id, _)| id != "A05") || a.diagnostics.excluded.is_empty());
         }
+    }
+
+    #[test]
+    fn missing_pnl_is_never_scored_as_zero() {
+        let mut alphas = book(10, 100, 7);
+        alphas[0].days.drain(..50);
+        alphas[0].pnl.drain(..50);
+        let result = allocate(&alphas, &Method::EqualRisk, &Constraints::default());
+        assert_eq!(result.unwrap_err(), OsmosisError::TooLittleSharedPnl { have: 50, needed: 63 });
     }
 
     #[test]

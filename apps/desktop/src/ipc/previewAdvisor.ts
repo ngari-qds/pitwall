@@ -2,10 +2,10 @@
 // excerpt of the one the desktop app ships (TOML, with sources); the experiment's cells "finish" a
 // few seconds after they are queued with made-up Sharpe ratios.
 
-import type { Api, Basis, Experiment, ExperimentCell, ExperimentDecision, RuleEdit, Rulebook, RulebookView, SetupSheet, SheetRow, StaleView, TransferStudy } from './types';
+import type { Api, Basis, Experiment, ExperimentCell, ExperimentDecision, FieldMatrix, FieldSet, RuleEdit, Rulebook, RulebookView, SetupSheet, SheetRow, StaleView, TransferStudy } from './types';
 import { PREVIEW_DATASETS } from './previewIntel';
 
-type AdvisorApi = Pick<Api, 'rulebookView' | 'ruleEdit' | 'rulebookExport' | 'setupSheet' | 'advisorRun' | 'advisorReport' | 'transferStudy'>;
+type AdvisorApi = Pick<Api, 'rulebookView' | 'ruleEdit' | 'rulebookExport' | 'setupSheet' | 'advisorRun' | 'advisorReport' | 'transferStudy' | 'fieldMatrix' | 'fieldSets'>;
 
 const SHIPPED: Rulebook = {
   version: '2026.10.1',
@@ -189,6 +189,39 @@ export function previewAdvisor(gate: () => void) {
     async advisorReport() {
       gate();
       return { matching: 4, other: 2, matchingRetention: 0.71, otherRetention: 0.48, note: '6 alpha(s) with out-of-sample data so far; the comparison means little below 10.' };
+    },
+    async fieldMatrix(scopes, minimum, query, coverage, offset) {
+      gate();
+      const rows = new Map<string, FieldMatrix['rows'][number]['markets']>();
+      const needle = query.trim().toLowerCase();
+      scopes.forEach((scope, index) => {
+        const label = [scope.instrumentType, scope.region, scope.delay, scope.universe].join('·');
+        for (const d of PREVIEW_DATASETS) {
+          const market = d.scopes.find((s) => s.scope === label);
+          if (!market) continue;
+          for (const f of d.fields) {
+            if (f.coverage < coverage || ![f.id, d.id, f.description].some((s) => s?.toLowerCase().includes(needle))) continue;
+            const cells = rows.get(f.id) ?? Array(scopes.length).fill(null);
+            cells[index] = { ...f, datasetId: d.id, dateCoverage: null, valueScore: market.valueScore };
+            rows.set(f.id, cells);
+          }
+        }
+      });
+      const matched = [...rows].filter(([, cells]) => cells.filter(Boolean).length >= minimum)
+        .sort(([a], [b]) => a.localeCompare(b));
+      return { total: matched.length, rows: matched.slice(offset, offset + 60).map(([id, markets]) => ({ id, markets })) };
+    },
+    async fieldSets(edit) {
+      gate();
+      const key = 'pw.preview.fieldSets';
+      const stored = JSON.parse(localStorage.getItem(key) ?? '[]') as FieldSet[];
+      if (!edit) return stored;
+      const [name, set] = edit;
+      const next = stored.filter((saved) => saved.name.toLowerCase() !== name.toLowerCase());
+      if (set) next.push(set);
+      next.sort((a, b) => a.name.localeCompare(b.name));
+      localStorage.setItem(key, JSON.stringify(next));
+      return next;
     },
     async transferStudy(from, to): Promise<TransferStudy> {
       gate();

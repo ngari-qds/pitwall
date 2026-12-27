@@ -164,6 +164,7 @@ async fn templates_are_filled_run_saved_and_learned() {
             template_id: "sd-ratio".into(),
             settings: usa(),
             fill: Fill::Auto {
+                slot_data: Default::default(),
                 strategy: DataStrategy::ValueScore,
                 categories: vec![],
                 datasets: vec![],
@@ -181,6 +182,49 @@ async fn templates_are_filled_run_saved_and_learned() {
         auto.iter()
             .all(|i| i.fields.len() == 2 && i.bindings.contains_key("f2")),
         "{auto:?}"
+    );
+
+    let slot_data = BTreeMap::from([
+        (
+            "f1".into(),
+            templates::SlotData {
+                datasets: vec!["fnd6".into()],
+                ..Default::default()
+            },
+        ),
+        (
+            "f2".into(),
+            templates::SlotData {
+                fields: vec!["sales".into()],
+                ..Default::default()
+            },
+        ),
+    ]);
+    let slotted = templates::fill(
+        &store,
+        &catalog,
+        &FillRequest {
+            template_id: "sd-ratio".into(),
+            settings: usa(),
+            fill: Fill::Auto {
+                slot_data,
+                strategy: DataStrategy::Balanced,
+                categories: vec![],
+                datasets: vec![],
+                fields: vec![],
+                dataset_groups: false,
+                rules: Default::default(),
+            },
+            count: 3,
+            seed: Some(7),
+        },
+    )
+    .unwrap();
+    assert!(!slotted.is_empty());
+    assert!(
+        slotted
+            .iter()
+            .all(|i| ["assets", "debt"].contains(&i.bindings["f1"].as_str()) && i.bindings["f2"] == "sales")
     );
 
     // Running two instances: they are Workbench simulations that count for the template.
@@ -391,6 +435,7 @@ async fn a_category_with_one_dataset_and_vector_fields_still_fills_a_cross_datas
             template_id: cross.template.id.clone(),
             settings: usa(),
             fill: Fill::Auto {
+                slot_data: Default::default(),
                 strategy: DataStrategy::Balanced,
                 categories: vec!["model".into()],
                 datasets: vec![],
@@ -770,6 +815,7 @@ async fn data_you_choose_fills_any_template_from_that_data_only() {
                 template_id: cross.template.id.clone(),
                 settings: usa(),
                 fill: Fill::Auto {
+                    slot_data: Default::default(),
                     strategy: DataStrategy::Balanced,
                     categories: categories.iter().map(|c| c.to_string()).collect(),
                     datasets: datasets.iter().map(|d| d.to_string()).collect(),

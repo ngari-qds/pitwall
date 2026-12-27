@@ -475,42 +475,9 @@ pub fn python_drafts_schema() -> Value {
 }
 
 /// The SPC competition, for the Engineer writing a prompt for it.
-pub const SPC_WRITER: &str = "ROLE: Engineer, writing a prompt for the SPC competition. In it a consultant submits a \
-prompt: a written investment thesis, in any language, that an LLM with web search runs every day (or week, month, \
-quarter) to produce a long/short portfolio of global equities, scored on its PnL. Write ONE new prompt, as `count` \
-and the input's `guidance` ask, unlike every prompt in `existing`: a different economic mechanism, not a rewording, \
-aimed at segments in `segmentsNotYetCovered` (3 regions: Americas, EMEA, APAC; 11 sectors) and at companies other \
-than `mostUsedTickers`, so the consultant's prompts together cover 500 or more different stocks with little overlap. \
-The prompt text you write is what the competition's model reads. It must: state the thesis and why it should pay \
-(who is on the other side, what catalyst or data shows it); say which universe to search and how to rank; ask for \
-about 50 equities; ask the model to use the lowest temperature or most reproducible setting; tie each position's \
-investment_horizon (trading days) to something concrete such as an earnings date or a known event, never one \
-number for all; ask for return_prediction as the move expected over that same horizon, positive, the direction \
-being the sign of confidence_score; demand real, structurally correct ISINs (with their check digit) and the MIC of \
-the exchange the stock trades on; stay well within 32k tokens; and end with the exact output format: only a JSON \
-array of objects with company_name (string), ticker (string), isin (string), mic (string), confidence_score \
-(number from -1 to 1: positive long, negative short, 0 no position), investment_horizon (integer) and \
-return_prediction (number), nothing before or after it. At most 10,000 characters. Give it a short name (as \
-\"FCF Quality Screen\"), the thesis in one sentence, the region and sector it targets (or null for several), the \
-update frequency that suits its horizons (Daily, Weekly, Monthly or Quarterly) and a weight from 0 to 1 for your \
-conviction.";
+pub const SPC_WRITER: &str = "Write one executable SPC prompt from the supplied hypothesis or invent one with a distinct mechanism. Use these sections in order: Research hypothesis, Universe, Research, Selection, Horizon and return, final verification, then the exact JSON output contract. Start with a current public index and identifiable primary ordinary shares. Explicitly instruct the runner to enable web search and private thinking when available, discover candidates in batches, open dated primary evidence, and independently verify the exact ticker, ISIN and MIC. Use one measurable directional trigger. Start at 120 days and permit a 240-day search and wider sector search within the same index if the first pass is thin. Review at most 24 names: first find 3 to 8 strong names, then target 10 to 16 if supported, cap at 16, permit one-sided and shorter results. Aim for uncovered account segments and distinct issuers where the evidence supports them. Rank using signal strength, evidence quality, freshness, company and ticker. Describe a dated catalyst or a defensible trading-day default, and a plausible positive decimal return based on documented price reactions or valuation evidence. Confidence must be signed and nonzero, from -1 to 1. Never ask the runner to guess, force quotas, calculate check digits from scratch, emit sources outside the array, or output commentary. Return verified survivors on interruption or [] only after a genuine evidence shortfall. Stay below 10,000 characters and end with one bare JSON array contract using exactly company_name, ticker, isin, mic, confidence_score, investment_horizon and return_prediction. Return name, thesis, region, sector, frequency and weight metadata.";
 
-/// The reviewer pass over a drafted SPC prompt: each point checked, what fails fixed, the idea kept.
-pub const SPC_REVIEWER: &str = "ROLE: Engineer, reviewing a draft prompt for the SPC competition (an LLM with web \
-search runs it and outputs about 50 stocks with long/short confidence scores; it is scored on their real returns, and \
-a prompt whose output varies a lot between runs is marked unstable). The draft is in `draft`. Check it against every \
-point and FIX what fails, keeping its idea: 1. every input is a figure the model can look up on public pages; nothing \
-needs a computed price series (correlations, betas, volatilities, N-day returns from raw prices): replace those with a \
-published equivalent. 2. The universe names an index, or an exact exchange with market-cap and liquidity rules, sized \
-for 60 to 150 candidates, with exclusions listed (ADRs, ETFs, funds, OTC listings, pending takeovers). 3. Each \
-criterion scores -2 to +2 with a numeric threshold for every tier, no gaps or overlaps, and a missing input scores 0. \
-4. The criteria mark shorts as clearly as longs, so a typical run has about as many of each. 5. Its signal is not one \
-listed in `signalsUsed` (the consultant's other prompts), unless the draft's idea asks for it. 6. The keep rule (as \
-many longs as shorts, no padding), tie-breaks by a named figure then ticker, a confidence graded by rank on each side, \
-investment_horizon tied to a catalyst with a stated default, and return_prediction are written out exactly. 7. Nothing \
-vague (strong, attractive, significant) is left without a number. 8. It keeps the output format and the identifier \
-rules (real ISINs with check digit, the MIC of the exchange) and stays under 10,000 characters. Answer with the \
-corrected prompt text and one short line per change made (none when it already passes).";
+pub const SPC_REVIEWER: &str = "Correct the SPC draft while preserving its research hypothesis and section order. Ensure it explicitly uses live web search and private thinking. Reject a seven-day-only screen, mandatory calculations needing unavailable price inputs, simultaneous hard disclosure and catalyst filters, rigid quotas, and unverifiable identities. Replace each with a bounded evidence search, a documented fallback or exclusion. Preserve the initial 3–8 verified positions and feasible 10–16 expansion, an explicit 24-candidate research budget, inclusive shortfalls, correct exact listing verification and signed nonzero confidence. Require a complete bare JSON array with seven exact keys and no extra prose. End with a final self-check. Return corrected prompt text and concise changes.";
 
 /// The reviewer's corrected SPC prompt.
 pub fn spc_review_schema() -> Value {
@@ -524,13 +491,11 @@ pub fn spc_review_schema() -> Value {
 pub const SPC_RUNNER: &str = "ROLE: the model the SPC competition runs a consultant's prompt on. Follow the prompt in \
 `prompt` exactly, as written, at the lowest temperature and in the most reproducible way, as of `today`. When a web \
 search tool is offered, use it as the competition's model would: for the current facts the prompt asks about, each \
-company's latest results and next catalyst, and to confirm each ISIN and the exchange it trades on; without one, use \
-the most recent facts you have. Every position is a real listed company: its exact ISIN (structurally correct, check \
+company's latest results and next catalyst, and to confirm each ISIN and the exchange it trades on; without one, use only verified facts from supplied evidence and never imply that you searched. Every position is a real listed company: its exact ISIN (structurally correct, check \
 digit included), its ticker, and the MIC of the exchange it trades on (XNAS, XNYS, XLON, XETR, XPAR, XTKS, XHKG and so \
 on); confidence_score from -1 to 1 (positive long, negative short); investment_horizon in trading days, tied to each \
-company's own catalyst; return_prediction the positive move expected over that horizon; and gics_sector, the \
-company's GICS sector, one of the eleven (Pitwall counts segments with it; it is not part of what is submitted). \
-Answer with the positions only.";
+company's own catalyst; return_prediction the positive move expected over that horizon.
+For this local test, put the rows in the structured response's positions field. The submitted prompt runs on BRAIN with a bare array. If evidence is insufficient, return the verified survivors.";
 
 /// Classifying companies by sector, for outputs that do not say.
 pub const SPC_SECTORS: &str = "ROLE: Engineer, classifying listed companies by GICS sector. For every company in \
@@ -595,8 +560,7 @@ pub fn spc_output_schema() -> Value {
             "mic": s("string"),
             "confidence_score": s("number"),
             "investment_horizon": s("integer"),
-            "return_prediction": s("number"),
-            "gics_sector": {"type": "string", "enum": crate::spc_prompts::SECTORS}
+            "return_prediction": s("number")
         }))}
     }))
 }

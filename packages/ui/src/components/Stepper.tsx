@@ -50,7 +50,7 @@ export function Stepper({ steps, current, onChange, children, className, fill = 
   }, [index]);
   return (
     <div className={cn('ah grid min-w-0 gap-4', fill && 'h-full min-h-0 grid-rows-[auto_minmax(0,1fr)]', className)}>
-      <ol className="grid min-w-0 gap-1 sm:flex sm:items-stretch" aria-label="Steps">
+      <ol className="pw-steps grid min-w-0 gap-1 sm:flex sm:items-stretch" aria-label="Steps">
         {steps.map((s, i) => {
           const active = i === index;
           return (

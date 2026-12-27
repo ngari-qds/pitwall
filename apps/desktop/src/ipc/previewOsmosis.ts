@@ -288,6 +288,7 @@ function liveAlphas(): OsmosisAlpha[] {
 }
 
 export function previewOsmosis(gate: () => void): OsmosisApi {
+  const reviewed = new Map<string, string>();
   return {
     async osmosisScopes() {
       gate();
@@ -336,23 +337,35 @@ export function previewOsmosis(gate: () => void): OsmosisApi {
       gate();
       const p = plans.find((x) => x.id === planId);
       if (!p) throw { kind: 'store', message: 'no such plan' };
-      const holding = [...points.entries()].filter(([, v]) => v > 0);
+      const holding = [...points.entries()].filter(([, v]) => v > 0).sort(([a], [b]) => a.localeCompare(b));
       const changes = p.allocations.filter((a) => (points.get(a.alphaId) ?? 0) !== a.points).map((a) => [a.alphaId, points.get(a.alphaId) ?? 0, a.points] as [string, number, number]);
       const others = holding.filter(([id]) => !p.allocations.some((a) => a.alphaId === id));
       const total = p.allocations.reduce((n, a) => n + a.points, 0);
       const report: OsmosisApplyReport = { dryRun, refreshed: true, holding, changes, unchanged: p.allocations.length - changes.length, othersHolding: others, cleared: 0, set: 0, patched: 0, failed: [], substituted: [], totalAfter: total };
-      if (dryRun) return report;
+      report.changes.push(...others.map(([id, before]): [string, number, number] => [id, before, 0]));
+      const footprint = JSON.stringify(holding);
+      if (dryRun) {
+        if (p.status === 'draft') {
+          reviewed.set(planId, footprint);
+          p.review = { completedWrites: 0, interruptedWrite: false, verified: false };
+        }
+        return report;
+      }
+      if (p.status !== 'draft') throw { kind: 'invalid', message: 'Only an open draft can be applied.' };
+      if (reviewed.get(planId) !== footprint) throw { kind: 'invalid', message: 'Review the current points before applying this plan.' };
       await new Promise((r) => setTimeout(r, 600));
-      // Every holder to None first, then the plan.
       const next = new Map<string, number>();
       for (const a of p.allocations) next.set(a.alphaId, a.points);
       points = next;
-      report.cleared = holding.length;
-      report.set = p.allocations.length;
+      report.cleared = others.length;
+      report.set = changes.length - others.length;
       report.patched = report.cleared + report.set;
+      report.verified = true;
+      report.completedWrites = report.patched;
       for (const x of plans) if (x.status === 'applied') x.status = 'superseded';
       p.status = 'applied';
       p.appliedAt = Date.now();
+      p.review = { completedWrites: report.patched, interruptedWrite: false, verified: true };
       return report;
     },
     async osmosisClear(_scope, dryRun): Promise<OsmosisApplyReport> {

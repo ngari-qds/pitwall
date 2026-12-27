@@ -18,6 +18,30 @@ use pw_store::race::ReviewStep;
 const EMAIL: &str = "researcher@example.com";
 const PASSWORD: &str = "pw";
 
+#[test]
+fn potential_alpha_alert_skips_untrusted_winners_and_carries_fitness() {
+    let store = Store::open_in_memory().unwrap();
+    for (id, sharpe, fitness, two_year) in [
+        ("flat", 2.9, 2.5, 0.0),
+        ("implausible", 5.1, 2.4, 1.0),
+        ("trusted", -1.8, -1.3, 1.0),
+        ("lower", 1.6, 1.4, 1.0),
+    ] {
+        let alpha = serde_json::from_value(serde_json::json!({
+            "id": id, "type": "REGULAR", "is": { "sharpe": sharpe, "fitness": fitness,
+                "checks": [{ "name": "LOW_2Y_SHARPE", "result": "WARNING", "value": two_year }] }
+        })).unwrap();
+        store.upsert_alpha(&alpha, None).unwrap();
+    }
+    let batch = driver::BatchDone {
+        finished: ["flat", "implausible", "trusted", "lower"].into_iter()
+            .map(|id| (format!("trial-{id}"), id.to_owned())).collect(),
+        ..Default::default()
+    };
+    assert_eq!(batch.best_trusted(&store), Some(("trusted".into(), -1.8, -1.3)));
+    assert_eq!(store.notice_sharpe().unwrap(), 1.58);
+}
+
 async fn rig() -> (
     MockBrain,
     tempfile::TempDir,
@@ -794,7 +818,7 @@ async fn simulations_go_in_batches_of_your_size_and_each_batch_reports_once() {
     let catalog = pw_fx::NoCatalog;
     let c = store.concurrency().unwrap();
     assert_eq!(c.batch_size, 10, "ten unless you choose fewer");
-    assert!((c.notice_sharpe - 1.25).abs() < 1e-9);
+    assert!((c.notice_sharpe - 1.58).abs() < 1e-9);
     store
         .set_concurrency(&pw_store::queue::ConcurrencySettings {
             limit: 2,

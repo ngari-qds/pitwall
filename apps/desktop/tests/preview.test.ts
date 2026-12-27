@@ -98,6 +98,39 @@ describe('browser preview of Mission Control', () => {
     expect(ai.keyStored).toBe(true);
     expect(JSON.stringify(ai)).not.toContain('sk-preview');
   });
+
+  it('drafts a scoped experiment without using AI even with a provider key stored', async () => {
+    const scope = { instrumentType: 'EQUITY', region: 'USA', delay: 1, universe: 'TOP3000' };
+    const draft = await previewApi.quotaExperiment('Low-turnover fundamental alphas', scope, 7);
+    expect(draft.plan.estimatedSims).toBe(7);
+    expect(draft.plan.campaigns[0].spec).toMatchObject({ scope, useAi: false, waveSize: 5, budget: { aiTokens: 0 } });
+  });
+
+  it('keeps a stopped mission stopped and permanently removes it through Trash', async () => {
+    const { mission } = await previewApi.missionPlan('Single-field price momentum, 30 sims');
+    await previewApi.missionStart(mission.id);
+    await previewApi.missionAction(mission.id, 'stop');
+    await expect(previewApi.missionAction(mission.id, 'resume')).rejects.toMatchObject({ kind: 'store' });
+    await expect(previewApi.missionStart(mission.id)).rejects.toMatchObject({ kind: 'store' });
+    const stopped = await previewApi.missionDetail(mission.id);
+    expect(stopped.mission.status).toBe('stopped');
+    expect(stopped.campaigns.every(({ campaign }) => campaign.status === 'stopped')).toBe(true);
+    await previewApi.missionAction(mission.id, 'delete');
+    const trashed = await previewApi.researchOverview();
+    expect(trashed.missions.some((m) => m.id === mission.id)).toBe(false);
+    expect(trashed.trash.some((m) => m.id === mission.id)).toBe(true);
+    await previewApi.missionAction(mission.id, 'purge');
+    expect((await previewApi.researchOverview()).trash.some((m) => m.id === mission.id)).toBe(false);
+    await expect(previewApi.missionDetail(mission.id)).rejects.toMatchObject({ kind: 'store' });
+  });
+
+  it('opens a stored trial and its structured settings from the shared experiment list', async () => {
+    const [row] = await previewApi.experiments();
+    expect(row).toBeDefined();
+    const view = await previewApi.experiment(row.id);
+    expect(view?.trials[0].settings).toMatchObject({ region: expect.any(String), delay: expect.any(Number) });
+    expect((await previewApi.experiment(view!.trials[0].id))?.summary.id).toBe(row.id);
+  });
 });
 
 describe('browser preview of Osmosis', () => {
@@ -110,14 +143,15 @@ describe('browser preview of Osmosis', () => {
     }
     expect(view.comparison.recommended).not.toBeNull();
     const id = await previewApi.osmosisSavePlan(scope.scope, view.comparison.recommended!, null);
+    await expect(previewApi.osmosisApply(id, false)).rejects.toMatchObject({ kind: 'invalid' });
     const dry = await previewApi.osmosisApply(id, true);
     expect(dry.dryRun).toBe(true);
     expect(dry.patched).toBe(0);
     expect(dry.totalAfter).toBe(100_000);
     const applied = await previewApi.osmosisApply(id, false);
-    // Every holder is set to None first, then every alpha in the plan.
-    expect(applied.cleared).toBe(dry.holding.length);
-    expect(applied.set).toBeGreaterThanOrEqual(10);
+    expect(applied.verified).toBe(true);
+    expect(applied.cleared).toBe(dry.othersHolding.length);
+    expect(applied.patched).toBe(dry.changes.length);
     expect(applied.patched).toBe(applied.cleared + applied.set);
     expect((await previewApi.osmosisApply(id, true)).holding.reduce((n, [, p]) => n + p, 0)).toBe(100_000);
     await expect(previewApi.osmosisDeletePlan(id)).rejects.toMatchObject({ kind: 'store' });
@@ -564,6 +598,9 @@ describe('browser preview of SPC prompts', () => {
     await expect(previewApi.spcSave({ name: 'copy', thesis: '', promptText: g.prompt.promptText, region: null, sector: null, frequency: 'Weekly', weight: 0.5 })).rejects.toMatchObject({ kind: 'invalid' });
     const bad = await previewApi.spcCheck(g.prompt.id, '[{"company_name":"X","ticker":"X","isin":"US0378331006","mic":"NASDAQ","confidence_score":2,"investment_horizon":1.5,"return_prediction":-1}]', null, null);
     expect(bad.check?.problems.length).toBe(5);
+    const empty = await previewApi.spcCheck(g.prompt.id, '[]', null, null);
+    expect(empty.check?.problems[0]).toContain('zero positions');
+    expect(empty.prompt.status).toBe('draft');
     expect((await previewApi.spcMark(g.prompt.id, true)).prompt.status).toBe('submitted');
     const o = await previewApi.spcOverview();
     expect(o.prompts.length).toBeGreaterThan(0);

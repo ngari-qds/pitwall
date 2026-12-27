@@ -1,0 +1,10 @@
+{
+  "name": "EMEA health care",
+  "requestedModel": "gemini-3.6-flash",
+  "prompt": "As of 2026-12-22, evaluate this primary-listed Swiss health care share. The signal is the growth in operating income confirmed by a rise in full-year core operating income guidance.\n\nNovartis AG | NOVN | CH0012005267 | XSWX | confidence 0.405 | horizon 31 | return 0.022 | October 27 issuer results show 11% year-over-year operating income growth and higher core operating income guidance. The issuer scheduled full-year results for February 3, 2027.\n\nReturn only a nonempty JSON array of objects with exactly seven keys in this order. company_name, ticker, isin and mic are strings. confidence_score is a nonzero number from -1 to 1. investment_horizon is a positive integer measured in trading days. return_prediction is a positive decimal return, where 0.04 means 4%. Preserve listing identifiers exactly. Return no commentary, citations, markdown, or extra keys. Exclude any row whose evidence cannot support a signal.\n\nUse the supplied snapshot as the only evidence input. Copy the precomputed confidence, horizon and return exactly. The row's operating observation must support the direction of confidence. Keep the input order. Do not perform extra arithmetic or search.",
+  "model": "gemini-3.6-flash",
+  "finish": "STOP",
+  "output": "[{\"company_name\":\"Novartis AG\",\"ticker\":\"NOVN\",\"isin\":\"CH0012005267\",\"mic\":\"XSWX\",\"confidence_score\":0.405,\"investment_horizon\":31,\"return_prediction\":0.022}]",
+  "matchesVerifiedSnapshot": true,
+  "positions": 1
+}

@@ -35,7 +35,10 @@ function featureLock(lockedIds: string[]): Plugin {
     load(id) {
       if (!id.startsWith(PREFIX)) return null;
       const names = id.slice(PREFIX.length).split(',').filter(Boolean);
-      const body = names.map((n) => `export function ${n}(){return null}`).join('\n');
+      const body = names.map((n) => {
+        if (n === 'useSpotifyEmbed') return `export function ${n}(){return () => false}`;
+        return `export function ${n}(){return null}`;
+      }).join('\n');
       return `${body}\nexport default function PitwallLocked(){return null}`;
     },
   };

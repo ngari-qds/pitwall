@@ -65,6 +65,26 @@ pub struct SourceCount {
     pub failed: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimulationProcess {
+    pub id: String,
+    pub source: String,
+    pub experiment_id: Option<String>,
+    pub campaign_id: Option<String>,
+    pub campaign: Option<String>,
+    pub label: Option<String>,
+    pub scope: Option<String>,
+    pub updated_at: i64,
+    pub process_paused: bool,
+    pub process_stopped: bool,
+    pub waiting: u32,
+    pub running: u32,
+    pub done: u32,
+    pub failed: u32,
+    pub cancelled: u32,
+}
+
 /// One step of the submit flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,8 +138,87 @@ pub struct ReviewRecord {
 }
 
 impl Store {
+    /// A compact progress row per submitted batch or campaign, independent of result pagination.
+    pub fn simulation_processes(&self) -> Result<Vec<SimulationProcess>> {
+        let conn = self.read();
+        let mut statement = conn.prepare(&format!(
+            "WITH history AS (
+                SELECT {SOURCE_SQL} AS source, tc.campaign_id, tc.campaign_name,
+                       json_extract(t.capsule_json, '$.experimentId') AS experiment_id,
+                       json_extract(t.capsule_json, '$.label') AS label, t.state, t.updated_at,
+                       json_extract(t.settings_json, '$.region') || ' D' || json_extract(t.settings_json, '$.delay')
+                           || ' · ' || json_extract(t.settings_json, '$.universe') AS scope,
+                       COALESCE(c.status = 'paused', 0) OR pause.key IS NOT NULL AS paused,
+                       COALESCE(c.status = 'stopped', 0) OR COALESCE(pause.value = 'stopped', 0) AS stopped
+                FROM trial t
+                JOIN expression e ON e.id = t.expression_id
+                LEFT JOIN trial_campaign tc ON tc.trial_id = t.id
+                LEFT JOIN campaign c ON c.id = tc.campaign_id
+                LEFT JOIN meta pause ON pause.key = 'queue.pause.' || json_extract(t.capsule_json, '$.experimentId')
+                WHERE t.state IN ('planned', 'queued', 'running') OR tc.campaign_id IS NOT NULL
+                    OR json_extract(t.capsule_json, '$.experimentId') IS NOT NULL
+               ), processes AS (
+               SELECT history.*, COALESCE('campaign:' || campaign_id, 'batch:' || experiment_id, 'source:' || source) AS process_id
+               FROM history
+               )
+               SELECT process_id, MIN(source), MIN(experiment_id), MIN(campaign_id), MIN(campaign_name), MIN(label),
+                      MAX(paused), SUM(state IN ('planned', 'queued')), SUM(state = 'running'),
+                      SUM(state = 'done'), SUM(state = 'failed'), SUM(state = 'cancelled'),
+                      CASE WHEN COUNT(DISTINCT scope) > 1 THEN 'Cross-scope' ELSE MIN(scope) END, MAX(updated_at), MAX(stopped)
+               FROM processes
+               WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key = 'queue.dismiss.' || process_id)
+               GROUP BY 1 ORDER BY (SUM(state IN ('planned', 'queued', 'running')) > 0) DESC, MAX(updated_at) DESC, 1"
+        ))?;
+        let rows = statement.query_map([], |row| Ok(SimulationProcess {
+            id: row.get(0)?,
+            source: row.get(1)?,
+            experiment_id: row.get(2)?,
+            campaign_id: row.get(3)?,
+            campaign: row.get(4)?,
+            label: row.get(5)?,
+            process_paused: row.get(6)?,
+            waiting: row.get(7)?,
+            running: row.get(8)?,
+            done: row.get(9)?,
+            failed: row.get(10)?,
+            cancelled: row.get(11)?,
+            scope: row.get(12)?,
+            updated_at: row.get(13)?,
+            process_stopped: row.get(14)?,
+        }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Dismisses a settled job card while leaving its alpha and experiment history intact.
+    pub fn dismiss_simulation_process(&self, id: &str) -> Result<()> {
+        let process = self.simulation_processes()?.into_iter().find(|process| process.id == id)
+            .ok_or_else(|| StoreError::Invalid("Simulation process does not exist".into()))?;
+        if process.waiting != 0 || process.running != 0 {
+            return Err(StoreError::Refused("Stop or finish the process before deleting its card".into()));
+        }
+        self.set_meta(&format!("queue.dismiss.{id}"), "1")
+    }
+
+    pub fn cancel_simulation_process_waiting(&self, experiment_id: &str) -> Result<usize> {
+        let ids = {
+            let conn = self.read();
+            let mut statement = conn.prepare(
+                "SELECT id FROM trial WHERE state = 'queued'
+                    AND json_extract(capsule_json, '$.experimentId') = ?1",
+            )?;
+            let rows = statement.query_map([experiment_id], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()?
+        };
+        if ids.is_empty() { return Ok(0); }
+        self.cancel_queued(None, &ids)
+    }
+
     /// Your Workbench simulations, newest first.
     pub fn manual_trials(&self, limit: u32) -> Result<Vec<ManualTrial>> {
+        self.manual_trials_for_label(None, limit)
+    }
+
+    pub fn manual_trials_for_label(&self, label: Option<&str>, limit: u32) -> Result<Vec<ManualTrial>> {
         let conn = self.read();
         let mut stmt = conn.prepare(
             "SELECT t.id, e.source_text, e.canonical_hash, t.settings_json, t.state, t.alpha_id, t.error_json,
@@ -128,11 +227,11 @@ impl Store {
              FROM trial t JOIN expression e ON e.id = t.expression_id
              LEFT JOIN alpha_metric m ON m.alpha_id = t.alpha_id AND m.period = 'is'
              LEFT JOIN alpha a ON a.alpha_id = t.alpha_id
-             WHERE t.origin = 'human'
+             WHERE t.origin = 'human' AND (?2 IS NULL OR json_extract(t.capsule_json, '$.label') = ?2)
              ORDER BY t.created_at DESC, t.id LIMIT ?1",
         )?;
         let rows = stmt
-            .query_map([limit], |r| {
+            .query_map(params![limit, label], |r| {
                 Ok((
                     ManualTrial {
                         id: r.get(0)?,
@@ -194,26 +293,37 @@ impl Store {
     /// from one source (`workbench`, `invent`, `templates`, `superalpha`, `campaign`, `checks`,
     /// `import`), newest first.
     pub fn queue_trials(&self, source: Option<&str>, active: bool, limit: u32) -> Result<Vec<ManualTrial>> {
+        self.queue_trial_page(source, active, None, 0, limit)
+    }
+
+    /// Persisted outcomes for exactly one Queue job, with completed results first.
+    pub fn queue_process_results(&self, id: &str, offset: u32, limit: u32) -> Result<Vec<ManualTrial>> {
+        self.queue_trial_page(None, id.starts_with("source:"), Some(id), offset, limit)
+    }
+
+    fn queue_trial_page(&self, source: Option<&str>, active: bool, process: Option<&str>, offset: u32, limit: u32) -> Result<Vec<ManualTrial>> {
         let conn = self.read();
         let mut stmt = conn.prepare(&format!(
             "SELECT * FROM (
                SELECT t.id, e.source_text, e.canonical_hash, t.settings_json, t.state, t.alpha_id, t.error_json,
                       json_extract(t.capsule_json, '$.label'), t.created_at, t.updated_at,
                       m.sharpe, m.fitness, m.turnover, m.returns, m.drawdown, m.margin, a.status,
-                      {SOURCE_SQL} AS source, tc.campaign_name, h.title
+                      {SOURCE_SQL} AS source, tc.campaign_name, h.title,
+                      COALESCE('campaign:' || tc.campaign_id, 'batch:' || json_extract(t.capsule_json, '$.experimentId'), 'source:' || ({SOURCE_SQL})) AS process_id
                FROM trial t JOIN expression e ON e.id = t.expression_id
                LEFT JOIN alpha_metric m ON m.alpha_id = t.alpha_id AND m.period = 'is'
                LEFT JOIN alpha a ON a.alpha_id = t.alpha_id
                LEFT JOIN trial_campaign tc ON tc.trial_id = t.id
                LEFT JOIN hypothesis h ON h.id = t.hypothesis_id
                WHERE (?2 = 0 OR t.state IN ('planned', 'queued', 'running'))
-                 AND t.id NOT IN (SELECT trial_id FROM trial_dismissed)
+                 AND (?4 IS NOT NULL OR t.id NOT IN (SELECT trial_id FROM trial_dismissed))
              )
              WHERE (?1 IS NULL OR source = ?1)
-             ORDER BY created_at DESC, id LIMIT ?3"
+               AND (?4 IS NULL OR (process_id = ?4 AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'queue.dismiss.' || ?4)))
+             ORDER BY CASE WHEN ?4 IS NOT NULL AND state = 'done' THEN 0 ELSE 1 END, created_at DESC, id LIMIT ?3 OFFSET ?5"
         ))?;
         let rows = stmt
-            .query_map(params![source, i64::from(active), limit], |r| {
+            .query_map(params![source, i64::from(active), limit, process, offset], |r| {
                 Ok((
                     ManualTrial {
                         id: r.get(0)?,
@@ -616,6 +726,61 @@ mod tests {
             5,
             "restored to view"
         );
+    }
+
+    #[test]
+    fn pausing_a_simulation_process_blocks_only_its_jobs_until_resumed() {
+        let store = Store::open_in_memory().unwrap();
+        let trials = [
+            (seed(&store, "rank(close)", "planned", None), "one"),
+            (seed(&store, "rank(volume)", "planned", None), "two"),
+        ];
+        let jobs: Vec<_> = trials.iter().map(|(id, process)| {
+            store.conn().execute(
+                "UPDATE trial SET capsule_json = json_object('experimentId', ?2, 'label', 'ladder rung 1') WHERE id = ?1",
+                params![id, process],
+            ).unwrap();
+            store.enqueue("Regular", std::slice::from_ref(id), &serde_json::json!([{}]), 100).unwrap()
+        }).collect();
+        store.pause_simulation_process("one", true).unwrap();
+        assert_eq!(store.queue_counts().unwrap().sims_held, 1);
+        assert!(store.dismiss_simulation_process("batch:one").is_err());
+        let processes = store.simulation_processes().unwrap();
+        assert_eq!(processes.len(), 2);
+        assert!(processes.iter().any(|p| p.experiment_id.as_deref() == Some("one") && p.process_paused));
+        assert_eq!(store.claim_next(now_ms()).unwrap().unwrap().id, jobs[1]);
+        assert!(store.claim_next(now_ms()).unwrap().is_none());
+        store.pause_simulation_process("one", false).unwrap();
+        assert_eq!(store.claim_next(now_ms()).unwrap().unwrap().id, jobs[0]);
+    }
+
+    #[test]
+    fn settled_process_cards_survive_until_dismissed() {
+        let store = Store::open_in_memory().unwrap();
+        let id = seed(&store, "rank(close)", "done", None);
+        store.conn().execute(
+            "UPDATE trial SET capsule_json = json_object('experimentId', 'finished') WHERE id = ?1",
+            [&id],
+        ).unwrap();
+        let cards = store.simulation_processes().unwrap();
+        assert_eq!((cards.len(), cards[0].done, cards[0].waiting), (1, 1, 0));
+        let waiting = seed(&store, "rank(open)", "queued", None);
+        store.conn().execute(
+            "UPDATE trial SET capsule_json = json_object('experimentId', 'other') WHERE id = ?1",
+            [&waiting],
+        ).unwrap();
+        store.stop_simulation_process("other").unwrap();
+        let other = store.simulation_processes().unwrap().into_iter()
+            .find(|process| process.id == "batch:other").unwrap();
+        assert_eq!(other.waiting, 1);
+        assert!(other.process_paused && other.process_stopped);
+        let results = store.queue_process_results("batch:finished", 0, 20).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(store.queue_process_results("batch:other", 0, 20).unwrap()[0].id, waiting);
+        store.dismiss_simulation_process("batch:finished").unwrap();
+        assert!(store.queue_process_results("batch:finished", 0, 20).unwrap().is_empty());
+        assert!(store.simulation_processes().unwrap().iter().all(|p| p.id != "batch:finished"));
+        assert_eq!(store.trial(&id).unwrap().state, "done");
     }
 
     /// Offspring pairs link a finished child to its finished parent with both metrics, filtered by

@@ -6,7 +6,7 @@
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, SqlResultExt, Store, StoreError, new_id, now_ms};
+use crate::{Result, SqlResultExt, Store, StoreError, from_json, new_id, now_ms, to_json};
 
 /// One prompt as kept.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -75,6 +75,26 @@ pub struct SpcInstrument {
     pub listing: Option<String>,
     #[serde(default)]
     pub listing_detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpcRunRecord {
+    pub id: String,
+    pub created_at: i64,
+    pub provider: Option<String>,
+    pub model_version: Option<String>,
+    pub searched: Option<bool>,
+    pub searches: Option<i64>,
+    pub problems: Vec<String>,
+    pub current_prompt: bool,
+}
+
+pub struct SpcRunOrigin<'a> {
+    pub prompt_text: &'a str,
+    pub provider: Option<&'a str>,
+    pub searched: Option<bool>,
+    pub searches: Option<u64>,
 }
 
 /// The same thesis written with other spacing or letter case is the same prompt.
@@ -159,12 +179,15 @@ impl Store {
         let id = match &d.id {
             Some(id) => {
                 let before = self.spc_prompt(id)?;
-                let changed = fingerprint(&before.prompt_text) != print;
+                let changed = before.prompt_text != text;
                 self.conn().execute(
                     "UPDATE spc_prompt SET name = ?2, thesis = ?3, prompt_text = ?4, region = ?5, sector = ?6,
                         frequency = ?7, weight = ?8, fingerprint = ?9, updated_at = ?10,
                         output_json = CASE WHEN ?11 THEN NULL ELSE output_json END,
                         problems_json = CASE WHEN ?11 THEN '[]' ELSE problems_json END,
+                        model = CASE WHEN ?11 THEN NULL ELSE model END,
+                        model_version = CASE WHEN ?11 THEN NULL ELSE model_version END,
+                        run_at = CASE WHEN ?11 THEN NULL ELSE run_at END,
                         status = CASE WHEN ?11 AND status != 'submitted' THEN 'draft' ELSE status END
                      WHERE id = ?1",
                     params![
@@ -246,8 +269,39 @@ impl Store {
         model_version: Option<&str>,
         instruments: &[SpcInstrument],
     ) -> Result<SpcPrompt> {
+        self.record_spc_output_for(id, output_json, problems, model, model_version, instruments, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_spc_output_for(
+        &self,
+        id: &str,
+        output_json: &str,
+        problems: &[String],
+        model: Option<&str>,
+        model_version: Option<&str>,
+        instruments: &[SpcInstrument],
+        origin: Option<SpcRunOrigin<'_>>,
+    ) -> Result<SpcPrompt> {
         let passed = problems.is_empty();
         self.tx(|tx| {
+            let time = now_ms();
+            let problems = to_json(problems)?;
+            if let Some(origin) = origin {
+                let current: Option<String> = tx.query_row(
+                    "SELECT prompt_text FROM spc_prompt WHERE id = ?1 AND deleted_at IS NULL",
+                    [id], |row| row.get(0),
+                ).optional()?;
+                if current.as_deref() != Some(origin.prompt_text) {
+                    return Err(StoreError::Invalid("The prompt was edited during this run. Run the current version again.".into()));
+                }
+                tx.execute(
+                    "INSERT INTO spc_prompt_run (run_id, prompt_id, prompt_text, created_at, provider, model_version, searched, searches, output_json, problems_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![new_id(), id, origin.prompt_text, time, origin.provider, model_version, origin.searched,
+                        origin.searches.map(|value| value.min(i64::MAX as u64) as i64), output_json, problems],
+                )?;
+            }
             let n = tx.execute(
                 "UPDATE spc_prompt SET output_json = ?2, problems_json = ?3, model = ?4, model_version = ?5,
                     run_at = ?6, updated_at = ?6,
@@ -256,10 +310,10 @@ impl Store {
                 params![
                     id,
                     output_json,
-                    serde_json::to_string(problems).unwrap_or_else(|_| "[]".into()),
+                    problems,
                     model,
                     model_version,
-                    now_ms(),
+                    time,
                     passed
                 ],
             )?;
@@ -280,6 +334,26 @@ impl Store {
             Ok(())
         })?;
         self.spc_prompt(id)
+    }
+
+    pub fn spc_run_history(&self, id: &str) -> Result<Vec<SpcRunRecord>> {
+        let conn = self.read();
+        let mut query = conn.prepare(
+            "SELECT r.run_id, r.created_at, r.provider, r.model_version, r.searched, r.searches, r.problems_json,
+                    p.prompt_text = r.prompt_text
+             FROM spc_prompt_run r JOIN spc_prompt p ON p.id = r.prompt_id
+             WHERE r.prompt_id = ?1 AND p.deleted_at IS NULL
+             ORDER BY r.created_at DESC, r.rowid DESC LIMIT 30",
+        )?;
+        let rows = query.query_map([id], |row| {
+            let problems: String = row.get(6)?;
+            Ok(SpcRunRecord {
+                id: row.get(0)?, created_at: row.get(1)?, provider: row.get(2)?,
+                model_version: row.get(3)?, searched: row.get(4)?, searches: row.get(5)?,
+                problems: from_json(&problems).unwrap_or_default(), current_prompt: row.get(7)?,
+            })
+        })?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
     }
 
     /// The instruments of every kept prompt's last passing output, by prompt.

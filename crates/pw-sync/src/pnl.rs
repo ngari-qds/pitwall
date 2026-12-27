@@ -27,9 +27,6 @@ pub const YEARLY_STATS: &str = "yearly-stats";
 pub const TURNOVER: &str = "turnover";
 /// The record sets a PnL sync can fetch beside daily PnL.
 pub const EXTRA_SETS: [&str; 2] = [YEARLY_STATS, TURNOVER];
-/// Longest pause between passes over the alphas still being computed (a longer `Retry-After` is
-/// waited out over several passes, never given up on after one).
-const MAX_WAIT: Duration = Duration::from_secs(20);
 /// Record sets are heavy for BRAIN: one alpha's every this long at most, well under its rate limit
 /// (the governor's own pacing and any pause BRAIN asks for still apply on top).
 const SPACING: Duration = Duration::from_millis(700);
@@ -62,7 +59,7 @@ pub struct PnlSyncOptions {
     pub max_requests: Option<u32>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PnlSyncReport {
     pub requested: usize,
@@ -82,6 +79,11 @@ pub struct PnlSyncReport {
     /// True when the run stopped at its API call budget; `left` were not fetched.
     pub budget_reached: bool,
     pub left: usize,
+    /// Exact alpha and record-set pairs still owed by this run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<(String, String)>,
+    #[serde(default)]
+    pub retry_after_ms: u64,
 }
 
 enum Got {
@@ -96,6 +98,15 @@ enum Got {
 enum What {
     Pnl,
     Set(&'static str),
+}
+
+impl What {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pnl => PNL,
+            Self::Set(name) => name,
+        }
+    }
 }
 
 /// Daily values from a record set's `date` and `pnl` columns, skipping rows without both.
@@ -208,39 +219,31 @@ pub async fn sync_pnl(
     options: &PnlSyncOptions,
     progress: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<PnlSyncReport, SyncError> {
-    let limit = options.limit.unwrap_or(u32::MAX);
-    let pnl_ids: Vec<String> = if !options.alpha_ids.is_empty() {
-        options.alpha_ids.clone()
-    } else if options.refresh {
-        let mut ids = store.alpha_ids_in(&options.scope)?;
-        ids.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        ids
-    } else if let Some(days) = options.stale_days {
-        let before = pw_store::now_ms() - i64::from(days) * 86_400_000;
-        store.alphas_with_stale_series_in(PNL, &options.scope, before, limit)?
-    } else {
-        store.alphas_missing_series_in(PNL, &options.scope, limit)?
+    sync_pnl_resuming(session, store, governor, options, None, progress).await
+}
+
+/// Continues the exact alpha and record-set pairs from a previous report when given a checkpoint.
+pub async fn sync_pnl_resuming(
+    session: &SessionManager,
+    store: &Store,
+    governor: Option<&Governor>,
+    options: &PnlSyncOptions,
+    pending: Option<&[(String, String)]>,
+    progress: &(dyn Fn(&str) + Send + Sync),
+) -> Result<PnlSyncReport, SyncError> {
+    let mut queue = match pending {
+        Some(pairs) => pairs.iter().filter_map(|(id, name)| {
+            let what = if name == PNL {
+                What::Pnl
+            } else {
+                What::Set(extra_sets(std::slice::from_ref(name)).into_iter().next()?)
+            };
+            Some((id.clone(), what))
+        }).collect(),
+        None => pnl_queue(store, options)?,
     };
-    let mut queue: Vec<(String, What)> = pnl_ids.into_iter().map(|id| (id, What::Pnl)).collect();
-    for set in extra_sets(&options.sets) {
-        let ids = if !options.alpha_ids.is_empty() {
-            options.alpha_ids.clone()
-        } else if options.refresh {
-            let mut ids = store.alpha_ids_in(&options.scope)?;
-            ids.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-            ids
-        } else if set == TURNOVER {
-            store.alphas_missing_series_in(TURNOVER, &options.scope, limit)?
-        } else {
-            store.alphas_missing_recordset_in(set, &options.scope, limit)?
-        };
-        queue.extend(ids.into_iter().map(|id| (id, What::Set(set))));
-    }
+    let mut report = PnlSyncReport { requested: queue.len(), ..PnlSyncReport::default() };
     let budget = options.max_requests.map(|m| m as usize);
-    let mut report = PnlSyncReport {
-        requested: queue.len(),
-        ..PnlSyncReport::default()
-    };
 
     let mut network_failures = 0u32;
     let mut waiting_since: Option<std::time::Instant> = None;
@@ -255,13 +258,14 @@ pub async fn sync_pnl(
             ));
         }
         let mut waiting = Vec::new();
-        let mut longest = Duration::ZERO;
+        let mut retry_at = std::time::Instant::now();
         let total = queue.len();
-        let round_started = std::time::Instant::now();
         for (i, (id, what)) in queue.iter().enumerate() {
             if budget.is_some_and(|b| report.requests >= b) {
                 report.budget_reached = true;
                 report.left = total - i + waiting.len();
+                report.not_ready = waiting.len();
+                report.pending = pending_pairs(waiting.iter().chain(&queue[i..]));
                 break 'rounds;
             }
             if i % 25 == 0 {
@@ -303,16 +307,23 @@ pub async fn sync_pnl(
                     }
                 }
                 Ok(Got::Wait(d)) => {
-                    longest = longest.max(d);
+                    let now = std::time::Instant::now();
+                    retry_at = retry_at.max(now.checked_add(d).unwrap_or(now + PATIENCE));
                     waiting.push((id.clone(), *what));
                 }
                 Ok(Got::Missing) => report.unavailable += 1,
-                Err(
-                    SyncError::Session(SessionError::Brain(BrainError::RateLimited { .. }))
-                    | SyncError::Wait(_),
-                ) => {
+                Err(e @ (SyncError::Session(SessionError::Brain(BrainError::RateLimited { .. }))
+                    | SyncError::Wait(_))) => {
+                    let delay = match e {
+                        SyncError::Wait(delay) => Some(delay),
+                        SyncError::Session(SessionError::Brain(BrainError::RateLimited { retry_after })) => retry_after,
+                        _ => None,
+                    };
+                    let wait = retry_at.saturating_duration_since(std::time::Instant::now());
+                    report.retry_after_ms = u64::try_from(wait.max(delay.unwrap_or_default()).as_millis()).unwrap_or(u64::MAX);
                     report.rate_limited = true;
                     report.not_ready += waiting.len();
+                    report.pending = pending_pairs(waiting.iter().chain(&queue[i..]));
                     break 'rounds;
                 }
                 Err(SyncError::Session(SessionError::Locked(state))) => {
@@ -338,18 +349,13 @@ pub async fn sync_pnl(
             break;
         }
         let since = *waiting_since.get_or_insert_with(std::time::Instant::now);
-        if round == RETRY_ROUNDS || since.elapsed() >= PATIENCE {
+        let wait = retry_at.saturating_duration_since(std::time::Instant::now()).max(Duration::from_millis(10));
+        if round == RETRY_ROUNDS || since.elapsed().saturating_add(wait) >= PATIENCE {
             report.not_ready += waiting.len();
-            queue.clear();
+            report.pending = pending_pairs(&waiting);
+            report.retry_after_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
             break;
         }
-        // Wait only for what the pass itself did not already: asking 1,500 alphas takes about
-        // twenty minutes, by which time BRAIN has computed most of them. A long `Retry-After` is
-        // waited out across passes (at most MAX_WAIT at a time), not taken as "not ready".
-        let wait = longest
-            .saturating_sub(round_started.elapsed())
-            .min(MAX_WAIT)
-            .max(Duration::from_millis(10));
         tokio::time::sleep(wait).await;
         queue = waiting;
     }
@@ -358,6 +364,42 @@ pub async fn sync_pnl(
     report.with_pnl = coverage.with_series;
     report.alphas = coverage.alphas;
     Ok(report)
+}
+
+fn pending_pairs<'a>(work: impl IntoIterator<Item = &'a (String, What)>) -> Vec<(String, String)> {
+    work.into_iter().map(|(id, what)| (id.clone(), what.name().into())).collect()
+}
+
+fn pnl_queue(store: &Store, options: &PnlSyncOptions) -> Result<Vec<(String, What)>, SyncError> {
+    let limit = options.limit.unwrap_or(u32::MAX);
+    let pnl_ids = if !options.alpha_ids.is_empty() {
+        options.alpha_ids.clone()
+    } else if options.refresh {
+        let mut ids = store.alpha_ids_in(&options.scope)?;
+        ids.truncate(limit as usize);
+        ids
+    } else if let Some(days) = options.stale_days {
+        let before = pw_store::now_ms() - i64::from(days) * 86_400_000;
+        store.alphas_with_stale_series_in(PNL, &options.scope, before, limit)?
+    } else {
+        store.alphas_missing_series_in(PNL, &options.scope, limit)?
+    };
+    let mut queue: Vec<_> = pnl_ids.into_iter().map(|id| (id, What::Pnl)).collect();
+    for set in extra_sets(&options.sets) {
+        let ids = if !options.alpha_ids.is_empty() {
+            options.alpha_ids.clone()
+        } else if options.refresh {
+            let mut ids = store.alpha_ids_in(&options.scope)?;
+            ids.truncate(limit as usize);
+            ids
+        } else if set == TURNOVER {
+            store.alphas_missing_series_in(TURNOVER, &options.scope, limit)?
+        } else {
+            store.alphas_missing_recordset_in(set, &options.scope, limit)?
+        };
+        queue.extend(ids.into_iter().map(|id| (id, What::Set(set))));
+    }
+    Ok(queue)
 }
 
 #[cfg(test)]

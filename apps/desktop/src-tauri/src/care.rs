@@ -122,6 +122,7 @@ impl Core {
             let policy = store.cleanup_policy()?;
             Ok(CleanupView {
                 unpromising: store.unpromising_count(&policy)?,
+                local_simulations: store.local_simulation_count()?,
                 last: store.last_cleanup()?,
                 policy,
             })
@@ -143,6 +144,11 @@ impl Core {
             store.clean_unpromising(&policy)
         })
         .await
+    }
+
+    pub async fn delete_local_simulations(&self) -> CmdResult<u64> {
+        let (store, _) = self.account_store().await?;
+        blocking(move || store.delete_local_simulations()).await
     }
 
     /// Sets how often automatic backups are written and how many are kept (older ones go now).
@@ -254,6 +260,7 @@ pub struct CleanupView {
     pub last: Option<pw_store::cleanup::CleanupReport>,
     /// Alphas the policy calls unpromising now.
     pub unpromising: u64,
+    pub local_simulations: u64,
 }
 
 /// What removing an account's data did.

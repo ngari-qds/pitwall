@@ -298,10 +298,6 @@ pub struct Core {
     pub(crate) keep_awake: std::sync::atomic::AtomicBool,
     /// The research agents' processes.
     agents: crate::agentruns::Procs,
-    /// Spotify, as a remote for the Spotify app you run (needs no BRAIN sign-in).
-    music: Arc<pw_music::Spotify>,
-    /// Radio and Audius: music the window plays itself.
-    free_music: Arc<pw_music::free::FreeMusic>,
     /// Who may use the app: the licence check after sign-in.
     license: crate::license::LicenseGate,
 }
@@ -337,10 +333,6 @@ impl Core {
         let client = BrainClient::with_observer(brain_url, Some(observer))
             .map_err(|e| CommandError::new("internal", e.to_string()))?;
         let session = SessionManager::new(client, secrets.clone(), paths::session_dir(&home), session_cfg);
-        let music = Arc::new(pw_music::Spotify::new(
-            secrets.clone(),
-            pw_music::Endpoints::default(),
-        ));
         Ok(Self {
             home,
             session,
@@ -356,24 +348,12 @@ impl Core {
             os_notifications: std::sync::atomic::AtomicBool::new(true),
             keep_awake: std::sync::atomic::AtomicBool::new(true),
             agents: crate::agentruns::Procs::default(),
-            music,
-            free_music: Arc::new(pw_music::free::FreeMusic::new(
-                pw_music::free::FreeEndpoints::default(),
-            )),
             license: crate::license::LicenseGate::default(),
         })
     }
 
     pub(crate) fn license_gate(&self) -> &crate::license::LicenseGate {
         &self.license
-    }
-
-    pub(crate) fn free_music(&self) -> &Arc<pw_music::free::FreeMusic> {
-        &self.free_music
-    }
-
-    pub(crate) fn music(&self) -> &Arc<pw_music::Spotify> {
-        &self.music
     }
 
     pub fn session(&self) -> &Arc<SessionManager> {
@@ -811,11 +791,12 @@ impl Core {
         &self,
         query: &str,
         scope: Option<&ScopeArg>,
+        kind: Option<&str>,
         limit: u32,
     ) -> CmdResult<Vec<FieldHit>> {
         let (_, store) = self.gate().await?;
         let key = scope.map(|s| ScopeKey::new(&s.instrument_type, &s.region, s.delay, &s.universe));
-        Ok(store.search_fields(query, key.as_ref(), limit.clamp(1, 500))?)
+        Ok(store.search_fields_kind(query, key.as_ref(), kind, limit.clamp(1, 500))?)
     }
 
     /// The account's operators as the compiler reads them: each one's required and optional
@@ -1335,10 +1316,14 @@ mod tests {
             "ai"
         );
         assert_eq!(
-            core.spc_run(v.prompt.id.clone(), true).await.unwrap_err().kind,
+            core.spc_run(v.prompt.id.clone(), true, None).await.unwrap_err().kind,
+            "invalid"
+        );
+        assert_eq!(
+            core.spc_run(v.prompt.id.clone(), false, None).await.unwrap_err().kind,
             "ai"
         );
-        // An output got elsewhere is checked and kept; its first pass sets weight and frequency.
+        // A passing sample keeps the user's choices and offers a frequency based on the horizons.
         let out = r#"[{"company_name":"Apple Inc.","ticker":"AAPL","isin":"US0378331005","mic":"XNAS","confidence_score":0.8,"investment_horizon":60,"return_prediction":0.05},
                      {"company_name":"SAP SE","ticker":"SAP","isin":"DE0007164600","mic":"XETR","confidence_score":-0.4,"investment_horizon":40,"return_prediction":0.03}]"#;
         let c = core
@@ -1353,8 +1338,9 @@ mod tests {
         assert_eq!(c.prompt.status, "tested");
         assert!(c.check.as_ref().unwrap().problems.is_empty());
         assert_eq!(c.prompt.model.as_deref(), Some("Claude"));
-        assert_eq!(c.prompt.frequency, "Monthly", "from the horizons");
-        assert!(c.prompt.weight > 0.0 && c.prompt.weight <= 1.0);
+        assert_eq!(c.prompt.frequency, "Weekly");
+        assert_eq!(c.suggested_frequency.as_deref(), Some("Monthly"));
+        assert_eq!(c.prompt.weight, 0.5);
         assert!(c.segments.contains(&"Americas".to_string()) && c.segments.contains(&"EMEA".to_string()));
         let o = core.spc_overview().await.unwrap();
         assert_eq!(o.coverage.instruments, 2);
@@ -1366,12 +1352,8 @@ mod tests {
                 .status,
             "submitted"
         );
-        // Without an AI, sector segments come from the prompt's own sector.
-        assert!(
-            c.segments.contains(&"Industrials".to_string()),
-            "{:?}",
-            c.segments
-        );
+        // A prompt's sector preference gives no evidence about its returned instruments.
+        assert!(!c.segments.contains(&"Industrials".to_string()), "{:?}", c.segments);
         assert!(c.instruments.iter().all(|i| i.sector.is_none()));
         // A position a listing check found no such ISIN for is dropped, the rest kept as they are.
         {

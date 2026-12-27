@@ -113,10 +113,6 @@ impl AlphaFetchFilter {
         self == &Self::default()
     }
 
-    fn dated(&self) -> bool {
-        self.created_from.is_some() || self.created_before.is_some()
-    }
-
     /// Whether a listed alpha passes the statistics filters.
     fn keeps(&self, a: &Alpha) -> bool {
         let is = a.in_sample.as_ref();
@@ -354,6 +350,7 @@ fn store_rows(
     scope: &AlphaScope,
     set: AlphaSet,
     filter: &AlphaFetchFilter,
+    observe: Option<&(dyn Fn(&Alpha) + Send + Sync)>,
 ) -> Result<(usize, usize, usize, usize, usize), SyncError> {
     let mut unreadable = 0;
     let mut filtered = 0;
@@ -376,7 +373,11 @@ fn store_rows(
         })
         .collect();
     let hashed = alphas.iter().filter(|(_, h)| h.is_some()).count();
-    let inside = alphas.iter().filter(|(a, _)| in_scope(a, scope, set)).count();
+    let mut inside = 0;
+    for (a, _) in alphas.iter().filter(|(a, _)| in_scope(a, scope, set)) {
+        inside += 1;
+        if let Some(observe) = observe { observe(a); }
+    }
     for chunk in alphas.chunks(500) {
         store.upsert_alphas(chunk)?;
     }
@@ -397,14 +398,48 @@ pub async fn sync_alphas_from(
     progress: &(dyn Fn(&str) + Send + Sync),
     on_cursor: &(dyn Fn(&AlphaCursor) + Send + Sync),
 ) -> Result<AlphaSyncReport, SyncError> {
+    sync_alpha_windows(session, store, governor, options, cursor, progress, on_cursor, None).await
+}
+
+/// Reads a complete fresh listing and observes the in-scope records in that listing.
+/// Snapshot consumers receive an error if any listing page is incomplete or unreadable.
+pub async fn sync_alphas_observed(
+    session: &SessionManager,
+    store: &Store,
+    options: AlphaSyncOptions,
+    observe: &(dyn Fn(&Alpha) + Send + Sync),
+) -> Result<AlphaSyncReport, SyncError> {
+    sync_alpha_windows(session, store, None, options, None, &|_| {}, &|_| {}, Some(ListingObserver::Typed(observe))).await
+}
+
+enum ListingObserver<'a> {
+    Typed(&'a (dyn Fn(&Alpha) + Send + Sync)),
+    Raw(&'a (dyn Fn(&serde_json::Value) + Send + Sync)),
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn sync_alpha_windows(
+    session: &SessionManager,
+    store: &Store,
+    governor: Option<&Governor>,
+    options: AlphaSyncOptions,
+    cursor: Option<AlphaCursor>,
+    progress: &(dyn Fn(&str) + Send + Sync),
+    on_cursor: &(dyn Fn(&AlphaCursor) + Send + Sync),
+    observe: Option<ListingObserver<'_>>,
+) -> Result<AlphaSyncReport, SyncError> {
     let scope = options.scope.normalized();
     let set = options.set;
-    let filter = &options.filter;
+    let filter = AlphaFetchFilter {
+        min_sharpe: options.filter.min_sharpe.or(options.min_sharpe),
+        min_fitness: options.filter.min_fitness.or(options.min_fitness),
+        ..options.filter.clone()
+    };
     let key = set_high_water_key(set, &scope);
     // Submitted alphas are always listed over their whole history: an alpha is often submitted
     // long after it was created, so a creation-date mark would miss it. Explicit dates are a
     // one-off window that leaves the mark alone.
-    let incremental = !options.full && set != AlphaSet::Submitted && !filter.dated();
+    let incremental = !options.full && set != AlphaSet::Submitted && filter.is_empty();
     let mut cur = cursor.unwrap_or_default();
     let until = match cur.until {
         Some(u) => u,
@@ -463,8 +498,8 @@ pub async fn sync_alphas_from(
             region: scope.region.clone(),
             delay: scope.delay,
             universe: scope.universe.clone(),
-            min_sharpe: options.min_sharpe,
-            min_fitness: options.min_fitness,
+            min_sharpe: filter.min_sharpe,
+            min_fitness: filter.min_fitness,
             limit: 100,
             ..AlphaQuery::default()
         };
@@ -514,7 +549,21 @@ pub async fn sync_alphas_from(
                 fetched += page.results.len() as u64;
                 rows.extend(page.results);
             }
-            let (s, h, u, i, f) = store_rows(store, rows, &scope, set, filter)?;
+            if observe.is_some() && fetched != first.count {
+                return Err(SyncError::Unexpected("BRAIN returned an incomplete alpha listing".into()));
+            }
+            let typed = match &observe {
+                Some(ListingObserver::Typed(observe)) => Some(*observe),
+                Some(ListingObserver::Raw(observe)) => {
+                    for row in &rows { observe(row); }
+                    None
+                }
+                None => None,
+            };
+            let (s, h, u, i, f) = store_rows(store, rows, &scope, set, &filter, typed)?;
+            if typed.is_some() && u != 0 {
+                return Err(SyncError::Unexpected("BRAIN returned unreadable alphas in the listing".into()));
+            }
             stored += s;
             hashed += h;
             unreadable += u;
@@ -532,7 +581,7 @@ pub async fn sync_alphas_from(
             });
         }
     }
-    if !filter.dated() {
+    if filter.is_empty() {
         store.set_meta(&key, &until.to_rfc3339())?;
     }
 

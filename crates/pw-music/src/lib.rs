@@ -33,7 +33,7 @@ pub const SCOPES: &[&str] = &[
     "user-modify-playback-state",
     "user-read-currently-playing",
     "playlist-read-private",
-    "playlist-read-collaborative",
+    "playlist-modify-private",
 ];
 
 /// The keychain service everything is kept under.
@@ -721,14 +721,43 @@ impl Spotify {
 
     /// Your playlists (the first 50).
     pub async fn playlists(&self) -> Result<Vec<Playlist>> {
+        let me = self.call(reqwest::Method::GET, "/me", None).await?.unwrap_or_default();
+        let owner = str_of(&me, "id").ok_or_else(|| MusicError::Refused("Spotify did not return the connected account ID".into()))?;
         let v = self
             .call(reqwest::Method::GET, "/me/playlists?limit=50", None)
             .await?
             .unwrap_or_default();
         Ok(v.get("items")
             .and_then(Value::as_array)
-            .map(|d| d.iter().filter_map(parse_playlist).collect())
+            .map(|d| d.iter().filter(|p| p.get("owner").and_then(|o| str_of(o, "id")).as_deref() == Some(owner.as_str())).filter_map(parse_playlist).collect())
             .unwrap_or_default())
+    }
+
+    pub async fn create_private_playlist(&self, name: &str) -> Result<Playlist> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 100 {
+            return Err(MusicError::Refused("Enter a playlist name of 1–100 characters".into()));
+        }
+        let v = self.call(reqwest::Method::POST, "/me/playlists", Some(serde_json::json!({
+            "name": name, "public": false, "collaborative": false
+        }))).await?.unwrap_or_default();
+        parse_playlist(&v).ok_or_else(|| MusicError::Refused("Spotify did not return the new playlist".into()))
+    }
+
+    pub async fn add_to_private_playlist(&self, id: &str, uri: &str) -> Result<()> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric())
+            || !uri.strip_prefix("spotify:track:").is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric())) {
+            return Err(MusicError::Refused("Choose a Spotify playlist and track".into()));
+        }
+        let me = self.call(reqwest::Method::GET, "/me", None).await?.unwrap_or_default();
+        let path = format!("/playlists/{id}");
+        let playlist = self.call(reqwest::Method::GET, &path, None).await?.unwrap_or_default();
+        let owner = playlist.get("owner").and_then(|o| str_of(o, "id"));
+        if owner.is_none() || owner != str_of(&me, "id") || playlist.get("public").and_then(Value::as_bool) != Some(false) {
+            return Err(MusicError::Refused("Only a private playlist owned by the connected Spotify account can be edited".into()));
+        }
+        self.call(reqwest::Method::POST, &format!("{path}/items"), Some(serde_json::json!({"uris": [uri]}))).await?;
+        Ok(())
     }
 
     /// Tracks, albums and playlists matching words (ten of each).

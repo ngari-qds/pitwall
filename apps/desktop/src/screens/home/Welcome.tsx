@@ -72,7 +72,7 @@ export function Welcome({ onDone, onNavigate }: { onDone: () => void; onNavigate
               <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-accent-ink" aria-hidden="true" />
               <span>Research in Pitwall starts from a hypothesis written before testing: what you expect, and why the effect should exist. Write one down now; Research keeps it as a draft until you add its data, sign and budget and seal it.</span>
             </p>
-            <div className="grid max-w-3xl gap-3 md:grid-cols-2">
+            <div className="grid min-w-0 gap-3 md:grid-cols-2">
               <Field label="Title">
                 <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Overreaction to volume bursts reverts" />
               </Field>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { Badge, Button, Callout, Card, Checkbox, Input, NativeSelect, cn } from '@pitwall/ui';
 import { Dna, GitCompareArrows, PencilLine, Play, RefreshCw, Search, ShieldCheck, Shuffle } from 'lucide-react';
@@ -7,6 +7,7 @@ import { useRemembered } from '../../lib/useRemembered';
 import { sendToWorkbench } from '../../lib/workbenchDraft';
 import { AlphaActions } from '../../components/AlphaActions';
 import { MatrixFieldPicker } from './PythonBench';
+import { FieldSetPicker } from '../../components/FieldSetPicker';
 import { Drawer } from '../../components/Drawer';
 
 type Method = DecorrelateVariant['method'];
@@ -26,6 +27,7 @@ const KIND_TITLE: Record<string, string> = {
   clip: 'Extremes clipped, weights capped',
   bound: 'Bounded across stocks',
   settings: 'The alpha as it is, with other settings',
+  arithmetic: 'Ratios and historical comparisons',
   genetic: 'Operators replaced',
   field: 'Carried onto other data',
 };
@@ -34,7 +36,8 @@ const METHODS: { value: Method; label: string; title: string }[] = [
   { value: 'rewrite', label: 'Rewrite', title: 'The signal distributed differently: against its own history, within groups, another shape, its data’s common part taken out, another horizon' },
   { value: 'wrap', label: 'Wrap', title: 'The whole alpha inside another operator (for turnover and drawdown, only the operators that cut them)' },
   { value: 'settings', label: 'Settings', title: 'The alpha as it is, simulated with other settings' },
-  { value: 'genetic', label: 'Genetic', title: 'Its operators replaced by others that fit, and — when you give fields — its data carried onto each: one offspring per field, the same idea on fresh data' },
+  { value: 'field', label: 'Field swaps', title: 'The same expression using your replacement fields' },
+  { value: 'genetic', label: 'Genetic', title: 'Replace operators with others that fit the expression' },
 ];
 
 const GOALS: { value: ReworkGoal; label: string }[] = [
@@ -73,12 +76,8 @@ function Segmented<T extends string>({ value, options, onChange, label }: { valu
 }
 
 /**
- * Reworking an alpha without changing what it reads: its signal distributed differently, wrapped
- * by another operator, simulated with other settings, or genetically engineered (its operators
- * replaced by others that fit, one at a time or all at once). Every variant reads only the alpha's
- * own data field(s). Pick any alpha (stored here or fetched from BRAIN), lower its correlation,
- * turnover or drawdown, simulate the variants you tick, and compare them, with BRAIN's own checks
- * for those that pass the other bars.
+ * Generate expression and settings variants, simulate the ones you select, then compare their
+ * correlation, turnover, drawdown and BRAIN checks with the original alpha.
  */
 export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) {
   const [alphaId, setAlphaId] = useRemembered('workbench.decorrelate.alpha', '');
@@ -90,25 +89,15 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
   const [candidates, setCandidates] = useState<DecorrelateOriginal[]>([]);
   const [field, setField] = useState<string | null>(null);
   const [plan, setPlan] = useState<DecorrelatePlan | null>(null);
-  const [bred, setBred] = useState<DecorrelateVariant[]>([]);
+  const [generated, setGenerated] = useState<DecorrelateVariant[]>([]);
+  const generation = useRef(0);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [cmp, setCmp] = useState<DecorrelateComparison | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Genetic engineering: which operators, replaced by what, how.
   const [spec, setSpec] = useRemembered<GeneticSpec>('workbench.decorrelate.genetic', { sites: [], choices: [], mode: 'one', sameFamily: false, moreInputs: false, count: 30, seed: 1 });
-  // Datafield engineering: fields to carry the alpha's structure onto (one offspring per field). The
-  // raw text is kept apart so spaces type freely; the parsed ids are what breeding receives.
-  const [swapText, setSwapText] = useState((spec.swapFields ?? []).join(' '));
-  const setSwap = (text: string) => {
-    setSwapText(text);
-    setSpec((x) => ({ ...x, swapFields: text.split(/[\s,]+/).map((f) => f.trim()).filter(Boolean) }));
-  };
-  // Picked from the list, the raw text follows (and the other way round).
-  const setSwapFields = (fields: string[]) => {
-    setSwapText(fields.join(' '));
-    setSpec((x) => ({ ...x, swapFields: fields }));
-  };
+  const [swapFields, setSwapFields] = useRemembered<string[]>('workbench.decorrelate.swapFields', spec.swapFields ?? []);
   const [browse, setBrowse] = useState(false);
 
   useEffect(() => {
@@ -137,15 +126,18 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
     [alphaId, goal],
   );
   useEffect(() => {
+    generation.current += 1;
     setPlan(null);
-    setBred([]);
+    setGenerated([]);
     setCmp(null);
-    load(false, null);
-  }, [load]);
+    setBrowse(false);
+    if (alphaId) load(false, null);
+    else setBusy(null);
+  }, [alphaId, load]);
 
-  const all = useMemo(() => [...(plan?.variants ?? []), ...bred], [plan, bred]);
+  const all = useMemo(() => [...(plan?.variants ?? []), ...generated], [plan, generated]);
   const counts = useMemo(() => {
-    const c: Record<Method, number> = { rewrite: 0, wrap: 0, settings: 0, genetic: 0 };
+    const c: Record<Method, number> = { rewrite: 0, wrap: 0, settings: 0, genetic: 0, field: 0 };
     for (const v of all) c[v.method] += 1;
     return c;
   }, [all]);
@@ -159,25 +151,33 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
   const s = plan?.original.settings;
   const scope: CatalogScope | null = s ? { instrumentType: s.instrumentType, region: s.region, delay: s.delay, universe: s.universe } : null;
   const ownFields = anatomy?.fields ?? [];
+  const replacementKinds = plan?.replacementKinds?.length ? plan.replacementKinds : ['MATRIX', 'VECTOR'];
 
-  async function breed() {
-    if (!alphaId) return;
-    setBusy('breed');
+  async function generate(kind: 'field' | 'genetic') {
+    if (!alphaId || busy || (kind === 'field' && !swapFields.length)) return;
+    const request = ++generation.current;
+    setBusy(kind);
     setError(null);
     try {
-      const v = await api.decorrelateGenetic(alphaId, goal, spec);
-      setBred(v);
-      setPicked((p) => new Set([...[...p].filter((k) => !bred.some((b) => keyOf(b) === k)), ...v.slice(0, 8).map(keyOf)]));
-      if (!v.length) setError(spec.swapFields?.length ? 'No offspring compiles with these choices: the fields you gave may be another kind than the alpha reads, already in it, or not simulatable here. Try other operators, families, pairs, or fields.' : 'No offspring compiles in this alpha’s scope with these choices: allow other families, pairs, or other operators — or give fields to carry it onto.');
+      const variants = kind === 'field'
+        ? await api.decorrelateFieldSwaps(alphaId, swapFields)
+        : await api.decorrelateGenetic(alphaId, goal, { ...spec, swapFields: [] });
+      if (request !== generation.current) return;
+      const replaced = new Set(generated.filter((v) => v.method === kind).map(keyOf));
+      setGenerated((current) => [...current.filter((v) => v.method !== kind), ...variants]);
+      setPicked((current) => new Set([...Array.from(current).filter((key) => !replaced.has(key)), ...variants.slice(0, 8).map(keyOf)]));
+      if (!variants.length) setError(kind === 'field'
+        ? 'No compatible field swaps compiled. Choose matrix replacements for matrix inputs and vector replacements for vector inputs in the alpha’s scope.'
+        : 'No operator replacements compiled. Try allowing other families, pairs, or operators.');
     } catch (e) {
-      setError(errorMessage(e));
+      if (request === generation.current) setError(errorMessage(e));
     } finally {
-      setBusy(null);
+      if (request === generation.current) setBusy(null);
     }
   }
 
   async function simulate() {
-    if (!plan?.original.settings || !picked.size) return;
+    if (!plan?.original.settings || !picked.size || busy) return;
     setBusy('simulate');
     try {
       const reqs: ManualRequest[] = all.filter((v) => picked.has(keyOf(v))).map((v) => ({ expression: v.expression, settings: v.settings ?? plan.original.settings!, label: labelFor(plan.original.alphaId, goal) }));
@@ -270,7 +270,7 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
             ))}
           </NativeSelect>
           {alphaId ? (
-            <Button size="sm" variant="ghost" className="h-8 px-2" loading={busy === 'refresh'} onClick={() => load(true, field)} title="Fetch this alpha again from BRAIN: its latest code, settings and status" aria-label="Refresh from BRAIN">
+            <Button size="sm" variant="ghost" className="h-8 px-2" loading={busy === 'refresh'} disabled={!!busy} onClick={() => load(true, field)} title="Fetch this alpha again from BRAIN: its latest code, settings and status" aria-label="Refresh from BRAIN">
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>
           ) : null}
@@ -288,12 +288,13 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <code className="min-w-0 flex-1 truncate font-data text-[11px] text-hi" title={o.expression}>{o.expression}</code>
             {anatomy?.fields.length ? (
-              <span className="flex shrink-0 items-center gap-1 text-[11px] text-lo" title="Every variant reads only these. Rewrites that need a partner pair the alpha with the field chosen here.">
+              <span className="flex shrink-0 items-center gap-1 text-[11px] text-lo" title="The original alpha's fields. Rewrites that need a partner use the field chosen here.">
                 Reads
                 {anatomy.fields.map((f) => (
                   <button
                     key={f}
                     type="button"
+                    disabled={!!busy}
                     onClick={() => f !== field && load(false, f)}
                     aria-pressed={f === field}
                     className={cn('ah-focus-ring border px-1.5 font-data text-[10px]', f === field ? 'border-accent text-accent-ink' : 'border-border text-mid hover:border-accent')}
@@ -307,7 +308,7 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
         ) : null}
         {alphaId ? (
           <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
-            <Segmented<Method> label="Method" value={method} onChange={setMethod} options={METHODS.map((m) => ({ ...m, count: counts[m.value] || undefined }))} />
+            <Segmented<Method> label="Method" value={method} onChange={(next) => { setMethod(next); setTab('variants'); }} options={METHODS.map((m) => ({ ...m, count: counts[m.value] || undefined }))} />
             <span className="ml-2 text-[10px] font-semibold uppercase tracking-widest text-lo">Lower its</span>
             <NativeSelect className="h-7 w-32 py-0 text-xs" value={goal} onChange={(e) => setGoal(e.target.value as ReworkGoal)} aria-label="Lower its">
               {GOALS.map((g) => <option key={g.value} value={g.value}>{g.label}</option>)}
@@ -322,9 +323,22 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
 
       <Card className="flex min-h-0 min-w-0 flex-col p-0">
         {!alphaId ? (
-          <div className="grid h-full place-items-center p-6 text-center text-sm text-lo">Open an alpha by its id, or pick a promising one above: Pitwall writes variants of its idea that read only its own data.</div>
+          <div className="grid h-full place-items-center p-6 text-center text-sm text-lo">Open an alpha by its ID or pick one above to write variants.</div>
         ) : tab === 'variants' ? (
           <>
+            {method === 'field' && plan ? (
+              <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+                <Button size="sm" variant="outline" disabled={!scope || !!busy} onClick={() => setBrowse(true)} title={scope ? undefined : 'Refresh the alpha from BRAIN to load its scope'}>
+                  <Search className="h-3.5 w-3.5" aria-hidden="true" /> Browse fields
+                </Button>
+                <span className="min-w-0 flex-1 truncate font-data text-[11px] text-mid" title={swapFields.length < 3 ? swapFields.join(', ') : undefined}>
+                  {swapFields.length ? `${swapFields.length} replacement field(s) chosen` : 'Choose replacement fields'}
+                </span>
+                <Button size="sm" variant="accent" loading={busy === 'field'} disabled={!swapFields.length || !scope || !!busy} onClick={() => void generate('field')}>
+                  Generate swaps
+                </Button>
+              </div>
+            ) : null}
             {method === 'genetic' && anatomy ? (
               <div className="grid shrink-0 gap-2 border-b border-border px-3 py-2">
                 <div className="flex flex-wrap items-center gap-1.5" aria-label="Operators in this alpha">
@@ -334,7 +348,7 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
                     <span key={s.index} className={cn('inline-flex items-center gap-1 border px-1.5 py-0.5', siteOn(s.index) && s.replacements.length ? 'border-accent/60 bg-accent/5' : 'border-border opacity-70')} title={`${s.text}\n${s.shape}${s.replacements.length ? '' : '\nNothing in the account fits its shape'}`}>
                       <input
                         type="checkbox"
-                        aria-label={`Replace ${s.operator}`}
+                        aria-label={`Replace ${s.operator} at call ${s.index + 1}`}
                         disabled={!s.replacements.length}
                         checked={siteOn(s.index) && s.replacements.length > 0}
                         onChange={() =>
@@ -345,7 +359,7 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
                           })
                         }
                       />
-                      <span className="font-data text-[11px] text-hi">{s.operator}</span>
+                      <span className="font-data text-[11px] text-hi">{s.operator}{anatomy.sites.some((site) => site.index !== s.index && site.operator === s.operator) ? ` #${s.index + 1}` : ""}</span>
                       <select
                         aria-label={`Replacement for ${s.operator}`}
                         className="ah-focus-ring h-6 max-w-[9rem] border border-border bg-s1 px-1 text-[10px] text-hi"
@@ -361,20 +375,6 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
                     </span>
                   ))}
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5" aria-label="Data to carry the structure onto">
-                  <span className="text-[10px] font-semibold uppercase tracking-widest text-lo" title="Each field you give is swapped in for a field of the same kind the alpha reads — one offspring per field, the same structure on fresh data. Vector for vector, matrix for matrix.">Carry onto</span>
-                  <Input
-                    className="h-7 min-w-[16rem] flex-1 px-1.5 text-[11px] font-data"
-                    value={swapText}
-                    onChange={(e) => setSwap(e.target.value)}
-                    placeholder="field ids to carry this idea onto, e.g. anl4_bps anl4_ebit (one offspring each)"
-                    aria-label="Fields to carry the structure onto"
-                  />
-                  {spec.swapFields?.length ? <span className="shrink-0 font-data text-[10px] text-mid">{spec.swapFields.length} field{spec.swapFields.length === 1 ? '' : 's'}</span> : null}
-                  <Button size="sm" variant="outline" className="h-7 shrink-0 px-2 text-[11px]" disabled={!scope} onClick={() => setBrowse(true)} title={scope ? 'Browse the account’s data to pick fields to carry this idea onto, filtered by how many users or alphas already use them' : 'Refresh the alpha from BRAIN first, so its scope is known'}>
-                    <Search className="h-3.5 w-3.5" aria-hidden="true" /> Browse fields
-                  </Button>
-                </div>
                 <div className="flex flex-wrap items-center gap-3 text-[11px]">
                   <Segmented<'one' | 'all'> label="How" value={spec.mode} onChange={(m) => setSpec((x) => ({ ...x, mode: m }))} options={[{ value: 'one', label: 'One at a time', title: 'Each chosen operator replaced on its own' }, { value: 'all', label: 'All at once', title: 'Every chosen operator replaced in each offspring' }]} />
                   <Checkbox checked={spec.sameFamily} onChange={(e) => setSpec((x) => ({ ...x, sameFamily: e.target.checked }))} label="Same family only" title="Time series for time series, group for group…" />
@@ -385,7 +385,7 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
                   <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => setSpec((x) => ({ ...x, seed: x.seed + 1 }))} title="Another draw of replacements">
                     <Shuffle className="h-3.5 w-3.5" aria-hidden="true" /> New draw
                   </Button>
-                  <Button size="sm" variant="accent" className="ml-auto h-7" loading={busy === 'breed'} onClick={breed} disabled={!replaceable.length && !spec.swapFields?.length} title="Write the offspring: each checked in the alpha’s scope, keywords as each operator’s rule says — operator swaps read only its own data, field swaps carry its structure onto the fields you gave">
+                  <Button size="sm" variant="accent" className="ml-auto h-7" loading={busy === 'genetic'} onClick={() => void generate('genetic')} disabled={!replaceable.length || !!busy} title="Write variants with operator replacements checked in the alpha’s scope">
                     <Dna className="h-3.5 w-3.5" aria-hidden="true" /> Breed
                   </Button>
                 </div>
@@ -395,7 +395,7 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
               {!plan && busy ? <p className="p-3 text-xs text-lo">{busy === 'open' ? 'Fetching the alpha if needed, then writing variants…' : 'Fetching it again from BRAIN…'}</p> : null}
               {plan && !groups.length ? (
                 <p className="p-3 text-xs text-md">
-                  {method === 'genetic' ? 'Choose the operators to replace, or give fields to carry this idea onto, then Breed.' : method === 'settings' ? 'No other settings serve this goal here.' : 'No variant compiles in this alpha’s scope with its own data: its expression could not be read, or the account lacks the operators.'}
+                  {method === 'field' ? 'Choose fields, then generate swaps.' : method === 'genetic' ? 'Choose operators to replace, then select Breed.' : method === 'settings' ? 'No other settings serve this goal here.' : 'No variant compiles in this alpha’s scope with its own data: its expression could not be read, or the account lacks the operators.'}
                 </p>
               ) : null}
               {groups.map(([kind, vs]) => {
@@ -443,7 +443,7 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
               <span className="min-w-0 flex-1 truncate text-[11px] text-lo" title="Each with the original’s settings (or its own), labelled for the comparison; repeats are not sent again">{o?.settings ? `${picked.size} picked across methods · the original’s settings unless a variant has its own` : 'The original’s settings are not stored: refresh it from BRAIN.'}</span>
               <Button size="sm" variant="ghost" onClick={() => setPicked(new Set())} disabled={!picked.size}>Clear</Button>
               {onOpenQueue ? <Button size="sm" variant="ghost" onClick={onOpenQueue}>Queue</Button> : null}
-              <Button size="sm" variant="fire" loading={busy === 'simulate'} disabled={!picked.size || !o?.settings} onClick={simulate}>
+              <Button size="sm" variant="fire" loading={busy === 'simulate'} disabled={!picked.size || !o?.settings || !!busy} onClick={simulate}>
                 <Play className="h-3.5 w-3.5" aria-hidden="true" /> Simulate {picked.size}
               </Button>
             </div>
@@ -488,7 +488,16 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
                       <td className={cn('px-2 py-1.5 font-data', ddOk(r.returns, r.drawdown) === false && 'text-danger-ink')} title={ddOk(r.returns, r.drawdown) === false ? 'The drawdown is not below the returns' : undefined}>{r.returns == null ? '—' : `${pct(r.returns)} · ${pct(r.drawdown == null ? null : Math.abs(r.drawdown))}`}</td>
                       {goal === 'correlation' ? (
                         <>
-                          <td className="px-2 py-1.5 font-data">{r.needsPnl ? <span className="text-gold-ink" title="Its daily PnL is not stored yet">PnL?</span> : num(r.rhoOriginal)}</td>
+                          <td className="px-2 py-1.5 font-data">
+                            {r.needsPnl ? <span className="text-gold-ink" title="Its daily PnL is not stored yet">PnL?</span> : num(r.rhoOriginal)}
+                            {r.pnlDependence ? <details className="mt-0.5 min-w-max text-[10px] text-lo">
+                              <summary className="cursor-pointer">PnL detail</summary>
+                              <span className="block">Rank {num(r.pnlDependence.spearman)}</span>
+                              <span className="block">63d {num(r.pnlDependence.recentPearson)}</span>
+                              <span className="block">Joint losses {pct(r.pnlDependence.jointLossRate)}</span>
+                              <span className="block">{r.pnlDependence.observations} shared days</span>
+                            </details> : null}
+                          </td>
                           <td className="px-2 py-1.5 font-data" title={r.maxLiveWith ?? undefined}>{r.needsPnl ? '—' : num(r.maxLiveRho)}</td>
                         </>
                       ) : null}
@@ -529,23 +538,29 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
       </Card>
 
       <Drawer
-        open={browse && !!scope}
-        title="Carry onto fields"
-        subtitle="Pick the data fields to carry this alpha's structure onto — one offspring per field, filtered by how many users or alphas already use them"
+        open={browse && method === 'field' && tab === 'variants' && !!scope}
+        title="Replacement fields"
+        subtitle="Pick fields from the original alpha’s scope or enter their IDs."
         onClose={() => setBrowse(false)}
+        footer={<Button size="sm" onClick={() => setBrowse(false)}>Done</Button>}
       >
         {scope ? (
+          <div className="grid gap-3">
+          <FieldSetPicker scope={scope} key={`${scope.region}|${scope.delay}|${scope.universe}`}
+            eligible={(field) => replacementKinds.includes(field.kind.toUpperCase()) && !ownFields.includes(field.id)}
+            onLoad={(fields) => setSwapFields((current) => [...new Set([...current, ...fields])])} />
           <MatrixFieldPicker
             scope={scope}
-            value={spec.swapFields ?? []}
+            value={swapFields}
             onChange={setSwapFields}
-            kinds={['MATRIX', 'VECTOR']}
+            kinds={replacementKinds}
             remember="workbench.decorrelate.carry"
             max={Infinity}
             note="The alpha's structure is carried onto a field of the same kind it reads (matrix for matrix, vector for vector)."
             only={{ test: (f) => !ownFields.includes(f.id), hidden: 'already read by this alpha' }}
             allowSample
           />
+          </div>
         ) : null}
       </Drawer>
     </div>

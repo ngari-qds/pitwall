@@ -231,6 +231,45 @@ pub fn used_parts(store: &Store) -> pw_store::Result<(HashSet<String>, HashSet<S
     Ok((selections, combos))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum ComponentPool {
+    Atom,
+    PowerPool,
+    Both,
+}
+
+/// Short, account-checked selection expressions for the explicit SuperAlpha lab workflow.
+pub fn targeted_selections(
+    own: bool,
+    pool: ComponentPool,
+    seed: i64,
+    count: usize,
+    used: &HashSet<String>,
+    check: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    let atom = r#"in(classifications, "ATOM")"#;
+    let power = r#"in(classifications, "POWER_POOL")"#;
+    let class = match pool {
+        ComponentPool::Atom => atom.to_owned(),
+        ComponentPool::PowerPool => power.to_owned(),
+        ComponentPool::Both => format!("({atom} || {power})"),
+    };
+    let owner = if own { "own" } else { "!own" };
+    let filters = ["", " && turnover < 0.45", " && self_correlation < 0.65", " && turnover < 0.3",
+        " && prod_correlation < 0.65", " && operator_count <= 10", " && dataset_count >= 2"];
+    let scores = ["1 - self_correlation", "(1 - self_correlation) / (1 + turnover)",
+        "1 - prod_correlation", "(1 - self_correlation) * (1 - prod_correlation)"];
+    let variants = filters.len() * scores.len();
+    let start = seed.rem_euclid(variants as i64) as usize;
+    (0..variants).filter_map(|index| {
+        let i = (start + index) % variants;
+        let filter = filters[i % filters.len()];
+        let score = scores[(i % filters.len() + i / filters.len()) % scores.len()];
+        let text = format!("({owner} && {class}{filter}) * ({score})");
+        (!used.contains(&squash(&text)) && check(&text)).then_some(text)
+    }).take(count).collect()
+}
+
 /// A condition on one property, with a value drawn from where your alphas are (or a sensible
 /// range).
 fn condition(rng: &mut Rng, attribute: &str, categories: &[String], p: &Profile) -> Option<String> {
@@ -346,8 +385,12 @@ fn selection_score(rng: &mut Rng) -> &'static str {
         "(1 - self_correlation)",
         "(1 - prod_correlation)",
         "(1 / (1 + operator_count))",
+        "(1 - self_correlation) / (1 + turnover)",
+        "(1 - prod_correlation) / (1 + operator_count)",
+        "(1 - self_correlation) * (1 - prod_correlation) / (1 + turnover)",
+        "(1 + dataset_count) * (1 - self_correlation) / (1 + operator_count)",
         "(1 - self_correlation) * (1 - prod_correlation)",
-    ][rng.below(4)]
+    ][rng.below(8)]
 }
 
 /// The arm a selection teaches: the properties it tests and the kind of combo
@@ -581,13 +624,44 @@ pub fn fresh_options_with(
         let mut out = crate::combos::fresh(&mut rng, FRESH_COMBOS, &used, &has, &|c| {
             compiles(c, pw_fx::Scope::Combo)
         });
-        // One learned from your best unsubmitted SuperAlpha's combo, its numbers moved.
-        if let Some((_, combo)) = best_unsubmitted(store, spec, own)?.into_iter().next()
-            && let Some(m) = moved(&combo, &mut rng)
-            && !used_combos.contains(&squash(&m))
-            && compiles(&m, pw_fx::Scope::Combo)
-        {
-            out.push((m, "learned".into()));
+        // Reuse a successful weighting mechanism with a new risk or quality adjustment.
+        // Deduplicate against the full record by structure so a new window alone never wins.
+        let mut seen: HashSet<String> = used
+            .iter()
+            .chain(out.iter().map(|(combo, _)| combo))
+            .map(|combo| crate::combos::skeleton(combo))
+            .collect();
+        for (_, base) in best_unsubmitted(store, spec, own)?.into_iter().take(4) {
+            if !crate::combos::correlation_reducers(&base) {
+                continue;
+            }
+            let window = [126, 252, 504][rng.below(3)];
+            for (method, adjustment) in [
+                (
+                    "volatility",
+                    format!("/ (ts_std_dev(learned_stats.returns, {window}) + 0.0001)"),
+                ),
+                (
+                    "quality",
+                    format!("* sigmoid(ts_ir(learned_stats.returns, {window}))"),
+                ),
+                (
+                    "downside",
+                    format!("/ (ts_std_dev(min(learned_stats.returns, 0), {window}) + 0.0001)"),
+                ),
+            ] {
+                let Some(combo) = crate::judge::with_last(&base, |last| {
+                    Some(format!(
+                        "learned_stats = generate_stats(alpha); ({last}) {adjustment}"
+                    ))
+                }) else {
+                    continue;
+                };
+                if compiles(&combo, pw_fx::Scope::Combo) && seen.insert(crate::combos::skeleton(&combo)) {
+                    out.push((combo, format!("learned:{method}")));
+                    break;
+                }
+            }
         }
         out
     } else {
@@ -749,6 +823,21 @@ mod tests {
             "{q}"
         );
         assert_eq!(moved("own && x > 1", &mut rng), None);
+    }
+
+    #[test]
+    fn lab_selections_stay_in_the_selected_pool_and_ownership() {
+        let check = |text: &str| pw_fx::check(text, &pw_fx::NoCatalog, &pw_fx::CheckOptions {
+            scope: pw_fx::Scope::Selection,
+            ..Default::default()
+        }).is_simulatable();
+        let got = targeted_selections(false, ComponentPool::Both, 0, 40, &HashSet::new(), &check);
+        assert_eq!(got.len(), 28);
+        assert_eq!(got.iter().collect::<HashSet<_>>().len(), got.len());
+        assert!(got.iter().all(|s| s.starts_with("(!own &&") && s.contains("ATOM") && s.contains("POWER_POOL")));
+        let own = targeted_selections(true, ComponentPool::Atom, 0, 10, &HashSet::new(), &check);
+        assert_eq!(own.len(), 10);
+        assert!(own.iter().all(|s| s.starts_with("(own &&") && s.contains("ATOM") && !s.contains("POWER_POOL")));
     }
 
     #[test]

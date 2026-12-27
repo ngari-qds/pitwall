@@ -31,11 +31,16 @@ impl Core {
     pub async fn template_fill(&self, req: &FillRequest) -> CmdResult<Vec<Instance>> {
         let (_, store) = self.gate().await?;
         let catalog = self.compiler_catalog(&store).await?;
-        let cat: &dyn pw_fx::Catalog = match &catalog {
-            Some(c) => c.as_ref(),
-            None => &pw_fx::NoCatalog,
-        };
-        templates::fill(&store, cat, req).map_err(template_err)
+        let req = req.clone();
+        tokio::task::spawn_blocking(move || {
+            let cat: &dyn pw_fx::Catalog = match &catalog {
+                Some(c) => c.as_ref(),
+                None => &pw_fx::NoCatalog,
+            };
+            templates::fill(&store, cat, &req).map_err(template_err)
+        })
+        .await
+        .map_err(|e| CommandError::new("internal", e.to_string()))?
     }
 
     pub async fn template_run(&self, req: &RunRequest) -> CmdResult<Vec<Queued>> {
@@ -54,7 +59,7 @@ impl Core {
         &self,
         req: &pw_auto::invent::InventRequest,
     ) -> CmdResult<pw_auto::invent::Invented> {
-        let (_, store) = self.gate().await?;
+        let (cap, store) = self.gate().await?;
         let catalog = self.compiler_catalog(&store).await?;
         let cat: &(dyn pw_fx::Catalog + Sync) = match &catalog {
             Some(c) => c.as_ref(),
@@ -62,16 +67,36 @@ impl Core {
         };
         // The AI Engineer drafts too when asked and a provider is connected; the rules otherwise.
         let (crew, label): (std::sync::Arc<dyn pw_auto::Crew>, String) = if req.ai {
-            pw_auto::connect_crew(store.clone(), &self.keys()).await
+            self.research_crew(cap.user_id(), &store).await
         } else {
             (
                 std::sync::Arc::new(pw_auto::RuleCrew),
                 "rules (AI ideas not asked for)".into(),
             )
         };
-        let out = pw_auto::invent::invent_with_crew(&store, cat, crew.as_ref(), &label, req)
+        let out = if label.starts_with("rules") {
+            let store = store.clone();
+            let request = req.clone();
+            let runtime = tokio::runtime::Handle::current();
+            tokio::task::spawn_blocking(move || {
+                let cat: &(dyn pw_fx::Catalog + Sync) = match &catalog {
+                    Some(c) => c.as_ref(),
+                    None => &pw_fx::NoCatalog,
+                };
+                runtime.block_on(pw_auto::invent::invent_with_crew(
+                    &store,
+                    cat,
+                    crew.as_ref(),
+                    &label,
+                    &request,
+                ))
+            })
             .await
-            .map_err(crate::race::race_err);
+            .map_err(|e| CommandError::new("internal", e.to_string()))?
+        } else {
+            pw_auto::invent::invent_with_crew(&store, cat, crew.as_ref(), &label, req).await
+        }
+        .map_err(crate::race::race_err);
         if out.as_ref().is_ok_and(|o| o.ai_error.is_some()) {
             // Invent shows this failure itself; the runner does not report it again.
             let _ = store.set_meta(
@@ -86,13 +111,13 @@ impl Core {
     /// The AI Engineer writes from your idea (Regular alpha, a new template, the SuperAlpha lab);
     /// what it writes is checked before it is shown.
     pub async fn ai_write(&self, req: &pw_auto::write::WriteRequest) -> CmdResult<pw_auto::write::Written> {
-        let (_, store) = self.gate().await?;
+        let (cap, store) = self.gate().await?;
         let catalog = self.compiler_catalog(&store).await?;
         let cat: &(dyn pw_fx::Catalog + Sync) = match &catalog {
             Some(c) => c.as_ref(),
             None => &pw_fx::NoCatalog,
         };
-        let (crew, label) = pw_auto::connect_crew(store.clone(), &self.keys()).await;
+        let (crew, label) = self.research_crew(cap.user_id(), &store).await;
         let out = pw_auto::write::write(&store, cat, crew.as_ref(), &label, req)
             .await
             .map_err(crate::race::race_err);
@@ -110,13 +135,13 @@ impl Core {
     /// Explains a simulated alpha: the rules' reading of its checks, and the Analyst's diagnosis and
     /// checked rewrites when an AI provider is connected.
     pub async fn alpha_explain(&self, alpha_id: &str) -> CmdResult<pw_auto::explain::Explanation> {
-        let (_, store) = self.gate().await?;
+        let (cap, store) = self.gate().await?;
         let catalog = self.compiler_catalog(&store).await?;
         let cat: &(dyn pw_fx::Catalog + Sync) = match &catalog {
             Some(c) => c.as_ref(),
             None => &pw_fx::NoCatalog,
         };
-        let (crew, label) = pw_auto::connect_crew(store.clone(), &self.keys()).await;
+        let (crew, label) = self.research_crew(cap.user_id(), &store).await;
         let out = pw_auto::explain::explain(&store, cat, crew.as_ref(), &label, alpha_id)
             .await
             .map_err(crate::race::race_err);

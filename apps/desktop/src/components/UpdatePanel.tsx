@@ -44,7 +44,7 @@ export function UpdatePanel({ version }: { version?: string | null }) {
   }
 
   return (
-    <div className="grid max-w-2xl gap-4">
+    <div className="grid w-full min-w-0 gap-3">
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-sm text-md">
           You are running <span className="font-data text-hi">Pitwall {version ?? '—'}</span>

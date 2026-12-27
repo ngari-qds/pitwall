@@ -1,9 +1,8 @@
 import { cn } from '@pitwall/ui';
-import { BookOpen, Database, FlaskConical, Gauge, Layers, ListOrdered, PanelLeftClose, PanelLeftOpen, PieChart, Rocket, Search, Settings as SettingsIcon, ShieldCheck, Timer, type LucideIcon } from 'lucide-react';
+import { BookOpen, Database, FlaskConical, Gauge, Layers, ListOrdered, PieChart, Rocket, Search, Settings as SettingsIcon, ShieldCheck, Timer, type LucideIcon } from 'lucide-react';
 import type { ActiveSession, HomeSummary } from '../ipc';
 import { fmtAgo, fmtDuration, fmtInt } from '../lib/format';
 import { useNow } from '../lib/useSession';
-import { useRemembered } from '../lib/useRemembered';
 import { Logo } from './Logo';
 
 export type Screen = 'home' | 'missions' | 'workbench' | 'research' | 'queue' | 'alphas' | 'portfolio' | 'data' | 'settings';
@@ -73,12 +72,10 @@ export function SessionPill({ session }: { session: ActiveSession }) {
  * you do there, with the quota and the session at its foot. It spends width instead of height, so
  * screens get the full window height; collapsed, it keeps only the icons.
  */
-export function AppBar({ screen, onNavigate, onSearch, session, quota, preview }: { screen: Screen; onNavigate: (s: Screen) => void; onSearch: () => void; session: ActiveSession; quota: HomeSummary['quota'] | undefined; preview: boolean }) {
-  const [collapsed, setCollapsed] = useRemembered('nav.collapsed', false);
-  const groups = [...new Set(SCREENS.map((s) => s.group))];
+export function AppBar({ screen, onNavigate, onSearch, session, quota, preview, collapsed }: { screen: Screen; onNavigate: (s: Screen) => void; onSearch: () => void; session: ActiveSession; quota: HomeSummary['quota'] | undefined; preview: boolean; collapsed: boolean }) {
   return (
-    <aside className={cn('ah flex h-full shrink-0 flex-col border-r border-white/10 bg-chrome text-white transition-[width] duration-200', collapsed ? 'w-16' : 'w-56')} aria-label="Pitwall">
-      <div className={cn('flex h-14 shrink-0 items-center gap-2 border-b border-white/10', collapsed ? 'justify-center px-2' : 'px-4')}>
+    <aside className={cn('ah flex h-full shrink-0 flex-col border-r border-white/10 bg-chrome text-white', collapsed ? 'w-12' : 'w-48 lg:w-52')} aria-label="Pitwall">
+      <div className={cn('flex h-12 shrink-0 items-center gap-2 border-b border-white/10', collapsed ? 'justify-center px-2' : 'px-3')}>
         <Logo className="h-6 w-6 shrink-0" />
         {!collapsed ? <span className="font-display text-lg font-extrabold uppercase tracking-wider">Pitwall</span> : null}
         {preview && !collapsed ? <span className="ml-auto border border-gold/50 px-1.5 py-0.5 font-body text-[9px] font-semibold uppercase tracking-widest text-gold">Preview</span> : null}
@@ -95,34 +92,18 @@ export function AppBar({ screen, onNavigate, onSearch, session, quota, preview }
           {!collapsed ? <kbd className="font-data text-[10px] text-white/35">Ctrl K</kbd> : <span className="sr-only">Search and commands</span>}
         </button>
       </div>
-      <nav className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2 py-3 [scrollbar-width:none] [@media(max-height:760px)]:gap-1.5 [@media(max-height:760px)]:py-2">
-        {groups.map((g) => (
-          <div key={g || 'top'} className="grid gap-0.5">
-            {g && !collapsed ? <p className="px-2 pb-1 font-body text-[9px] font-semibold uppercase tracking-[0.2em] text-white/40 [@media(max-height:760px)]:pb-0">{g}</p> : null}
-            {SCREENS.filter((s) => s.group === g).map((s) => {
-              const active = screen === s.id;
-              const Icon = s.icon;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => onNavigate(s.id)}
-                  aria-current={active ? 'page' : undefined}
-                  title={`${s.label} · Ctrl+${s.key}`}
-                  className={cn(
-                    'ah-focus-ring group flex items-center gap-3 border-l-2 py-2 font-body text-[13px] font-semibold transition-colors [@media(max-height:760px)]:py-1.5',
-                    collapsed ? 'justify-center px-0' : 'px-2.5',
-                    active ? 'border-accent bg-white/10 text-white' : 'border-transparent text-white/65 hover:bg-white/5 hover:text-white',
-                  )}
-                >
-                  <Icon className={cn('h-4 w-4 shrink-0', active ? 'text-accent' : 'text-white/55 group-hover:text-white')} aria-hidden="true" />
-                  {!collapsed ? <span className="min-w-0 flex-1 truncate text-left">{s.label}</span> : null}
-                  {!collapsed ? <kbd className="font-data text-[10px] text-white/30">{s.key}</kbd> : null}
-                </button>
-              );
-            })}
-          </div>
-        ))}
+      <nav aria-label="Workspaces" className="grid min-h-0 flex-1 auto-rows-min content-start gap-1 px-2 py-2">
+        {SCREENS.map(({ id, label, icon: Icon }, index) => {
+          const active = screen === id;
+          const divider = index > 0 && ['missions', 'workbench', 'portfolio', 'settings'].includes(id);
+          return <div key={id} className={cn('grid', divider && 'mt-1 border-t border-white/10 pt-1')}><button type="button" onClick={() => onNavigate(id)} aria-label={label}
+            aria-current={active ? 'page' : undefined} title={label}
+            className={cn('ah-focus-ring flex items-center gap-2.5 rounded-sm border-l-2 py-1.5 text-left text-[13px] font-semibold transition-colors',
+              collapsed ? 'justify-center' : 'px-2.5', active ? 'border-accent bg-white/10 text-white' : 'border-transparent text-white/70 hover:bg-white/5 hover:text-white')}>
+            <Icon className={cn('h-4 w-4 shrink-0', active ? 'text-accent' : 'text-white/60')} aria-hidden="true" />
+            {!collapsed ? <span className="truncate">{label}</span> : null}
+          </button></div>;
+        })}
       </nav>
       <div className={cn('grid shrink-0 gap-2 border-t border-white/10 py-3 [@media(max-height:760px)]:gap-1.5 [@media(max-height:760px)]:py-2', collapsed ? 'justify-items-center px-1' : 'px-3')}>
         {collapsed ? (
@@ -131,10 +112,7 @@ export function AppBar({ screen, onNavigate, onSearch, session, quota, preview }
           <QuotaMeter quota={quota} />
         )}
         {!collapsed ? <SessionPill session={session} /> : null}
-        <button type="button" onClick={() => setCollapsed(!collapsed)} className="ah-focus-ring flex items-center gap-2 py-1 font-body text-[10px] font-semibold uppercase tracking-widest text-white/50 hover:text-white" aria-label={collapsed ? 'Expand the navigation' : 'Collapse the navigation'}>
-          {collapsed ? <PanelLeftOpen className="h-4 w-4" aria-hidden="true" /> : <PanelLeftClose className="h-4 w-4" aria-hidden="true" />}
-          {!collapsed ? 'Collapse' : null}
-        </button>
+
       </div>
     </aside>
   );

@@ -127,12 +127,6 @@ pub async fn ladder(env: &Env, cmd: &LadderCommand) -> Res {
         }
         LadderCommand::Rung {
             fields,
-            breed,
-            all_at_once,
-            keep_fields,
-            keep_operators,
-            keep_lookbacks,
-            sample,
             wrap,
             operators,
             only,
@@ -196,19 +190,6 @@ pub async fn ladder(env: &Env, cmd: &LadderCommand) -> Res {
                 wrap: wrap.clone(),
                 spec,
                 rung: *rung,
-                engineer: breed.as_ref().map(|e| pw_auto::ladder::Engineer {
-                    expression: e.clone(),
-                    fields: !*keep_fields,
-                    operators: !*keep_operators,
-                    lookbacks: !*keep_lookbacks,
-                    mode: if *all_at_once {
-                        pw_auto::genetic::Mode::All
-                    } else {
-                        pw_auto::genetic::Mode::One
-                    },
-                    sample: *sample,
-                    ..pw_auto::ladder::Engineer::default()
-                }),
             };
             let r = pw_auto::ladder::manual_rung(store, &req).map_err(err)?;
             let mut s = format!(

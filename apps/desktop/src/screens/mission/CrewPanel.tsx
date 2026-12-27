@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Button, Callout, Card, Field, Input, NativeSelect, Panel, Tabs, Textarea, ToggleRow, cn } from '@pitwall/ui';
 import { FlaskConical, KeyRound, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { api, errorMessage, type AiCallRow, type AiOverview, type AiSettings, type Charter, type ModelInfo, type ModelProbe, type PrivacyMode, type ProviderView } from '../../ipc';
+import { api, errorMessage, type AiOverview, type AiSettings, type Charter, type ModelInfo, type ModelProbe, type PrivacyMode, type ProviderView } from '../../ipc';
 import { fmtInt } from '../../lib/format';
-import { fmtTime } from './shared';
+import { Drawer } from '../../components/Drawer';
+import { ApiLog } from '../../components/ApiLog';
 import { modelCaveat } from '../../lib/modelFit';
 
 const PRIVACY: { value: PrivacyMode; label: string; body: string }[] = [
@@ -38,7 +39,6 @@ export function CrewPanel() {
   const [ai, setAi] = useState<AiOverview | null>(null);
   const [draft, setDraft] = useState<AiSettings | null>(null);
   const [tab, setTab] = useState<CrewTab>('providers');
-  const [log, setLog] = useState<AiCallRow[]>([]);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
@@ -49,7 +49,6 @@ export function CrewPanel() {
         setDraft((d) => d ?? o.settings);
       })
       .catch((e) => toast.error(errorMessage(e)));
-    api.aiLog(50).then(setLog).catch(() => undefined);
   }, []);
   useEffect(load, [load]);
 
@@ -75,8 +74,8 @@ export function CrewPanel() {
   const usingAi = !ai.crew.startsWith('rules');
   const save = (next: AiSettings, ok: string) => run(api.aiSave(next), ok);
   return (
-    <div className="grid gap-5">
-      <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
+    <div className="grid w-full min-w-0 gap-2">
+      <Card flat className="flex flex-wrap items-center justify-between gap-2 p-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Badge variant={usingAi ? 'success' : 'neutral'}>{usingAi ? 'AI crew' : 'rule crew'}</Badge>
           <span className="truncate text-sm text-md" title={ai.crew}>{ai.crew}</span>
@@ -124,25 +123,7 @@ export function CrewPanel() {
           </div>
         </Card>
       ) : null}
-      {tab === 'log' ? (
-        <Card className="p-6">
-          {log.length === 0 ? <p className="text-sm text-lo">Nothing has been sent to an AI provider.</p> : null}
-          <ol className="grid max-h-[60vh] gap-0 overflow-y-auto">
-            {log.map((c) => (
-              <li key={c.id} className="grid gap-1 border-t border-border/60 py-2 text-xs first:border-0">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className="font-data text-lo">{fmtTime(c.ts)}</span>
-                  <span className="text-hi">{c.feature}</span>
-                  <span className="break-all font-data text-md">{c.provider}:{c.model}</span>
-                  <span className="font-data text-md">in {fmtInt(c.inputTokens)} · out {fmtInt(c.outputTokens)} · cached {fmtInt(c.cacheReadTokens)}</span>
-                  <span className="text-lo">{c.privacyMode}</span>
-                </div>
-                {c.payloadPreview ? <p className="truncate font-data text-lo" title={c.payloadPreview}>{c.payloadPreview}</p> : null}
-              </li>
-            ))}
-          </ol>
-        </Card>
-      ) : null}
+      {tab === 'log' ? <ApiLog mode="ai" /> : null}
     </div>
   );
 }
@@ -150,6 +131,7 @@ export function CrewPanel() {
 type Run = (p: Promise<AiOverview>, ok: string) => Promise<boolean>;
 
 function Providers({ ai, draft, busy, run, save }: { ai: AiOverview; draft: AiSettings; busy: boolean; run: Run; save: (s: AiSettings, ok: string) => Promise<boolean> }) {
+  const [adding, setAdding] = useState(false);
   const [preset, setPreset] = useState('openai');
   const [newId, setNewId] = useState('');
   const [url, setUrl] = useState('');
@@ -169,18 +151,21 @@ function Providers({ ai, draft, busy, run, save }: { ai: AiOverview; draft: AiSe
     setUrl('');
     setNewKey('');
     setFresh(pid);
+    setAdding(false);
   }
   return (
-    <div className="grid items-start gap-5 2xl:grid-cols-[minmax(0,1fr)_22rem]">
-      <div className="grid min-w-0 gap-3">
+    <div className="grid min-w-0 gap-2">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border border-border bg-s1 p-2">
+        <p className="text-xs text-md">Provider keys are stored in the OS credential store.</p>
+        <Button size="sm" variant="outline" onClick={() => setAdding(true)}><Plus className="h-3.5 w-3.5" /> Add provider</Button>
+      </div>
+      <div className={cn('grid min-w-0 items-start gap-2', ai.providers.length > 1 && 'lg:grid-cols-2')}>
         {ai.providers.map((p) => (
           <ProviderCard key={`${p.config.id}${fresh === p.config.id ? ':new' : ''}`} p={p} fresh={fresh === p.config.id} draft={draft} busy={busy} run={run} save={save} aggregator={!!ai.presets.find((x) => x.id === p.config.preset)?.aggregator} />
         ))}
-        <p className="text-xs text-lo">Keys stay in the OS credential store and are never shown again; requests go straight from this computer to the provider a role uses.</p>
       </div>
-      <Card className="order-first p-5 2xl:order-none">
-        <p className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">Add a provider</p>
-        <div className="mt-3 grid gap-3">
+      <Drawer open={adding} title="Add provider" onClose={() => setAdding(false)}>
+        <div className="grid gap-3">
           <Field label="Service" hint={chosen ? `${chosen.note}${chosen.aggregator ? ' Many vendors behind one key: give each role a different vendor\'s model below, and reviewers get a second opinion from another vendor.' : ''}` : undefined}>
             <NativeSelect value={preset} onChange={(e) => setPreset(e.target.value)}>
               <optgroup label="Many models, one key">
@@ -207,7 +192,7 @@ function Providers({ ai, draft, busy, run, save }: { ai: AiOverview; draft: AiSe
           ) : null}
           <Button variant="accent" loading={busy} onClick={add}><Plus className="h-4 w-4" aria-hidden="true" /> {chosen?.needsKey && newKey.trim() ? 'Add and test' : 'Add'}</Button>
         </div>
-      </Card>
+      </Drawer>
     </div>
   );
 }
@@ -265,11 +250,11 @@ function ProviderCard({ p, fresh, draft, busy, run, save, aggregator }: { p: Pro
   return (
     <Panel
       id={`crew.provider.${id}`}
-      defaultOpen={p.default && !p.keyStored && p.needsKey}
+      defaultOpen={false}
       open={open}
       onOpenChange={setOpen}
       title={id}
-      eyebrow={`${p.label} · ${p.local ? 'on this computer' : p.base}`}
+      eyebrow={p.label}
       summary={ready ? (p.local ? 'on this computer' : 'key stored') : p.config.enabled ? 'needs a key' : 'off'}
       flat
       actions={
@@ -279,7 +264,8 @@ function ProviderCard({ p, fresh, draft, busy, run, save, aggregator }: { p: Pro
         </>
       }
     >
-      <div className="grid gap-4">
+      <div className="grid min-w-0 gap-2">
+        <p className="truncate font-data text-[11px] text-lo" title={p.base}>{p.local ? 'Local runtime' : p.base}</p>
         {p.needsKey ? (
           <form
             className="flex flex-wrap gap-2"
@@ -292,7 +278,7 @@ function ProviderCard({ p, fresh, draft, busy, run, save, aggregator }: { p: Pro
                 });
             }}
           >
-            <Input className="min-w-[16rem] flex-1" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder={p.keyStored ? 'Replace the stored key' : 'Paste the API key'} aria-label={`${id} API key`} />
+            <Input className="min-w-32 flex-1" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder={p.keyStored ? 'Replace the stored key' : 'Paste the API key'} aria-label={`${id} API key`} />
             <Button type="submit" variant="outline" disabled={!key.trim() || busy}><KeyRound className="h-4 w-4" aria-hidden="true" /> Store</Button>
             {p.keyStored ? <Button variant="ghost" disabled={busy} onClick={() => run(api.aiSetKey(id, null), `${id} key removed`)}>Remove key</Button> : null}
           </form>
@@ -303,7 +289,7 @@ function ProviderCard({ p, fresh, draft, busy, run, save, aggregator }: { p: Pro
           {!p.default ? <Button size="sm" variant="outline" disabled={busy} onClick={() => save({ ...draft, provider: id, deepModel: p.config.deepModel ?? null, fastModel: p.config.fastModel ?? null }, `${id} is the default: the roles without a provider of their own use it`)}>Make default</Button> : null}
           <Button size="sm" variant="ghost" disabled={busy || !ready} onClick={() => api.aiModels(id).then(setModels).catch((e) => toast.error(errorMessage(e)))}>List models</Button>
           {models?.length ? (
-            <NativeSelect className="min-h-8 w-auto py-0 text-xs" value={testModel} onChange={(e) => setTestModel(e.target.value)} aria-label={`Model to test on ${id}`}>
+            <NativeSelect className="min-h-8 min-w-0 max-w-full flex-1 py-0 text-xs" value={testModel} onChange={(e) => setTestModel(e.target.value)} aria-label={`Model to test on ${id}`}>
               <option value="">{p.default ? 'the deep model' : 'the one Pitwall would pick'}</option>
               {models.map((m) => <option key={m.id} value={m.id}>{m.displayName || m.id}</option>)}
             </NativeSelect>

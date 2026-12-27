@@ -3,10 +3,10 @@ import { Badge, Button, Callout, Card, ErrorState, PageHeader, SkeletonBox, cn }
 import { ArrowRight, Rocket } from 'lucide-react';
 import { api, type ActiveSession, type HomeSummary, type ManualTrial, type OnboardingState, type QueueOverview, type ResearchOverview, type StrategyOverview } from '../ipc';
 import { fmtAgo, fmtInt } from '../lib/format';
-import { openAlpha, openMissions, openQueue, openSettings } from '../lib/intent';
+import { openAlpha, openData, openMissions, openQueue, openSettings } from '../lib/intent';
 import { useNow } from '../lib/useSession';
 import type { Screen } from '../components/AppBar';
-import { SOURCE_LABEL } from './Queue';
+import { SOURCE_LABEL, processTitle } from './Queue';
 import { pyramidStatus } from './portfolio/PyramidsTab';
 import { StartPanel } from './home/StartPanel';
 import { Welcome } from './home/Welcome';
@@ -86,19 +86,19 @@ function Dashboard({ summary, now, onNavigate }: { summary: HomeSummary | undefi
   const [strategy, setStrategy] = useState<StrategyOverview | null>(null);
 
   const loadQueue = useCallback(() => {
-    api.queueOverview().then(setQueue).catch(() => undefined);
+    api.queueOverview(true).then(setQueue).catch(() => undefined);
     api
       .queueTrials(null, 30)
       .then((t) => setRecent(t.filter((x) => x.state === 'done' || x.state === 'failed').slice(0, 8)))
       .catch(() => undefined);
   }, []);
+  const queueBusy = queue?.processes.some((process) => process.running > 0 || (process.waiting > 0 && !process.processPaused)) ?? false;
   useEffect(() => {
     if (!screenActive) return;
     loadQueue();
-    const busy = (queue?.active.length ?? 0) > 0;
-    const id = setInterval(loadQueue, busy ? 4000 : 15000);
+    const id = setInterval(loadQueue, queueBusy ? 4000 : 15000);
     return () => clearInterval(id);
-  }, [loadQueue, queue?.active.length, screenActive]);
+  }, [loadQueue, queueBusy, screenActive]);
   useEffect(() => {
     if (!screenActive) return;
     const load = () => api.researchOverview().then(setResearch).catch(() => undefined);
@@ -150,6 +150,20 @@ function Dashboard({ summary, now, onNavigate }: { summary: HomeSummary | undefi
           Array.from({ length: 6 }, (_, i) => <SkeletonBox key={i} className="h-[68px]" />)
         )}
       </section>
+      {summary ? <section aria-label="Research readiness" className="grid shrink-0 grid-cols-2 gap-2 lg:grid-cols-4">
+        <Tile label="Catalog" value={fmtInt(summary.catalog.fields)} hint={`${fmtInt(summary.catalog.operators)} operators · ${summary.catalog.lastSync ? fmtAgo(summary.catalog.lastSync, now) : 'sync needed'}`} onClick={() => openData('scopes')} />
+        <Tile label="Missing daily PnL" value={fmtInt(Math.max(0, summary.pnl.alphas - summary.pnl.withSeries))} hint={`of ${fmtInt(summary.pnl.alphas)} mirrored alphas`} onClick={() => openData('overview')} />
+        <Tile label="Settled jobs" value={queue ? fmtInt(queue.processes.filter((p) => !p.running && !p.waiting).length) : '—'} hint="Completed, failed and stopped jobs" onClick={() => openQueue('now')} />
+        <Tile label="Simulation failures" value={fmtInt(summary.queue.failed)} tone={summary.queue.failed ? 'danger' : 'hi'} hint={`${fmtInt(summary.queue.done)} completed requests`} onClick={() => openQueue('requests')} />
+      </section> : null}
+      {summary ? <section className="flex shrink-0 flex-wrap items-center gap-2 border border-border p-2" aria-label="Next decisions">
+        <span className="px-1 text-xs font-semibold text-hi">Next decisions</span>
+        {!summary.alphasSyncedUntil ? <Button size="sm" variant="outline" onClick={() => openData('overview')}>Sync research data</Button> : null}
+        {summary.pnl.withSeries < summary.pnl.alphas ? <Button size="sm" variant="outline" onClick={() => openData('overview')}>Review {fmtInt(summary.pnl.alphas - summary.pnl.withSeries)} missing PnL series</Button> : null}
+        {summary.queue.orphaned ? <Button size="sm" variant="outline" onClick={() => openQueue('now')}>Inspect interrupted simulations</Button> : null}
+        {research?.review ? <Button size="sm" variant="outline" onClick={() => openMissions('review')}>Review {fmtInt(research.review)} candidates</Button> : null}
+        <Button size="sm" variant="ghost" onClick={() => openMissions('missions')}>Plan an experiment</Button>
+      </section> : null}
       <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto lg:grid-cols-3 lg:overflow-visible">
         <StartPanel onNavigate={onNavigate} />
         <NowCard queue={queue} recent={recent} />
@@ -184,6 +198,7 @@ function Slots({ used, cap, limit }: { used: number; cap: number; limit: number 
 /** What is with BRAIN now, by where it came from, and the latest results. */
 function NowCard({ queue, recent }: { queue: QueueOverview | null; recent: ManualTrial[] }) {
   const c = queue?.concurrency;
+  const activeProcesses = (queue?.processes ?? []).filter((process) => process.running || process.waiting);
   const sources = (queue?.sources ?? []).filter((s) => s.active > 0);
   return (
     <Card className="flex min-h-0 min-w-0 flex-col p-4">
@@ -217,15 +232,16 @@ function NowCard({ queue, recent }: { queue: QueueOverview | null; recent: Manua
         </div>
       ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {queue?.active.length ? (
+        {activeProcesses.length ? (
           <ul className="grid gap-1">
-            {queue.active.slice(0, 6).map((t) => (
+            {activeProcesses.slice(0, 6).map((t) => (
               <li key={t.id} className="flex min-w-0 items-center gap-2 text-xs">
-                <Badge variant={t.state === 'sent' || t.state === 'running' ? 'accent' : 'neutral'}>{t.state}</Badge>
-                <span className="truncate font-data text-md" title={t.expression}>{t.expression}</span>
+                <Badge variant={t.processPaused ? 'gold' : t.running ? 'accent' : 'neutral'}>{t.processPaused ? 'Paused' : t.running ? 'Running' : 'Waiting'}</Badge>
+                <span className="flex-1 truncate font-data text-md">{processTitle(t)}</span>
+                <span className="text-lo">{t.waiting} waiting · {t.running} with BRAIN</span>
               </li>
             ))}
-            {queue.active.length > 6 ? <li className="text-[11px] text-lo">and {queue.active.length - 6} more in the Queue</li> : null}
+            {activeProcesses.length > 6 ? <li className="text-[11px] text-lo">{activeProcesses.length - 6} more processes in the Queue</li> : null}
           </ul>
         ) : (
           <p className="text-xs text-lo">Nothing with BRAIN now.</p>

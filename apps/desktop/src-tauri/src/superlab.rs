@@ -98,7 +98,7 @@ impl Core {
     /// account's vocabulary and record — the same engine a SuperAlpha campaign uses, drawn so
     /// operators and fields spread, and skipping anything written before. The "Generate" buttons in
     /// the lab call this; the AI crew, when connected, is a separate path.
-    pub async fn super_suggest(&self, settings: Settings, own: bool, count: usize) -> CmdResult<Suggested> {
+    pub async fn super_suggest(&self, settings: Settings, own: bool, count: usize, pool: Option<String>, combos_only: bool) -> CmdResult<Suggested> {
         let (_, store) = self.gate().await?;
         let count = count.clamp(1, 60);
         blocking(move || {
@@ -118,6 +118,35 @@ impl Core {
                 },
                 ..Default::default()
             };
+            if pool.is_some() || combos_only {
+                let catalog = pw_auto::catalog::compiler_catalog(&store)?
+                    .filter(|catalog| !catalog.operators.is_empty())
+                    .ok_or_else(|| pw_store::StoreError::Invalid("Sync the BRAIN operator catalog before generating.".into()))?;
+                let compiles = |text: &str, scope: pw_fx::Scope| pw_fx::check(text, &catalog, &pw_fx::CheckOptions {
+                    scope,
+                    ..Default::default()
+                }).is_simulatable();
+                let (used_selections, used_combos) = pw_auto::supercampaign::used_parts(&store)?;
+                if combos_only {
+                    let has = |name: &str| catalog.operators.contains_key(name) && !catalog.withheld.contains_key(name);
+                    let mut rng = pw_auto::rng::Rng::for_wave(pw_store::now_ms(), 0, "super-combo-lab");
+                    let used: Vec<_> = used_combos.into_iter().collect();
+                    let combos = pw_auto::combos::fresh_diversifying(&mut rng, count, &used, &has, &|text| compiles(text, pw_fx::Scope::Combo));
+                    return Ok(Suggested { selections: Vec::new(), combos });
+                }
+                use pw_auto::supercampaign::ComponentPool;
+                let target = match pool.as_deref() {
+                    Some("atom") => ComponentPool::Atom,
+                    Some("powerPool") => ComponentPool::PowerPool,
+                    Some("both") => ComponentPool::Both,
+                    _ => return Err(pw_store::StoreError::Invalid("Choose Atom, Power Pool or both.".into())),
+                };
+                let selections = pw_auto::supercampaign::targeted_selections(
+                    own, target, pw_store::now_ms(), count, &used_selections,
+                    &|text| compiles(text, pw_fx::Scope::Selection),
+                );
+                return Ok(Suggested { selections, combos: Vec::new() });
+            }
             // A Generate you clicked writes what you asked for, whatever methods campaigns skip.
             let options =
                 pw_auto::supercampaign::fresh_options_with(&store, &spec, pw_store::now_ms(), 0, false)?;

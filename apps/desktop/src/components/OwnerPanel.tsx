@@ -24,7 +24,7 @@ const heading = 'font-display text-sm font-bold uppercase tracking-wide text-hi'
  * revocation list every copy reads, and the copies that reported in. Compiled out of public
  * releases (`PITWALL_LOCK=owner`) and shown only where the licence signing key is.
  */
-export function OwnerPanel() {
+export function OwnerPanel({ showCopies = false }: { showCopies?: boolean }) {
   const owner = isEnabled('owner');
   const [canIssue, setCanIssue] = useState(false);
   const [view, setView] = useState<OwnerView | null>(null);
@@ -52,9 +52,11 @@ export function OwnerPanel() {
     }
   }
 
+  if (showCopies) return <CopiesInUse onRevokeAccount={(user) =>
+    run(`acct:${user}`, api.ownerRevokeAccount(user, 'revoked from the copies list'), `Revoked every licence of ${user}`)} />;
   const r = view.register;
   return (
-    <div className="mt-6 grid max-w-3xl gap-6 border-t border-border pt-5">
+    <div className="grid w-full min-w-0 gap-3">
       <section>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className={heading}>Licences you issued</h3>
@@ -91,7 +93,6 @@ export function OwnerPanel() {
       </section>
 
       <AccountRevocations view={view} busy={busy} run={run} />
-      <CopiesInUse onRevokeAccount={(user) => run(`acct:${user}`, api.ownerRevokeAccount(user, 'revoked from the copies list'), `Revoked every licence of ${user}`)} />
     </div>
   );
 }

@@ -940,14 +940,28 @@ pub fn queue_linked(
     requests: &[(&ManualRequest, TrialLink)],
     allow_repeat: bool,
 ) -> Result<Vec<Queued>> {
+    let experiment_id = pw_store::new_id();
     let mut out = Vec::new();
     let mut groups: std::collections::BTreeMap<String, Vec<(usize, SimulationRequest, String)>> =
         Default::default();
+    let mut scopes = std::collections::HashMap::new();
+    let mut settings_checks = std::collections::HashMap::<_, Vec<String>>::new();
     for (i, (req, link)) in requests.iter().enumerate() {
         let fit = fitted(req);
-        let scoped = crate::catalog::ScopedCatalog::new(store, catalog, &fit.settings)?;
+        let scope = pw_store::catalog::ScopeKey::new(
+            &fit.settings.instrument_type,
+            &fit.settings.region,
+            fit.settings.delay,
+            &fit.settings.universe,
+        );
+        let scoped = match scopes.entry(scope) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(crate::catalog::ScopedCatalog::new(store, catalog, &fit.settings)?)
+            }
+        };
         // Every operator goes out with its keyword parameters written out, whoever drafted it.
-        let req = &with_keywords(fit, &scoped);
+        let req = &with_keywords(fit, scoped);
         let mut q = Queued {
             expression: req.display(),
             trial_id: None,
@@ -955,7 +969,7 @@ pub fn queue_linked(
             reused: None,
             error: None,
         };
-        let c = compile(req, &scoped);
+        let c = compile(req, scoped);
         let (Some(hash), Some(family), Some(request_hash), true) = (
             c.canonical_hash.clone(),
             c.family_hash.clone(),
@@ -972,7 +986,14 @@ pub fn queue_linked(
             out.push(q);
             continue;
         };
-        let mut problems = settings_problems_for(store, &req.settings, req.kind)?;
+        let key = (req.kind.as_str(), canonical_settings(&req.settings));
+        let mut problems = match settings_checks.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let problems = settings_problems_for(store, &req.settings, req.kind)?;
+                entry.insert(problems).clone()
+            }
+        };
         problems.extend(python_problems(req));
         if let Some(id) = &req.hypothesis_id
             && let Some(why) = hypothesis_budget(store, id)?.refused
@@ -990,7 +1011,7 @@ pub fn queue_linked(
             continue;
         }
         let expression_id = store.intern_expression(&expression_row(&c, hash, family, req))?;
-        let mut capsule = json!({ "app": env!("CARGO_PKG_VERSION"), "workbench": true, "label": req.label, "type": req.kind.as_str() });
+        let mut capsule = json!({ "app": env!("CARGO_PKG_VERSION"), "workbench": true, "label": req.label, "type": req.kind.as_str(), "experimentId": experiment_id });
         if let (Some(c), Some(extra)) = (capsule.as_object_mut(), link.capsule.as_object()) {
             c.extend(extra.clone());
         }

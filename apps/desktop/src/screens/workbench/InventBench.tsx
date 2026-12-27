@@ -105,7 +105,7 @@ export function InventBench(_: { onOpenQueue?: () => void }) {
       const queued = q.filter((x) => x.trialId).length;
       const reused = q.filter((x) => x.reused).length;
       const failed = q.filter((x) => x.error).length;
-      toast.success(`${queued} queued${reused ? `, ${reused} reused an earlier result` : ''}${failed ? `, ${failed} not sent` : ''}. Follow them in Queue → Invent.`);
+      toast.success(`${queued} queued${reused ? `, ${reused} reused an earlier result` : ''}${failed ? `, ${failed} not sent` : ''}. Follow them in Queue.`);
       // What was sent is no longer an idea to choose from.
       const sent = new Set(list.map((i) => i.expression));
       const stillChosen = new Set(ideas.filter((i, n) => chosen.has(n) && !sent.has(i.expression)).map((i) => i.expression));
@@ -247,7 +247,7 @@ export function InventBench(_: { onOpenQueue?: () => void }) {
           ))}
           {byCrew ? <span className="text-[11px] text-lo">{byCrew}</span> : null}
           <Button className="ml-auto" size="sm" variant="ghost" onClick={() => openQueue('invent')}>
-            <ListOrdered className="h-4 w-4" aria-hidden="true" /> Queue → Invent
+            <ListOrdered className="h-4 w-4" aria-hidden="true" /> Queue
           </Button>
         </div>
         {!ideas ? (

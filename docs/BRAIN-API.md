@@ -43,6 +43,9 @@ same for the mock server).
 | GET | `/users/self/activities/{simulations,submissions}[?date>=YYYY-MM-DD]` | Daily activity: `{type: "DAILY", yesterday/current/previous/ytd/total: {value}, records: {records: [[date, count], …]}}`, from the day after `date>`. Pitwall reads the simulation streak from it (asking further back while the run reaches the oldest day returned) and the quarter's submissions. | O |
 | GET | `/users/self/activities/pyramid-alphas?startDate&endDate` | `{pyramids: [{region, delay, category: {id, name}, alphaCount}]}`: your alphas per pyramid over the period. Pitwall asks for the current quarter; a pyramid counts with 3 or more. | O |
 | GET | `/users/self/activities/pyramid-multipliers` | `{pyramids: [{region, delay, category: {id, name}, multiplier}]}`: every pyramid open to you and its multiplier. | O |
+| GET | `/competitions?limit&offset&endDate!<{utc}` | List current and upcoming events with account membership and entry settings. | O |
+| GET | `/competitions/{id}` | Read dates, membership, scoring type and submission mode for one event. | O |
+| GET | `/users/self/competitions` | List events attached to the signed-in account. | O |
 | GET | `/users/self` | Account record; Pitwall reads only `geniusLevel` and keeps nothing personal. | O |
 | GET | `/users/self/activities/{operators,data-fields,data-sets}` | Usage counts; returns 403 / 404 on some accounts, so availability is probed once and remembered. | O |
 
@@ -151,3 +154,33 @@ type so the UI formats amounts (1.2K / 1.2M), percentages and basis points (‱)
 10. Nothing is submitted without an explicit human click.
 11. Every call is logged locally (endpoint template, status, latency, rate headroom) for the API
     dashboard.
+
+## 5. Verify account-specific routes
+
+Install and start JupyterLab from the repository root with `python -m pip install jupyterlab` and
+`python -m jupyterlab docs/BRAIN-ROUTES.ipynb`. The notebook inventories this contract and can
+verify selected read-only routes under your own session. It includes a browser workflow for recording
+the routes you can access through BRAIN's normal interface.
+
+### Account verification on 15 December 2026
+
+| Request | Result |
+| --- | --- |
+| `GET /competitions?limit=25&offset=0&endDate!<{utc}` | 200. Two active performance events, `CAC2026` and `AQP202612`. |
+| `GET /users/self/competitions` | 200. Both active events reported accepted membership. |
+| `GET /competitions/{id}` | 200 for both events. Individual entry, `scoring: PERFORMANCE`, `submissions: false`. |
+| `OPTIONS /competitions/{id}/submissions` and `GET /competitions/{id}/submissions` | 405 and 403 respectively for both active events. |
+| `OPTIONS /alphas/{id}/submit` | 200. BRAIN advertises GET and POST on the ordinary Alpha submission resource. |
+| `GET /users/self` | 200. Genius level is available. |
+| `GET /users/self/activities/pyramid-alphas` and `GET /users/self/activities/pyramid-multipliers` | 200 for both Genius pyramid reads. |
+| `GET` and `OPTIONS /competitions/spc/submissions` | 200. SPC has a separate prompt submission contract. |
+| Community | The support site returned 403 for the topics page and 401 for its topics API without a support-site session. Private Community access remains unverified. |
+
+The ordinary Alpha competition submission flow follows the deployed BRAIN frontend. AQP has a separate monthly tag workflow described below. Pitwall checks the live event window and membership, then requires a passing
+`MATCHES_COMPETITION` entry for the selected event before using `POST /alphas/{id}/submit`.
+BRAIN assigns competition credit independently. Verification used read-only calls and the deployed
+frontend contract. No live Alpha was submitted while validating the integration.
+## Monthly AQP and SPC
+
+- The authenticated `tag=AQP202611` Alpha query returned three historical selections, all tagged active USA regular Alphas at inspection. `tag=AQP202612` returned no allocations. The monthly planner uses the active event's ID as the tag, reads the live slot count, preserves unrelated tags, and excludes Alphas with a prior AQP tag. Confirm each reviewed allocation from Portfolio → Competitions. Ranking prefers OS Sharpe, halves the IS fallback, and discounts overlap in daily PnL. The AQP help-center rules require a support-site login; the tag convention is verified from account history, and the ranking is Pitwall's heuristic.
+- SPC supports reading the account's prompts and live form via `GET` and `OPTIONS /competitions/spc/submissions`. The frontend calls `POST /competitions/spc/submissions` with the prompt and exact sample string and uses `PATCH /competitions/spc/submissions/{id}` for independent weights. Pitwall requires explicit confirmation and validates the live model ID, frequency, field limits and weight precision. The separate BRAIN evaluator determines final validity and stability.

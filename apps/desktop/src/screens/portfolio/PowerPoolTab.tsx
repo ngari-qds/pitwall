@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import toast from 'react-hot-toast';
-import { Badge, Button, Callout, Card, Checkbox, Input, Tabs, cn } from '@pitwall/ui';
+import { Badge, Button, Callout, Card, Checkbox, Field, Input, NativeSelect, Tabs, cn } from '@pitwall/ui';
 import { CheckCircle2, Search, ShieldCheck, XCircle } from 'lucide-react';
 import { api, errorMessage, type OsmosisScope, type PowerPoolCandidate, type PowerPoolMarks, type PowerPoolPicked, type PowerPoolReview, type PowerPoolTagged } from '../../ipc';
 import { useRemembered } from '../../lib/useRemembered';
 import { AlphaActions } from '../../components/AlphaActions';
 
-export const DEFAULT_MARKS: PowerPoolMarks = { region: '', delay: null, maxTurnover: 0.2, minReturns: 0.08, maxDrawdown: 0.05, minSharpe: 1.25, minFitness: 1, turnoverToReturnsLow: 0.5, turnoverToReturnsHigh: 1.7, maxProdCorrelation: 0.5, maxPairwise: 0.3, singleField: false, includeSubmitted: true, count: 20 };
+export const DEFAULT_MARKS: PowerPoolMarks = { region: '', delay: null, maxTurnover: 0.2, minReturns: 0.08, maxDrawdown: 0.05, minSharpe: 1.25, minFitness: 1, turnoverToReturnsLow: 0.5, turnoverToReturnsHigh: 1.7, maxProdCorrelation: 0.5, maxPairwise: 0.3, singleField: false, includeSubmitted: true, count: 20, ordering: 'strongestFirst', requireOverlap: true };
 
 const pct = (v: number | null) => (v == null ? '—' : `${(v * 100).toFixed(1)}%`);
 const num = (v: number | null) => (v == null ? '—' : v.toFixed(2));
@@ -53,7 +53,9 @@ function Rows({ rows, kind }: { rows: PowerPoolCandidate[]; kind: 'picked' | 'co
             <td className="px-2 py-1 text-right font-data">{pct(c.returns)}</td>
             <td className="px-2 py-1 text-right font-data">{pct(c.drawdown)}</td>
             <td className="px-2 py-1 text-right font-data">{num(c.prodCorrelation)}</td>
-            <td className="px-2 py-1 text-mid">{kind === 'missed' ? c.fails : num(c.maxCorrelation)}</td>
+            <td className="px-2 py-1 text-mid">
+              {kind === 'missed' ? c.fails : <>{num(c.maxCorrelation)}{c.comparedWith ? <span className="block text-lo">{c.comparedWith} · {c.sharedDays} shared days</span> : null}</>}
+            </td>
           </tr>
         ))}
       </tbody>
@@ -151,7 +153,7 @@ export function PowerPoolTab({ scope }: { scope: OsmosisScope | null }) {
           <span className="block font-data text-xs text-hi">{scope?.label ?? 'every region'}</span>
         </span>
         <span className="inline-flex overflow-hidden rounded border border-border" role="radiogroup" aria-label="Power Pool mode">
-          {([['pick', 'Pick', 'Find alphas that clear the marks, least correlated first'], ['review', 'Review tagged', 'Evaluate your PowerPoolSelected-tagged alphas: which to keep, which to untag, and whether you hold 25']] as const).map(([v, text, title]) => (
+          {([['pick', 'Pick', 'Find alphas that clear the marks and the selected correlation criteria'], ['review', 'Review tagged', 'Evaluate your PowerPoolSelected-tagged alphas: which to keep, which to untag, and whether you hold 25']] as const).map(([v, text, title]) => (
             <button key={v} type="button" role="radio" aria-checked={mode === v} title={title} onClick={() => setMode(v)} className={cn('px-2.5 py-1.5 font-body text-[11px] font-semibold uppercase tracking-widest', mode === v ? 'bg-accent/15 text-accent-ink' : 'text-lo hover:text-hi')}>{text}</button>
           ))}
         </span>
@@ -167,6 +169,16 @@ export function PowerPoolTab({ scope }: { scope: OsmosisScope | null }) {
         <Mark label="How many" value={m.count} onChange={(v) => set({ count: Math.max(1, Math.round(v)) })} step={1} />
         <Checkbox checked={m.singleField} onChange={(e) => set({ singleField: e.target.checked })} label="One data field" />
         <Checkbox checked={m.includeSubmitted} onChange={(e) => set({ includeSubmitted: e.target.checked })} label="Submitted (active) too" />
+        {mode === 'pick' ? <>
+          <Field label="Selection order">
+            <NativeSelect value={m.ordering} onChange={(e) => set({ ordering: e.target.value as PowerPoolMarks['ordering'] })}>
+              <option value="strongestFirst">Strongest Sharpe first</option>
+              <option value="lowestAverage">Lowest mean correlation</option>
+              <option value="lowestWorstPair">Lowest worst-pair correlation</option>
+            </NativeSelect>
+          </Field>
+          <Checkbox checked={m.requireOverlap} onChange={(e) => set({ requireOverlap: e.target.checked })} label="Require 60 shared PnL days per pair" />
+        </> : null}
         <span className="ml-auto flex gap-2">
           <Button size="sm" variant="ghost" onClick={() => setMarks(DEFAULT_MARKS)}>Defaults</Button>
           <Button size="sm" loading={busy} onClick={run}>
@@ -203,7 +215,7 @@ export function PowerPoolTab({ scope }: { scope: OsmosisScope | null }) {
           ]}
         />
         <div className="min-h-0 flex-1 overflow-y-auto border border-border">
-          {picked ? <Rows rows={picked[tab]} kind={tab} /> : <p className="p-3 text-xs text-lo">Pick your alphas for the Power Pool: those that clear every mark, least correlated with each other first. The marks are a starting point; change any. Nothing is submitted.</p>}
+          {picked ? <Rows rows={picked[tab]} kind={tab} /> : <p className="p-3 text-xs text-lo">Build a shortlist from your synced alphas using the selected quality and correlation criteria.</p>}
         </div>
       </Card>
       )}

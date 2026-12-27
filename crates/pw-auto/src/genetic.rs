@@ -651,22 +651,27 @@ fn apply(
 
 /// `expression` with every use of the field `from` read as `to` (whole identifiers only).
 pub fn swap_field(expression: &str, from: &str, to: &str) -> String {
-    let b = expression.as_bytes();
-    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let mut out = String::with_capacity(expression.len());
-    let mut i = 0;
-    while i < b.len() {
-        if expression[i..].starts_with(from)
-            && (i == 0 || !word(b[i - 1]))
-            && b.get(i + from.len()).is_none_or(|c| !word(*c))
-        {
-            out.push_str(to);
-            i += from.len();
-        } else {
-            let ch = expression[i..].chars().next().unwrap_or(' ');
-            out.push(ch);
-            i += ch.len_utf8();
-        }
+    let parsed = pw_fx::parse(expression);
+    if pw_fx::diagnostic::has_errors(&parsed.diagnostics) {
+        return expression.to_string();
+    }
+    let mut spans = Vec::new();
+    for stmt in &parsed.program.stmts {
+        let expr = match &stmt.kind {
+            StmtKind::Assign { name, .. } if name.name == to => return expression.to_string(),
+            StmtKind::Assign { value, .. } | StmtKind::Expr(value) => value,
+            StmtKind::Error => continue,
+        };
+        expr.walk(&mut |node| {
+            if matches!(&node.kind, ExprKind::Ident(id) if id == from) {
+                spans.push(node.span);
+            }
+        });
+    }
+    let mut out = expression.to_string();
+    spans.sort_by_key(|span| std::cmp::Reverse(span.start));
+    for span in spans {
+        out.replace_range(span.start..span.end, to);
     }
     out
 }

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::catalog::{CatalogMode, CatalogSyncOptions, sync_access, sync_catalog};
-use crate::pnl::{PnlSyncOptions, sync_pnl};
+use crate::pnl::{PnlSyncOptions, PnlSyncReport, sync_pnl_resuming};
 use crate::{AlphaSyncOptions, SyncError};
 
 pub const ACCESS_TASK: &str = "sync.access";
@@ -25,7 +25,8 @@ pub const CATALOG_TASK: &str = "sync.catalog";
 pub const ALPHAS_TASK: &str = "sync.alphas";
 pub const PNL_TASK: &str = "sync.pnl";
 pub const ACCOUNT_TASK: &str = "sync.account";
-pub const SYNC_TASKS: [&str; 5] = [ACCESS_TASK, CATALOG_TASK, ALPHAS_TASK, PNL_TASK, ACCOUNT_TASK];
+pub const KEEPERS_TASK: &str = "sync.keeper-correlations";
+pub const SYNC_TASKS: [&str; 6] = [ACCESS_TASK, CATALOG_TASK, ALPHAS_TASK, PNL_TASK, ACCOUNT_TASK, KEEPERS_TASK];
 
 const LEASE_MS: i64 = 120_000;
 const HEARTBEAT: Duration = Duration::from_secs(2);
@@ -75,6 +76,7 @@ pub enum SyncJob {
     Catalog(CatalogSyncOptions),
     Alphas(AlphaSyncOptions),
     Pnl(PnlSyncOptions),
+    KeeperCorrelations { #[serde(rename = "alphaIds")] alpha_ids: Vec<String> },
     /// Your account's own figures: pyramid counts and multipliers, daily simulations (the streak)
     /// and submissions, your Genius level.
     Account,
@@ -87,6 +89,7 @@ impl SyncJob {
             SyncJob::Catalog(_) => CATALOG_TASK,
             SyncJob::Alphas(_) => ALPHAS_TASK,
             SyncJob::Pnl(_) => PNL_TASK,
+            SyncJob::KeeperCorrelations { .. } => KEEPERS_TASK,
             SyncJob::Account => ACCOUNT_TASK,
         }
     }
@@ -99,6 +102,7 @@ impl SyncJob {
             SyncJob::Alphas(_) => 25,
             SyncJob::Catalog(_) => 20,
             SyncJob::Pnl(_) => 10,
+            SyncJob::KeeperCorrelations { .. } => 15,
         }
     }
 
@@ -130,6 +134,7 @@ impl SyncJob {
                 if o.fetches_pnl() { ", with daily PnL" } else { "" },
                 if o.full { " (full)" } else { "" }
             ),
+            SyncJob::KeeperCorrelations { alpha_ids } => format!("Refresh production correlation · {} shortlist alphas", alpha_ids.len()),
             SyncJob::Pnl(o) => format!(
                 "Sync daily PnL{}: {}{}{}",
                 if o.sets.is_empty() {
@@ -158,6 +163,13 @@ impl SyncJob {
 
 /// Queues a sync job, or returns the unfinished task already queued for the same job.
 pub fn queue_sync(store: &Store, job: &SyncJob) -> Result<String, SyncError> {
+    if let SyncJob::KeeperCorrelations { alpha_ids } = job
+        && (alpha_ids.is_empty() || alpha_ids.len() > 1_000 || alpha_ids.iter().any(|id|
+            id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        ))
+    {
+        return Err(SyncError::Unexpected("Choose 1–1000 valid shortlist alpha IDs".into()));
+    }
     let params = serde_json::to_value(job).map_err(|e| SyncError::Unexpected(e.to_string()))?;
     let open = store.tasks(&TaskFilter {
         kind: Some(job.kind().into()),
@@ -257,6 +269,8 @@ pub async fn run_sync_task(
         },
         dirty: false,
     }));
+    let retry_work: Option<Vec<(String, String)>> = task.checkpoint.get("pnlPending")
+        .and_then(|value| serde_json::from_value(value.clone()).ok());
     let progress = {
         let shared = shared.clone();
         move |m: &str| {
@@ -277,6 +291,43 @@ pub async fn run_sync_task(
                     r.regions.join(", ")
                 );
                 Ok::<_, SyncError>((msg, json!(r)))
+            }
+            SyncJob::KeeperCorrelations { alpha_ids } => {
+                use pw_brain::Fetch;
+                use pw_store::race::ReviewStep;
+                let start = task.checkpoint.get("keeperOffset").and_then(Value::as_u64).unwrap_or_default() as usize;
+                let mut missing = task.checkpoint.get("keeperMissing").and_then(Value::as_u64).unwrap_or_default();
+                let mut requests = 0;
+                for (index, id) in alpha_ids.iter().enumerate().skip(start) {
+                    let result = crate::catalog::call(session, governor, &mut requests, |client| {
+                        async move { client.prod_correlation(id).await }
+                    }).await;
+                    match result {
+                        Ok(Fetch::Ready(corr)) if corr.max.is_some() => {
+                            store.save_review_step(id, ReviewStep::ProdCorrelation, &json!({
+                                "max": corr.max, "min": corr.min, "table": corr.table
+                            }))?;
+                        }
+                        Ok(Fetch::Wait(wait)) => return Err(SyncError::Wait(wait.max(Duration::from_secs(1)))),
+                        Ok(Fetch::Ready(_))
+                        | Err(SyncError::Session(SessionError::Brain(BrainError::Http { status: 404, .. }))) => missing += 1,
+                        Err(error) => return Err(error),
+                    }
+                    let done = index + 1;
+                    let p = Progress {
+                        done: done as u64, total: Some(alpha_ids.len() as u64),
+                        message: format!("Checked {done}/{} · {missing} unavailable", alpha_ids.len()),
+                    };
+                    let checkpoint = json!({ "keeperOffset": done, "keeperMissing": missing });
+                    store.heartbeat_task(&task.id, owner, LEASE_MS, Some(&p), Some(&checkpoint))?;
+                    if let Ok(mut state) = shared.lock() {
+                        state.progress = p;
+                        state.checkpoint = checkpoint;
+                        state.dirty = false;
+                    }
+                }
+                let message = format!("Checked {} · {missing} unavailable", alpha_ids.len());
+                Ok((message, json!({ "checked": alpha_ids.len(), "unavailable": missing })))
             }
             SyncJob::Account => {
                 let r = crate::account::sync_account(session, store, governor, &progress).await?;
@@ -411,7 +462,7 @@ pub async fn run_sync_task(
                         s.dirty = true;
                     }
                     let pnl_progress = |m: &str| progress(&format!("Step 2 of 2 · daily PnL: {m}"));
-                    let p = sync_pnl(
+                    let p = sync_pnl_resuming(
                         session,
                         store,
                         governor,
@@ -420,17 +471,15 @@ pub async fn run_sync_task(
                             stale_days: Some(2),
                             ..PnlSyncOptions::default()
                         },
+                        retry_work.as_deref(),
                         &pnl_progress,
                     )
                     .await?;
-                    if p.rate_limited {
-                        return Err(SyncError::Wait(Duration::from_secs(300)));
-                    }
                     msg.push_str(&format!(
                         " Daily PnL stored for {} live alpha(s){}.",
                         p.stored,
                         if p.not_ready > 0 {
-                            format!("; {} still being computed by BRAIN, run again later", p.not_ready)
+                            format!("; {} still being computed by BRAIN", p.not_ready)
                         } else {
                             String::new()
                         }
@@ -440,10 +489,7 @@ pub async fn run_sync_task(
                 Ok((msg, report))
             }
             SyncJob::Pnl(o) => {
-                let r = sync_pnl(session, store, governor, o, &progress).await?;
-                if r.rate_limited {
-                    return Err(SyncError::Wait(Duration::from_secs(300)));
-                }
+                let r = sync_pnl_resuming(session, store, governor, o, retry_work.as_deref(), &progress).await?;
                 let mut msg = format!(
                     "Stored daily PnL for {} alphas; {} of {} alphas now have PnL.",
                     r.stored, r.with_pnl, r.alphas
@@ -459,7 +505,7 @@ pub async fn run_sync_task(
                 }
                 if r.not_ready > 0 {
                     msg.push_str(&format!(
-                        " {} were still being computed by BRAIN; run again later.",
+                        " {} are still being computed by BRAIN.",
                         r.not_ready
                     ));
                 }
@@ -502,7 +548,7 @@ pub async fn run_sync_task(
         return JobOutcome::Stopped;
     };
     match result {
-        Ok((msg, report)) => {
+        Ok((msg, mut report)) => {
             let checkpoint = shared
                 .lock()
                 .map(|s| s.checkpoint.clone())
@@ -512,15 +558,49 @@ pub async fn run_sync_task(
             } else {
                 json!({})
             };
+            let pnl_result = if task.kind == PNL_TASK { Some(&mut report) } else { report.get_mut("pnl") };
+            let mut wait = None;
+            let mut pending_exhausted = false;
+            if let Some((result, pnl)) = pnl_result.and_then(|result| {
+                let pnl = serde_json::from_value::<PnlSyncReport>(result.clone()).ok()?;
+                Some((result, pnl))
+            }) {
+                let passes = checkpoint["pnlPasses"].as_u64().unwrap_or(0) + 1;
+                checkpoint["pnlPasses"] = json!(passes);
+                checkpoint["pnlPending"] = json!(pnl.pending);
+                if let Some(result) = result.as_object_mut() { result.remove("pending"); }
+                if !pnl.pending.is_empty() && !pnl.budget_reached && passes < u64::from(MAX_ATTEMPTS) {
+                    let reason = if pnl.rate_limited { "rateLimit" } else { "pnlPreparing" };
+                    let delay = pnl.retry_after_ms.max(if pnl.rate_limited { 300_000 } else { 120_000 });
+                    let due = now_ms().saturating_add(i64::try_from(delay).unwrap_or(i64::MAX));
+                    wait = Some((reason, due));
+                } else if !pnl.pending.is_empty() && !pnl.budget_reached {
+                    pending_exhausted = true;
+                    checkpoint["pnlPasses"] = json!(0);
+                }
+            }
             checkpoint["result"] = report;
             let progress = Progress {
-                done: 1,
-                total: Some(1),
+                done: u64::from(wait.is_none() && !pending_exhausted),
+                total: wait.is_none().then_some(1),
                 message: msg.clone(),
             };
-            let _ = store.heartbeat_task(&task.id, owner, LEASE_MS, Some(&progress), Some(&checkpoint));
-            let _ = store.finish_task(&task.id, owner, &msg);
-            JobOutcome::Done(msg)
+            if store.heartbeat_task(&task.id, owner, LEASE_MS, Some(&progress), Some(&checkpoint)).is_err() {
+                return JobOutcome::Stopped;
+            }
+            if let Some((reason, due)) = wait {
+                return if store.wait_task(&task.id, owner, reason, due).is_ok() {
+                    JobOutcome::Waiting(reason.into())
+                } else {
+                    JobOutcome::Stopped
+                };
+            }
+            if pending_exhausted {
+                let msg = format!("{msg} Automatic retries ended; Retry fetches the outstanding record sets.");
+                let _ = store.fail_task(&task.id, owner, &msg, None);
+                return JobOutcome::Failed(msg);
+            }
+            if store.finish_task(&task.id, owner, &msg).is_ok() { JobOutcome::Done(msg) } else { JobOutcome::Stopped }
         }
         Err(e) => {
             // Keep the checkpoint so the next run skips what is done.

@@ -227,6 +227,7 @@ impl Vocabulary {
         SHAPES
             .iter()
             .copied()
+            .filter(|shape| crate::features::is_enabled("advanced-alpha") || !matches!(shape, Shape::RiskAdjustedDrift | Shape::RelativeAcceleration))
             .filter(|s| s.needs().iter().all(|r| self.has(*r)) && s.named().iter().all(|n| self.lists(n)))
             .filter(|s| {
                 !matches!(s, Shape::Gated | Shape::Confirmed | Shape::Event | Shape::Regime)
@@ -235,6 +236,8 @@ impl Vocabulary {
             .filter(|s| match s {
                 Shape::Regime => self.has_ts("ts_std_dev"),
                 Shape::PairSpread => self.spread_normaliser().is_some(),
+                Shape::RiskAdjustedDrift => self.has_ts("ts_std_dev") && self.usable.iter().any(|op| op == "ts_delta"),
+                Shape::RelativeAcceleration => self.usable.iter().any(|op| op == "ts_delta"),
                 _ => true,
             })
             .collect()
@@ -311,6 +314,8 @@ pub enum Shape {
     /// `cs(-ts_zscore(cs(a) - cs(b), w))`: relative value — the gap between two related quantities
     /// measured against its own history and traded back toward its norm.
     PairSpread,
+    RiskAdjustedDrift,
+    RelativeAcceleration,
 }
 
 /// Every shape, in a stable order.
@@ -335,6 +340,8 @@ pub const SHAPES: &[Shape] = &[
     Shape::Regime,
     Shape::Seasonality,
     Shape::PairSpread,
+    Shape::RiskAdjustedDrift,
+    Shape::RelativeAcceleration,
 ];
 
 impl Shape {
@@ -360,6 +367,8 @@ impl Shape {
             Shape::Regime => "regime",
             Shape::Seasonality => "seasonality",
             Shape::PairSpread => "pair-spread",
+            Shape::RiskAdjustedDrift => "risk-adjusted-drift",
+            Shape::RelativeAcceleration => "relative-acceleration",
         }
     }
 
@@ -369,6 +378,8 @@ impl Shape {
             Shape::Regime => "gen.regime",
             Shape::Seasonality => "gen.seasonality",
             Shape::PairSpread => "gen.pairspread",
+            Shape::RiskAdjustedDrift => "gen.risk-adjusted-drift",
+            Shape::RelativeAcceleration => "gen.relative-acceleration",
             s => match s.kind() {
                 "nesting" => "gen.grammar.nesting",
                 "arithmetic" => "gen.grammar.arithmetic",
@@ -391,7 +402,7 @@ impl Shape {
             | Shape::Conditioned
             | Shape::RatioTs
             | Shape::Blend
-            | Shape::PairSpread => "arithmetic",
+            | Shape::PairSpread | Shape::RiskAdjustedDrift | Shape::RelativeAcceleration => "arithmetic",
             Shape::UnaryTs | Shape::LogTs | Shape::Wrapped | Shape::Neutralized | Shape::Seasonality => {
                 "transform"
             }
@@ -411,8 +422,8 @@ impl Shape {
             | Shape::LogTs
             | Shape::Wrapped
             | Shape::Regime
-            | Shape::Seasonality => 1,
-            Shape::PairSpread
+            | Shape::Seasonality | Shape::RiskAdjustedDrift => 1,
+            Shape::PairSpread | Shape::RelativeAcceleration
             | Shape::Spread
             | Shape::Conditioned
             | Shape::Pair
@@ -449,6 +460,7 @@ impl Shape {
             | Shape::Regime
             | Shape::Seasonality
             | Shape::PairSpread => &[Role::Cs, Role::Ts],
+            Shape::RiskAdjustedDrift | Shape::RelativeAcceleration => &[Role::Cs],
             Shape::GroupTs => &[Role::Group, Role::Ts],
             Shape::GroupCsTs => &[Role::Group, Role::Cs, Role::Ts],
             Shape::Pair => &[Role::Cs, Role::TsPair],
@@ -520,6 +532,8 @@ impl Shape {
             Shape::Seasonality => {
                 "What a quantity did at this point of earlier years: year-over-year growth, or the same month's average in past years, which repeats."
             }
+            Shape::RiskAdjustedDrift => "Price or fundamental movement scaled by its normal variation.",
+            Shape::RelativeAcceleration => "Compare how quickly two ranked signals are changing relative to their earlier trend.",
             Shape::PairSpread => {
                 "Relative value: the gap between two related quantities against its own history, traded back toward its norm."
             }
@@ -720,7 +734,14 @@ pub fn compose(
             let w = win(rng, pa, 5, 252);
             let ts = take(Role::Ts, &[pa], Some(w), rng, &mut ops)?;
             let cs = take(Role::Cs, &[], None, rng, &mut ops)?;
-            format!("{cs}({ts}({a} / {b}, {w}))")
+            match rng.below(6) {
+                0 => format!("{cs}({a} / {b})"),
+                1 => format!("{cs}(({a} - {b}) / ({a} + {b}))"),
+                2 => format!("{cs}({a} / {ts}({b}, {w}))"),
+                3 if vocab.lists("ts_mean") => format!("{cs}(ts_mean({a}, {w}) / ts_mean({b}, {w}))"),
+                4 if vocab.lists("ts_median") => format!("{cs}({a} / {b} - ts_median({a} / {b}, {w}))"),
+                _ => format!("{cs}({ts}({a} / {b}, {w}))"),
+            }
         }
         Shape::UnaryTs => {
             let w = win(rng, pa, 5, 126);
@@ -887,6 +908,30 @@ pub fn compose(
                 let two = 2 * YEAR - month;
                 format!("{cs}(ts_delay({sm}({a}, {month}), {one}) + ts_delay({sm}({a}, {month}), {two}))")
             }
+        }
+        Shape::RiskAdjustedDrift => {
+            if pa.is_some_and(|p| not_a_quantity(p.kind)) { return None; }
+            let short = win(rng, pa, 5, 63);
+            let long = longer(rng, pa, short, 21, 252);
+            let cs = take(Role::Cs, &[], None, rng, &mut ops)?;
+            ops.extend(["ts_delta".into(), "ts_std_dev".into()]);
+            if ["ts_backfill", "abs"].iter().all(|name| vocab.usable.iter().any(|op| op == name)) && rng.below(2) == 0 {
+                ops.extend(["ts_backfill".into(), "abs".into()]);
+                format!("x = ts_backfill({a}, {long}); r = ts_delta(x, {short}) / (ts_std_dev(x, {long}) + 0.0001); {cs}(r / (1 + abs(r)))")
+            } else {
+                format!("{cs}(ts_delta({a}, {short}) / (ts_std_dev({a}, {long}) + 0.0001))")
+            }
+        }
+        Shape::RelativeAcceleration => {
+            let b = leaves.get(1)?;
+            if [pa, pb].into_iter().flatten().any(|p| not_a_quantity(p.kind)) { return None; }
+            let slow = [pa, pb].into_iter().flatten().max_by_key(|p| p.cadence.min_window());
+            let short = win(rng, slow, 5, 63);
+            let long = longer(rng, slow, short, 21, 252);
+            let cs = take(Role::Cs, &[], None, rng, &mut ops)?;
+            ops.push("ts_delta".into());
+            let gap = format!("({cs}({a}) - {cs}({b}))");
+            format!("{cs}(ts_delta({gap}, {short}) / {short} - ts_delta({gap}, {long}) / {long})")
         }
         Shape::PairSpread => {
             let b = leaves.get(1)?;

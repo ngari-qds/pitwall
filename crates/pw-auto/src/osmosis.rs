@@ -9,10 +9,12 @@ use pw_quant::osmosis::{self, Allocation, AlphaInput, Constraints, Method};
 use pw_session::{SessionError, SessionManager};
 use pw_store::catalog::ScopeKey;
 use pw_store::knowledge::OsmosisPlan;
-use pw_store::osmosis::OsmosisAlpha;
+use pw_store::osmosis::{AllocationReview, OsmosisAlpha};
 use pw_store::{Store, StoreError, now_ms};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+mod methodology;
 
 /// The test period every method is scored on (the last six months of the two-year window).
 pub const TEST_DAYS: usize = 126;
@@ -51,6 +53,8 @@ pub struct Options {
     /// alphas' daily PnL correlate more than this. `None`: no cap.
     #[serde(default)]
     pub max_correlation: Option<f64>,
+    /// Use the supplied November portfolio selection rule and its compact roster.
+    pub november_review: bool,
 }
 
 impl Default for Options {
@@ -62,6 +66,7 @@ impl Default for Options {
             include_super: false,
             pick: None,
             max_correlation: None,
+            november_review: false,
         }
     }
 }
@@ -97,6 +102,25 @@ pub struct MethodResult {
     /// alike the chosen set is (lower is more diverse). `None` with fewer than two allocated alphas
     /// or too little shared history.
     pub inner_correlation: Option<f64>,
+    pub contribution: Option<Contribution>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Contribution {
+    pub common_os_days: usize,
+    pub rows: Vec<ContributionRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContributionRow {
+    pub alpha_id: String,
+    pub sharpe_delta: f64,
+    pub drawdown_delta: f64,
+    pub concentration_delta: f64,
+    pub positive_windows: usize,
+    pub windows: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -107,11 +131,14 @@ pub struct Comparison {
     pub alphas: Vec<OsmosisAlpha>,
     /// Submitted alphas without daily PnL synced (excluded until synced).
     pub missing_pnl: Vec<String>,
+    pub november_screen: Option<methodology::ScreenEvidence>,
     pub results: Vec<MethodResult>,
     pub recommended: Option<usize>,
     pub why: Vec<String>,
     /// Points the scope holds now, as last synced.
     pub current_total: i64,
+    pub current_inner_correlation: Option<f64>,
+    pub current_recent_sharpe: Option<f64>,
     /// The next weekly lock (Sunday 23:59 New York time; used from seven days later).
     pub next_lock: String,
 }
@@ -180,6 +207,8 @@ pub fn inputs(
                 days: s.days.clone(),
                 pnl: s.values.clone(),
                 os_start: a.os_start.as_deref().and_then(parse_day),
+                os_sharpe: store.alpha_metric(&a.alpha_id, "os")?.and_then(|m| m.sharpe),
+                is_sharpe: a.sharpe,
                 turnover: a.turnover,
                 investability_ratio: a.investability_ratio,
             }),
@@ -191,31 +220,83 @@ pub fn inputs(
 
 /// Annualised Sharpe of `weights` applied to the inputs over their last `last_n` shared days.
 pub fn book_sharpe(inputs: &[AlphaInput], weights: &[(String, f64)], last_n: usize) -> Option<f64> {
-    let days: BTreeSet<i32> = inputs.iter().flat_map(|a| a.days.iter().copied()).collect();
-    let tail: Vec<i32> = days
-        .into_iter()
-        .rev()
-        .take(last_n)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    let first = *tail.first()?;
-    let mut book: BTreeMap<i32, f64> = tail.iter().map(|d| (*d, 0.0)).collect();
-    for (id, w) in weights {
-        let Some(a) = inputs.iter().find(|a| &a.id == id) else {
-            continue;
-        };
-        for (d, v) in a.days.iter().zip(&a.pnl) {
-            if *d >= first
-                && let Some(slot) = book.get_mut(d)
-            {
-                *slot += w * v;
+    let book = WeightedBook::new(inputs, weights)?;
+    let values: Vec<f64> = book.days(last_n, i32::MIN).iter().map(|row| book.weighted(row)).collect();
+    if values.len() < 20 { return None; }
+    Moments::of(&values).map(|m| m.annual_sharpe())
+}
+
+struct WeightedBook<'a> {
+    members: Vec<(&'a AlphaInput, f64)>,
+}
+
+impl<'a> WeightedBook<'a> {
+    fn new(inputs: &'a [AlphaInput], weights: &[(String, f64)]) -> Option<Self> {
+        let mut members = Vec::new();
+        let total: f64 = weights.iter().map(|(_, w)| *w).sum();
+        if !total.is_finite() || total <= 0.0 { return None; }
+        for (id, weight) in weights.iter().filter(|(_, w)| *w > 0.0) {
+            members.push((inputs.iter().find(|a| a.id == *id)?, weight / total));
+        }
+        Some(Self { members })
+    }
+
+    fn days(&self, count: usize, start: i32) -> Vec<Vec<f64>> {
+        let Some((shortest, _)) = self.members.iter().min_by_key(|(a, _)| a.days.len()) else { return Vec::new() };
+        let mut rows: Vec<_> = shortest.days.iter().rev().take_while(|d| **d >= start).filter_map(|d| {
+            self.members.iter().map(|(a, _)| {
+                let i = a.days.binary_search(d).ok()?;
+                a.pnl.get(i).copied().filter(|v| v.is_finite())
+            }).collect::<Option<Vec<_>>>()
+        }).take(count).collect();
+        rows.reverse();
+        rows
+    }
+
+    fn weighted(&self, row: &[f64]) -> f64 {
+        self.members.iter().zip(row).map(|((_, w), v)| w * v).sum()
+    }
+}
+
+fn contribution(inputs: &[AlphaInput], points: &[(String, u32)]) -> Option<Contribution> {
+    let weights: Vec<_> = points.iter().map(|(id, p)| (id.clone(), f64::from(*p))).collect();
+    let book = WeightedBook::new(inputs, &weights)?;
+    if book.members.len() < 2 { return None; }
+    let start = book.members.iter().map(|(a, _)| a.os_start).collect::<Option<Vec<_>>>()?.into_iter().max()?;
+    let rows = book.days(504, start);
+    if rows.len() < 63 { return None; }
+    let full: Vec<_> = rows.iter().map(|row| book.weighted(row)).collect();
+    let annual = |x: &[f64]| Moments::of(x).map(|m| m.annual_sharpe()).filter(|v| v.is_finite());
+    let drawdown = |values: &[f64]| {
+        let mut pnl = 0.0_f64;
+        let mut peak = 0.0_f64;
+        let mut worst = 0.0_f64;
+        for v in values { pnl += v; peak = peak.max(pnl); worst = worst.max(peak - pnl); }
+        worst
+    };
+    let baseline_sharpe = annual(&full)?;
+    let baseline_dd = drawdown(&full);
+    let hhi: f64 = book.members.iter().map(|(_, w)| w * w).sum();
+    let mut effect: Vec<_> = book.members.iter().enumerate().filter_map(|(i, (a, w))| {
+        let remaining = 1.0 - w;
+        if remaining <= 0.0 { return None; }
+        let other: Vec<_> = rows.iter().zip(&full).map(|(row, weighted)| (weighted - w * row[i]) / remaining).collect();
+        let mut windows = 0;
+        let mut positive_windows = 0;
+        for (with, without) in full.rchunks_exact(63).zip(other.rchunks_exact(63)) {
+            if let (Some(with), Some(without)) = (annual(with), annual(without)) {
+                windows += 1;
+                positive_windows += usize::from(with > without);
             }
         }
-    }
-    let values: Vec<f64> = book.into_values().collect();
-    Moments::of(&values).map(|m| m.annual_sharpe())
+        Some(ContributionRow {
+            alpha_id: a.id.clone(), sharpe_delta: baseline_sharpe - annual(&other)?,
+            drawdown_delta: baseline_dd - drawdown(&other), concentration_delta: hhi - (hhi - w*w) / (remaining*remaining),
+            positive_windows, windows,
+        })
+    }).collect();
+    effect.sort_by(|a,b| b.sharpe_delta.total_cmp(&a.sharpe_delta).then_with(|| a.alpha_id.cmp(&b.alpha_id)));
+    Some(Contribution { common_os_days: rows.len(), rows: effect })
 }
 
 /// Share of `total` points that move between two allocations.
@@ -321,31 +402,50 @@ pub fn tiers(store: &Store, ids: &[String]) -> Result<Vec<Tiered>> {
                 "neither out-of-sample nor in-sample quality: ranked by Sharpe and fitness".to_string(),
             ),
         };
+        let metrics = if tier == 1 {
+            os.as_ref().unwrap_or(&is)
+        } else {
+            &is
+        };
         rows.push((
             id.clone(),
             tier,
-            is.sharpe.unwrap_or(0.0),
-            is.fitness.unwrap_or(0.0),
+            metrics.sharpe.filter(|v| v.is_finite()).unwrap_or(0.0),
+            metrics
+                .fitness
+                .or_else(|| {
+                    metrics.returns.map(|r| {
+                        r / (metrics.drawdown.unwrap_or(0.0).abs() + metrics.turnover.unwrap_or(0.0).abs())
+                            .max(0.001)
+                    })
+                })
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0),
             why,
         ));
     }
-    let pct = |vals: Vec<f64>, x: f64| {
-        if vals.len() <= 1 {
-            return 1.0;
-        }
-        vals.iter().filter(|v| **v < x).count() as f64 / (vals.len() - 1) as f64
-    };
-    let sharpes: Vec<f64> = rows.iter().map(|r| r.2).collect();
-    let fits: Vec<f64> = rows.iter().map(|r| r.3).collect();
-    let mut out: Vec<Tiered> = rows
-        .into_iter()
-        .map(|(alpha_id, tier, sh, fi, why)| Tiered {
-            quality: (pct(sharpes.clone(), sh) + pct(fits.clone(), fi)) / 2.0,
-            alpha_id,
+    let mut out = Vec::with_capacity(rows.len());
+    for tier in 1..=3 {
+        let cohort: Vec<_> = rows.iter().filter(|r| r.1 == tier).collect();
+        let mut sharpes: Vec<_> = cohort.iter().map(|r| r.2).collect();
+        let mut fitness: Vec<_> = cohort.iter().map(|r| r.3).collect();
+        sharpes.sort_by(f64::total_cmp);
+        fitness.sort_by(f64::total_cmp);
+        let percentile = |values: &[f64], score: f64| {
+            if values.len() <= 1 {
+                return 1.0;
+            }
+            let lower = values.partition_point(|v| *v < score);
+            let upper = values.partition_point(|v| *v <= score);
+            (lower + upper - 1) as f64 / (2 * (values.len() - 1)) as f64
+        };
+        out.extend(cohort.into_iter().map(|r| Tiered {
+            alpha_id: r.0.clone(),
             tier,
-            why,
-        })
-        .collect();
+            quality: (percentile(&sharpes, r.2) + percentile(&fitness, r.3)) / 2.0,
+            why: r.4.clone(),
+        }));
+    }
     out.sort_by(|a, b| {
         a.tier
             .cmp(&b.tier)
@@ -366,19 +466,22 @@ pub fn narrow(
     // live, and allocating to it wastes the scope's points. Alphas not yet out of sample are kept
     // (they are judged in-sample). This always runs, whatever the pick and correlation options.
     let mut bad_os = 0usize;
-    let mut inputs = inputs;
-    inputs.retain(|a| match store.alpha_metric(&a.id, "os").ok().flatten() {
-        Some(os) => {
-            let clean = os.returns.unwrap_or(f64::NEG_INFINITY) > os.turnover.unwrap_or(0.0)
-                && os.returns.unwrap_or(f64::NEG_INFINITY) > os.drawdown.unwrap_or(0.0).abs();
-            let good = os.sharpe.is_some_and(|s| s > 0.0) && clean;
-            if !good {
-                bad_os += 1;
-            }
-            good
+    let mut retained = Vec::with_capacity(inputs.len());
+    for alpha in inputs {
+        let os = store.alpha_metric(&alpha.id, "os")?;
+        let weak = os.is_some_and(|os| {
+            os.sharpe.is_some_and(|s| s <= 0.0)
+                || os.returns.is_some_and(|r| {
+                    os.turnover.is_some_and(|t| r <= t) || os.drawdown.is_some_and(|d| r <= d.abs())
+                })
+        });
+        if weak {
+            bad_os += 1;
+        } else {
+            retained.push(alpha);
         }
-        None => true,
-    });
+    }
+    let inputs = retained;
     if bad_os > 0 {
         why.push(format!(
             "{bad_os} alpha(s) left out for a weak out-of-sample record (negative Sharpe, or returns below turnover or drawdown)."
@@ -473,8 +576,7 @@ pub fn frontier(
 }
 
 pub fn compare(store: &Store, scope: &ScopeKey, options: &Options) -> Result<Comparison> {
-    let (inputs, alphas, missing) = inputs(store, scope, options.include_super)?;
-    let (inputs, narrowed) = narrow(store, inputs, options)?;
+    let (inputs, alphas, missing) = inputs(store, scope, options.include_super || options.november_review)?;
     let current: BTreeMap<String, i64> = alphas
         .iter()
         .filter_map(|a| {
@@ -483,17 +585,28 @@ pub fn compare(store: &Store, scope: &ScopeKey, options: &Options) -> Result<Com
                 .map(|p| (a.alpha_id.clone(), p))
         })
         .collect();
-    let total = options.constraints.total_points;
-    let results: Vec<MethodResult> = osmosis::compare(&inputs, &options.methods, &options.constraints)
+    let current_points: Vec<_> = current.iter().map(|(id, points)| (id.clone(), *points as f64)).collect();
+    let current_recent_sharpe = book_sharpe(&inputs, &current_points, TEST_DAYS);
+    let current_inner_correlation = weighted_inner_correlation(&inputs, &current_points);
+    let (inputs, mut narrowed, methods, constraints, november_screen) = if options.november_review {
+        let (selected, notes, screen) = methodology::pick(store, &alphas, &inputs, &options.constraints)?;
+        (selected, notes, vec![Method::EqualWeight], methodology::constraints(&options.constraints), Some(screen))
+    } else {
+        let (selected, notes) = narrow(store, inputs, options)?;
+        (selected, notes, options.methods.clone(), options.constraints.clone(), None)
+    };
+    let total = constraints.total_points;
+    let results: Vec<MethodResult> = osmosis::compare(&inputs, &methods, &constraints)
         .into_iter()
-        .zip(&options.methods)
+        .zip(&methods)
         .map(|(r, m)| match r {
             Ok(a) => MethodResult {
                 method: m.clone(),
-                label: m.label(),
-                recent_sharpe: book_sharpe(&inputs, &a.weights, TEST_DAYS),
+                label: if options.november_review { "November review · equal points".into() } else { m.label() },
+                recent_sharpe: book_sharpe(&inputs, &a.points.iter().map(|(id, p)| (id.clone(), f64::from(*p))).collect::<Vec<_>>(), TEST_DAYS),
                 moved: (!current.is_empty()).then(|| moved(&current, &a.points, total)),
                 inner_correlation: inner_correlation(&inputs, &a),
+                contribution: contribution(&inputs, &a.points),
                 allocation: Some(a),
                 error: None,
             },
@@ -505,10 +618,17 @@ pub fn compare(store: &Store, scope: &ScopeKey, options: &Options) -> Result<Com
                 recent_sharpe: None,
                 moved: None,
                 inner_correlation: None,
+                contribution: None,
             },
         })
         .collect();
-    let (recommended, why) = recommend(&results);
+    let (recommended, why) = if options.november_review {
+        let ok = results.first().is_some_and(|r| r.allocation.is_some());
+        if let Some(allocation) = results.first().and_then(|r| r.allocation.as_ref()) {
+            narrowed.extend(methodology::stress(&inputs, &allocation.points));
+        }
+        (ok.then_some(0), Vec::new())
+    } else { recommend(&results) };
     let mut why = why;
     why.extend(narrowed);
     if !missing.is_empty() {
@@ -518,7 +638,7 @@ pub fn compare(store: &Store, scope: &ScopeKey, options: &Options) -> Result<Com
         ));
     }
     let supers = alphas.iter().filter(|a| a.kind == "SUPER").count();
-    if supers > 0 && !options.include_super {
+    if supers > 0 && !options.include_super && !options.november_review {
         why.push(format!(
             "{supers} SuperAlpha(s) here are left out (regular alphas are the allocation); include them if you want them to hold points."
         ));
@@ -528,10 +648,13 @@ pub fn compare(store: &Store, scope: &ScopeKey, options: &Options) -> Result<Com
         scope: scope.clone(),
         alphas,
         missing_pnl: missing,
+        november_screen,
         results,
         recommended,
         why,
         current_total: current.values().sum(),
+        current_inner_correlation,
+        current_recent_sharpe,
         next_lock: next_lock(now_ms()),
     })
 }
@@ -540,36 +663,43 @@ pub fn compare(store: &Store, scope: &ScopeKey, options: &Options) -> Result<Com
 /// to: how alike the chosen set is. A lower figure is a more diverse book. `None` with fewer than
 /// two allocated alphas or too little shared history to correlate.
 fn inner_correlation(inputs: &[AlphaInput], alloc: &Allocation) -> Option<f64> {
-    let chosen: Vec<&str> = alloc
+    let points: Vec<_> = alloc
         .points
         .iter()
-        .filter(|(_, p)| *p > 0)
-        .map(|(id, _)| id.as_str())
+        .map(|(id, points)| (id.clone(), f64::from(*points)))
         .collect();
-    if chosen.len() < 2 {
+    weighted_inner_correlation(inputs, &points)
+}
+
+fn weighted_inner_correlation(inputs: &[AlphaInput], weights: &[(String, f64)]) -> Option<f64> {
+    let points: BTreeMap<_, _> = weights
+        .iter()
+        .filter(|(_, points)| *points > 0.0)
+        .map(|(id, points)| (id.as_str(), *points))
+        .collect();
+    let chosen: Vec<_> = inputs
+        .iter()
+        .filter(|a| points.contains_key(a.id.as_str()))
+        .cloned()
+        .collect();
+    if points.len() != chosen.len() {
         return None;
     }
-    let (aligned, rows) = pw_quant::frontier::align(inputs);
+    let (aligned, rows) = pw_quant::frontier::align(&chosen);
     if aligned.len() < 2 || rows.len() < 20 {
         return None;
     }
     let corr = pw_quant::frontier::correlations(&rows);
-    let idx: Vec<usize> = chosen
-        .iter()
-        .filter_map(|id| aligned.iter().position(|a| a == id))
-        .collect();
-    if idx.len() < 2 {
-        return None;
-    }
     let mut sum = 0.0;
-    let mut pairs = 0u32;
-    for a in 0..idx.len() {
-        for b in (a + 1)..idx.len() {
-            sum += corr[idx[a]][idx[b]].abs();
-            pairs += 1;
+    let mut total = 0.0;
+    for a in 0..aligned.len() {
+        for b in (a + 1)..aligned.len() {
+            let weight = points[aligned[a].as_str()] * points[aligned[b].as_str()];
+            sum += weight * corr[a][b].abs();
+            total += weight;
         }
     }
-    (pairs > 0).then(|| sum / f64::from(pairs))
+    (total > 0.0).then(|| sum / total)
 }
 
 fn recommend(results: &[MethodResult]) -> (Option<usize>, Vec<String>) {
@@ -597,7 +727,7 @@ fn recommend(results: &[MethodResult]) -> (Option<usize>, Vec<String>) {
             _ => {}
         }
     }
-    // Otherwise the method with the best recent Sharpe among those that do not fit to returns.
+    // Compare the other methods using recent Sharpe and weighted inner correlation.
     let robust = [
         |m: &Method| matches!(m, Method::Hrp),
         |m: &Method| matches!(m, Method::EqualRisk),
@@ -632,17 +762,17 @@ fn recommend(results: &[MethodResult]) -> (Option<usize>, Vec<String>) {
                     && (sharpe(o) - top).abs() <= TIE
             });
             why.push(format!(
-                "{} has the best Sharpe over the last six months among the methods that do not fit to past returns ({:.2}).",
+                "{} ranks first by recent Sharpe and inner correlation among the other methods ({:.2}).",
                 r.label, top
             ));
             if let Some(ic) = r.inner_correlation {
                 why.push(if tie_broken {
                     format!(
-                        "Its chosen alphas are the least alike of the close methods — a mean pairwise correlation of {ic:.2} (lower is more diverse) — so it was preferred on a near-tie of Sharpe."
+                        "Its chosen alphas are the least alike of the close methods — a points-weighted mean absolute pairwise correlation of {ic:.2} (lower is more diverse) — so it was preferred on a near-tie of Sharpe."
                     )
                 } else {
                     format!(
-                        "Its chosen alphas have a mean pairwise correlation of {ic:.2} (lower is more diverse)."
+                        "Its chosen alphas have a points-weighted mean absolute pairwise correlation of {ic:.2} (lower is more diverse)."
                     )
                 });
             }
@@ -708,8 +838,13 @@ pub fn save_plan(store: &Store, comparison: &Comparison, index: usize, options: 
                 .map(|p| (x.alpha_id.clone(), p))
         })
         .collect();
-    let total = options.constraints.total_points;
-    let limited = limit_change(&current, &a.points, options.max_change, total);
+    let total = if options.november_review {
+        methodology::constraints(&options.constraints).total_points
+    } else {
+        options.constraints.total_points
+    };
+    // Blending prior weights could reintroduce a position the November screen excluded.
+    let limited = if options.november_review { a.points.clone() } else { limit_change(&current, &a.points, options.max_change, total) };
     let allocations: Vec<Value> = limited
         .iter()
         .map(|(id, p)| json!({"alphaId": id, "points": p, "previous": current.get(id).copied().unwrap_or(0)}))
@@ -741,28 +876,28 @@ pub fn save_plan(store: &Store, comparison: &Comparison, index: usize, options: 
 #[serde(rename_all = "camelCase")]
 pub struct ApplyReport {
     pub dry_run: bool,
-    /// Whether the scope's points were read from BRAIN just before (otherwise the mirror's were used).
+    /// Whether current points were read from BRAIN before calculating the diff.
     pub refreshed: bool,
-    /// Every alpha in the scope that holds points now, with its points. Each is set to None first.
+    /// Every alpha holding points at the time of review.
     pub holding: Vec<(String, i64)>,
     /// (alpha, points now, points in the plan) for every alpha whose points change.
     pub changes: Vec<(String, i64, u32)>,
-    /// Alphas whose points stay the same (they are cleared and set again).
+    /// Alphas whose points stay the same and require no write.
     pub unchanged: usize,
     /// Alphas outside the plan that hold points: cleared, and left at None.
     pub others_holding: Vec<(String, i64)>,
-    /// Alphas set to None, then alphas set to the plan's points.
+    /// Counts of successful removals and positive allocations during this attempt.
     pub cleared: usize,
     pub set: usize,
     /// Successful updates in all (`cleared + set`).
     pub patched: usize,
     pub failed: Vec<(String, String)>,
-    /// (planned alpha, the alpha that took its points instead, points): an alpha that would not take
-    /// its allocation (decommissioned since the plan, or refused) had its points given to the next
-    /// eligible alpha in the scope rather than wasted.
+    /// Reserved for compatibility with clients that deserialize older apply reports.
     pub substituted: Vec<(String, String, u32)>,
     /// Points the scope holds afterwards (in a dry run: would hold).
     pub total_after: i64,
+    pub verified: bool,
+    pub completed_writes: usize,
 }
 
 fn plan_allocations(plan: &OsmosisPlan) -> Vec<(String, u32)> {
@@ -806,40 +941,22 @@ async fn set_points(
     }
 }
 
-/// The scope's other alphas that could stand in for one that will not take its allocation: active
-/// and able to hold points (`osmosis_alphas` already drops Fast-D1), regular (not a SuperAlpha, which
-/// is allocated only when chosen), with a clean out-of-sample record (or none yet), and none already
-/// spoken for by the plan. Best first, by the same tiering the pick uses.
-fn eligible_substitutes(store: &Store, scope: &ScopeKey, exclude: &BTreeSet<String>) -> Result<Vec<String>> {
-    let good_os = |id: &str| match store.alpha_metric(id, "os").ok().flatten() {
-        Some(os) => {
-            let r = os.returns.unwrap_or(f64::NEG_INFINITY);
-            os.sharpe.is_some_and(|s| s > 0.0)
-                && r > os.turnover.unwrap_or(0.0)
-                && r > os.drawdown.unwrap_or(0.0).abs()
-        }
-        // Not out of sample yet: judged in-sample, so allowed to stand in.
-        None => true,
-    };
-    let ids: Vec<String> = store
-        .osmosis_alphas(scope, pw_sync::pnl::PNL)?
-        .into_iter()
-        .filter(|a| a.kind.eq_ignore_ascii_case("REGULAR"))
-        .map(|a| a.alpha_id)
-        .filter(|id| !exclude.contains(id) && good_os(id))
-        .collect();
-    Ok(tiers(store, &ids)?.into_iter().map(|t| t.alpha_id).collect())
+#[derive(Default)]
+struct Holdings {
+    points: BTreeMap<String, i64>,
+    active: BTreeSet<String>,
+    unknown_points: bool,
 }
 
-/// Who holds points in a scope right now, as BRAIN says (re-read first; the mirror if that fails),
-/// and whether the re-read worked.
+/// Uses only holdings observed in the current listing, even when the mirror retains older rows.
 async fn holders(
     session: &SessionManager,
     store: &Store,
     scope: &ScopeKey,
-) -> Result<(bool, BTreeMap<String, i64>)> {
-    // Who holds points in this scope right now, as BRAIN says (points may have moved elsewhere).
-    let refresh = pw_sync::sync_alphas(
+) -> Result<Holdings> {
+    let scope = ScopeKey::new(&scope.instrument_type, &scope.region, scope.delay, "");
+    let fresh = std::sync::Mutex::new(Holdings::default());
+    let refresh = pw_sync::sync_alphas_observed(
         session,
         store,
         pw_sync::AlphaSyncOptions {
@@ -848,30 +965,41 @@ async fn holders(
                 instrument_type: Some(scope.instrument_type.clone()),
                 region: Some(scope.region.clone()),
                 delay: Some(scope.delay),
-                // A region-and-delay scope re-reads every universe in it.
-                universe: (!scope.universe.is_empty()).then(|| scope.universe.clone()),
-                // Live and decommissioned: an alpha decommissioned since the last fetch drops out.
+                universe: None,
                 status: None,
             },
             ..pw_sync::AlphaSyncOptions::default()
         },
-        &|_| {},
+        &|alpha| {
+            let mut fresh = fresh.lock().unwrap();
+            if alpha.status.as_deref() == Some("ACTIVE") { fresh.active.insert(alpha.id.clone()); }
+            match alpha.extra.get("osmosisPoints") {
+                Some(value) if value.is_null() || value.as_i64() == Some(0) => {}
+                Some(value) => match value.as_i64() {
+                    Some(points) if (1..=100_000).contains(&points) => {
+                        fresh.points.insert(alpha.id.clone(), points);
+                    }
+                    _ => fresh.unknown_points = true,
+                },
+                None => fresh.unknown_points = true,
+            }
+        },
     )
     .await;
-    let refreshed = match refresh {
-        Ok(_) => true,
+    match refresh {
+        Ok(_) => {}
         Err(pw_sync::SyncError::Session(SessionError::Locked(s))) => {
             return Err(SessionError::Locked(s).into());
         }
         Err(e) => {
-            tracing::warn!("could not re-read the scope's points before applying; using the mirror: {e}");
-            false
+            return Err(OsmosisError::Invalid(format!("BRAIN's current holdings could not be verified: {e}")));
         }
-    };
-    // Every point-holder in the scope, whatever its status: a decommissioned alpha can still hold
-    // part of the 100,000-point budget, and the clear must zero it too or the count reads low.
-    let now: BTreeMap<String, i64> = store.point_holders(scope)?.into_iter().collect();
-    Ok((refreshed, now))
+    }
+    let fresh = fresh.into_inner().unwrap();
+    if fresh.unknown_points {
+        return Err(OsmosisError::Invalid("BRAIN did not provide readable Osmosis points for every alpha in the scope".into()));
+    }
+    Ok(fresh)
 }
 
 /// Sets every alpha holding points in a scope to None (the first step before a new allocation),
@@ -882,10 +1010,11 @@ pub async fn clear_scope(
     scope: &ScopeKey,
     dry_run: bool,
 ) -> Result<ApplyReport> {
-    let (refreshed, now) = holders(session, store, scope).await?;
+    let lease = if dry_run { None } else { Some(store.osmosis_lease(scope)?) };
+    let now = holders(session, store, scope).await?.points;
     let mut report = ApplyReport {
         dry_run,
-        refreshed,
+        refreshed: true,
         holding: now.iter().map(|(id, p)| (id.clone(), *p)).collect(),
         others_holding: now.iter().map(|(id, p)| (id.clone(), *p)).collect(),
         total_after: 0,
@@ -895,24 +1024,20 @@ pub async fn clear_scope(
         return Ok(report);
     }
     for id in now.keys() {
+        if let Some(lease) = &lease { lease.renew()?; }
         match set_points(session, store, id, None).await? {
             Ok(()) => report.cleared += 1,
             Err(e) => report.failed.push((id.clone(), format!("clearing: {e}"))),
         }
     }
     report.patched = report.cleared;
-    report.total_after = store
-        .osmosis_alphas(scope, pw_sync::pnl::PNL)?
-        .iter()
-        .filter_map(|a| a.current_points)
-        .sum();
+    let actual = holders(session, store, scope).await?.points;
+    report.total_after = actual.values().sum();
+    report.verified = actual.is_empty();
     Ok(report)
 }
 
-/// Checks the plan against BRAIN's rules and, unless `dry_run`, applies it the way Osmosis works:
-/// the scope's points are read from BRAIN, every alpha in the scope that holds points is set to None
-/// first (so the scope never holds more than 100,000 on the way), then each alpha in the plan is
-/// set to its points. If a clear fails, nothing is set; applying again finishes the job.
+/// Reviews a point-in-time allocation, then applies only its changes and verifies live holdings.
 pub async fn apply(
     session: &SessionManager,
     store: &Store,
@@ -929,18 +1054,19 @@ pub async fn apply(
     let options: Options = serde_json::from_value(plan.params.get("options").cloned().unwrap_or(Value::Null))
         .unwrap_or_default();
     let alloc = plan_allocations(&plan);
-    let total: u64 = alloc.iter().map(|(_, p)| u64::from(*p)).sum();
-    if total != u64::from(options.constraints.total_points) {
-        return Err(OsmosisError::Invalid(format!(
-            "the plan holds {total} points, not {}",
-            options.constraints.total_points
-        )));
+    let target: BTreeMap<String, i64> = alloc.iter().map(|(id, points)| (id.clone(), i64::from(*points))).collect();
+    if target.len() != alloc.len() || plan.allocations.as_array().map_or(0, Vec::len) != alloc.len() {
+        return Err(OsmosisError::Invalid("The allocation contains duplicate or invalid entries".into()));
     }
-    if alloc.len() < options.constraints.min_alphas {
+    let total: u64 = alloc.iter().map(|(_, p)| u64::from(*p)).sum();
+    let required = Constraints::default();
+    if total != u64::from(required.total_points) {
+        return Err(OsmosisError::Invalid(format!("A live Osmosis plan needs {} points. This plan has {total}.", required.total_points)));
+    }
+    let min_alphas = options.constraints.min_alphas.max(required.min_alphas);
+    if alloc.len() < min_alphas {
         return Err(OsmosisError::Invalid(format!(
-            "the plan covers {} alphas; Osmosis needs at least {}",
-            alloc.len(),
-            options.constraints.min_alphas
+            "The plan covers {} alphas. Osmosis needs at least {min_alphas}.", alloc.len(),
         )));
     }
     if alloc.iter().any(|(_, p)| *p == 0 || *p > 100_000) {
@@ -949,11 +1075,21 @@ pub async fn apply(
         ));
     }
 
-    let (refreshed, now) = holders(session, store, &scope).await?;
+    if !dry_run && plan.status != "draft" {
+        return Err(OsmosisError::Invalid("Only an open draft can be reviewed or applied".into()));
+    }
+    let lease = store.osmosis_lease(&scope)?;
+    let live = holders(session, store, &scope).await?;
+    lease.renew()?;
+    let now = live.points;
+    let eligible: BTreeSet<_> = store.osmosis_alphas(&scope, pw_sync::pnl::PNL)?.into_iter().map(|a| a.alpha_id).collect();
+    if let Some(id) = target.keys().find(|id| !eligible.contains(*id) || !live.active.contains(*id)) {
+        return Err(OsmosisError::Invalid(format!("{id} is no longer eligible for this scope. Prepare a new plan.")));
+    }
     let in_plan = |id: &str| alloc.iter().any(|(x, _)| x == id);
     let mut report = ApplyReport {
         dry_run,
-        refreshed,
+        refreshed: true,
         holding: now.iter().map(|(id, p)| (id.clone(), *p)).collect(),
         others_holding: now
             .iter()
@@ -971,65 +1107,76 @@ pub async fn apply(
             report.changes.push((id.clone(), before, *p));
         }
     }
-    if dry_run {
-        return Ok(report);
-    }
+    report.changes.extend(report.others_holding.iter().map(|(id, points)| (id.clone(), *points, 0)));
+    report.changes.sort_by_key(|(_, before, after)| (i64::from(*after) >= *before, *after));
+    if plan.status != "draft" { return Ok(report); }
+    let prior = store.osmosis_review(plan_id)?;
+    let mut review = match prior {
+        Some(prior) if !dry_run || (!prior.verified && (!prior.completed_writes.is_empty() || prior.in_flight.is_some())) => prior,
+        _ if dry_run => AllocationReview {
+            snapshot: now.clone(), expected: now.clone(), in_flight: None, completed_writes: Vec::new(), verified: false,
+        },
+        None => return Err(OsmosisError::Invalid("Dry-run this plan before applying it".into())),
+        Some(_) => unreachable!(),
+    };
+    reconcile_review(&mut review, &now)?;
+    store.save_osmosis_review(plan_id, &review)?;
+    report.completed_writes = review.completed_writes.len();
+    if dry_run { return Ok(report); }
 
-    // First every holder to None, then the plan.
-    for id in now.keys() {
-        match set_points(session, store, id, None).await? {
-            Ok(()) => report.cleared += 1,
-            Err(e) => report.failed.push((id.clone(), format!("clearing: {e}"))),
-        }
-    }
-    if report.failed.is_empty() {
-        // Substitutes for any alpha that will not take its points: the scope's other eligible alphas,
-        // best first, each used once and never one already in the plan.
-        let mut used: BTreeSet<String> = alloc.iter().map(|(id, _)| id.clone()).collect();
-        let mut pool = eligible_substitutes(store, &scope, &used)?.into_iter();
-        for (id, p) in &alloc {
-            match set_points(session, store, id, Some(*p)).await? {
-                Ok(()) => report.set += 1,
-                Err(e) => {
-                    // The planned alpha would not take its points (decommissioned since the plan, or
-                    // refused). Give them to the next eligible alpha instead of leaving the scope
-                    // short; only when none can take them is it a failure.
-                    let mut placed = false;
-                    for sub in pool.by_ref() {
-                        if used.contains(&sub) {
-                            continue;
-                        }
-                        used.insert(sub.clone());
-                        match set_points(session, store, &sub, Some(*p)).await? {
-                            Ok(()) => {
-                                report.set += 1;
-                                report.substituted.push((id.clone(), sub, *p));
-                                placed = true;
-                                break;
-                            }
-                            Err(_) => continue,
-                        }
-                    }
-                    if !placed {
-                        report.failed.push((
-                            id.clone(),
-                            format!("{e}; no eligible alpha could take its {p} points instead"),
-                        ));
-                    }
-                }
+    // Decreases precede increases, preserving the scope's point ceiling during a partial apply.
+    for (id, _, points) in &report.changes {
+        lease.renew()?;
+        review.in_flight = Some((id.clone(), *points));
+        store.save_osmosis_review(plan_id, &review)?;
+        match set_points(session, store, id, (*points != 0).then_some(*points)).await? {
+            Ok(()) => {
+                record_points(&mut review, id, *points);
+                store.save_osmosis_review(plan_id, &review)?;
+                if *points == 0 { report.cleared += 1; } else { report.set += 1; }
+            }
+            Err(e) => {
+                report.failed.push((id.clone(), e));
+                break;
             }
         }
     }
     report.patched = report.cleared + report.set;
-    report.total_after = store
-        .osmosis_alphas(&scope, pw_sync::pnl::PNL)?
-        .iter()
-        .filter_map(|a| a.current_points)
-        .sum();
-    if report.failed.is_empty() {
+    let actual = holders(session, store, &scope).await?.points;
+    lease.renew()?;
+    report.total_after = actual.values().sum();
+    report.verified = actual == target;
+    if report.verified {
+        reconcile_review(&mut review, &actual)?;
+        review.verified = true;
+        store.save_osmosis_review(plan_id, &review)?;
+        report.failed.clear();
         store.mark_osmosis_applied(plan_id)?;
+    } else if report.failed.is_empty() {
+        report.failed.push(("Scope".into(), "Final holdings could not be verified against the reviewed allocation. Read the live holdings before resuming.".into()));
     }
+    report.completed_writes = review.completed_writes.len();
     Ok(report)
+}
+
+fn record_points(review: &mut AllocationReview, id: &str, points: u32) {
+    if points == 0 { review.expected.remove(id); }
+    else { review.expected.insert(id.to_string(), i64::from(points)); }
+    review.completed_writes.push((id.to_string(), points));
+    review.in_flight = None;
+}
+
+fn reconcile_review(review: &mut AllocationReview, actual: &BTreeMap<String, i64>) -> Result<()> {
+    if *actual == review.expected { return Ok(()); }
+    if let Some((id, points)) = review.in_flight.clone() {
+        let mut reconciled = review.clone();
+        record_points(&mut reconciled, &id, points);
+        if *actual == reconciled.expected {
+            *review = reconciled;
+            return Ok(());
+        }
+    }
+    Err(OsmosisError::Invalid("Live points changed since the review. Review the scope again before writing points.".into()))
 }
 
 #[cfg(test)]
@@ -1070,6 +1217,8 @@ mod tests {
             days: (0..300).collect(),
             pnl: (0..300).map(|i| 1.0 + (i % 3) as f64).collect(),
             os_start: None,
+            os_sharpe: None,
+            is_sharpe: None,
             turnover: None,
             investability_ratio: None,
         };
@@ -1078,11 +1227,37 @@ mod tests {
             days: (0..300).collect(),
             pnl: (0..300).map(|i| if i % 2 == 0 { 2.0 } else { -1.0 }).collect(),
             os_start: None,
+            os_sharpe: None,
+            is_sharpe: None,
             turnover: None,
             investability_ratio: None,
         };
         let s = book_sharpe(&[a, b], &[("a".into(), 0.5), ("b".into(), 0.5)], 126).unwrap();
         assert!(s > 0.0);
+    }
+
+    #[test]
+    fn contribution_uses_only_shared_days_after_each_members_os_start() {
+        let make = |id: &str, start, days: Vec<i32>| AlphaInput {
+            id: id.into(),
+            pnl: days.iter().map(|d| f64::from(d % 5 - 2) + if id == "a" { 0.5 } else { 0.0 }).collect(),
+            days,
+            os_start: start,
+            os_sharpe: None,
+            is_sharpe: None,
+            turnover: None,
+            investability_ratio: None,
+        };
+        let a = make("a", Some(0), (0..150).collect());
+        let mut b = make("b", Some(60), (0..150).filter(|d| d % 10 != 0).collect());
+        let points = vec![("a".into(), 50_000), ("b".into(), 50_000)];
+        let report = contribution(&[a.clone(), b.clone()], &points).unwrap();
+        assert_eq!(report.common_os_days, 81);
+        assert_eq!(report.rows.len(), 2);
+        assert_eq!(report.rows[0].alpha_id, "a");
+        assert_eq!(report.rows[0].positive_windows, 1);
+        b.os_start = None;
+        assert!(contribution(&[a, b], &points).is_none());
     }
 
     #[test]
@@ -1092,6 +1267,8 @@ mod tests {
             days: (0..60).collect(),
             pnl: (0..60).map(|i| f(i as usize)).collect(),
             os_start: None,
+            os_sharpe: None,
+            is_sharpe: None,
             turnover: None,
             investability_ratio: None,
         };
@@ -1119,74 +1296,4 @@ mod tests {
         assert!(inner_correlation(&inputs, &alloc(&["a"])).is_none());
     }
 
-    /// A failed allocation's stand-ins: active regular alphas of the scope with a clean (or not-yet)
-    /// out-of-sample record, best first, never a SuperAlpha, a bad-OS alpha, or one already in the plan.
-    #[test]
-    fn substitutes_are_the_scope_s_other_eligible_alphas() {
-        let store = Store::open_in_memory().unwrap();
-        // (id, kind, status, os) — os None means not out of sample yet.
-        let rows: &[(&str, &str, &str, Option<Value>)] = &[
-            (
-                "INPLAN",
-                "REGULAR",
-                "ACTIVE",
-                Some(json!({"sharpe": 2.0, "returns": 0.3, "turnover": 0.1, "drawdown": 0.05})),
-            ),
-            (
-                "GOOD_HI",
-                "REGULAR",
-                "ACTIVE",
-                Some(json!({"sharpe": 1.5, "returns": 0.3, "turnover": 0.1, "drawdown": 0.05})),
-            ),
-            (
-                "GOOD_LO",
-                "REGULAR",
-                "ACTIVE",
-                Some(json!({"sharpe": 0.4, "returns": 0.2, "turnover": 0.1, "drawdown": 0.05})),
-            ),
-            ("NO_OS", "REGULAR", "ACTIVE", None),
-            (
-                "BAD_OS",
-                "REGULAR",
-                "ACTIVE",
-                Some(json!({"sharpe": -0.5, "returns": 0.01, "turnover": 0.2, "drawdown": 0.3})),
-            ),
-            (
-                "A_SUPER",
-                "SUPER",
-                "ACTIVE",
-                Some(json!({"sharpe": 2.0, "returns": 0.3, "turnover": 0.1, "drawdown": 0.05})),
-            ),
-            (
-                "GONE",
-                "REGULAR",
-                "DECOMMISSIONED",
-                Some(json!({"sharpe": 2.0, "returns": 0.3, "turnover": 0.1, "drawdown": 0.05})),
-            ),
-        ];
-        for (id, kind, status, os) in rows {
-            let mut v = json!({
-                "id": id, "type": kind, "status": status, "dateCreated": "2025-01-02T00:00:00Z",
-                "dateSubmitted": "2025-03-01T00:00:00Z",
-                "settings": {
-                    "instrumentType": "EQUITY", "region": "USA", "universe": "TOP3000", "delay": 1, "decay": 4,
-                    "neutralization": "SUBINDUSTRY", "truncation": 0.08, "pasteurization": "ON",
-                    "unitHandling": "VERIFY", "nanHandling": "OFF", "language": "FASTEXPR", "visualization": false
-                },
-                "regular": {"code": format!("rank(ts_delta(close_{id}, 5))")},
-                "is": {"sharpe": 1.6, "fitness": 1.2, "turnover": 0.1, "returns": 0.12, "drawdown": 0.03}
-            });
-            if let Some(o) = os {
-                v["os"] = o.clone();
-            }
-            let a: pw_brain::Alpha = serde_json::from_value(v).unwrap();
-            store.upsert_alpha(&a, None).unwrap();
-        }
-        let scope = ScopeKey::new("EQUITY", "USA", 1, "");
-        let exclude: BTreeSet<String> = std::iter::once("INPLAN".to_string()).collect();
-        let subs = eligible_substitutes(&store, &scope, &exclude).unwrap();
-        // Good and not-yet-OS alphas only; the bad-OS one, the SuperAlpha, the decommissioned one and
-        // the in-plan one are all out.
-        assert_eq!(subs, vec!["GOOD_HI", "GOOD_LO", "NO_OS"], "{subs:?}");
-    }
 }

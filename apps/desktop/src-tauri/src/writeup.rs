@@ -199,7 +199,7 @@ mod tests {
         let mut original = None;
         for _ in 0..300 {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            let o = core.queue_overview().await.unwrap();
+            let o = core.queue_overview(false).await.unwrap();
             if let Some(t) = o.trials.iter().find(|t| t.state == "done") {
                 original = t.alpha_id.clone();
                 break;

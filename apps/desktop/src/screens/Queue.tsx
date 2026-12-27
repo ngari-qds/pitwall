@@ -1,451 +1,239 @@
-import { useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Badge, Button, Callout, Checkbox, ErrorState, NativeSelect, PageHeaderExtra, Skeleton, StatTile, Tabs, cn } from '@pitwall/ui';
-import { Activity, ArrowLeft, Bot, FlaskConical, Layers, LayoutTemplate, ListOrdered, PlugZap, RotateCcw, ShieldCheck, Sparkles, Square, Trash2, X, type LucideIcon } from 'lucide-react';
-import toast from 'react-hot-toast';
-import { api, errorMessage, type ManualTrial, type QueueOverview, type SimSource } from '../ipc';
-import { fmtDuration, fmtInt } from '../lib/format';
-import { useRemembered } from '../lib/useRemembered';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Badge, Button, Callout, Card, ErrorState, Input, NativeSelect, PageHeader, Skeleton, StatTile, cn } from '@pitwall/ui';
+import { Bot, PlugZap, ListOrdered, RotateCcw, Square, Trash2, X } from 'lucide-react';
+import { api, errorMessage, type QueueOverview, type SimSource, type SimulationProcess, type Task, type TaskAction } from '../ipc';
+import { fmtInt } from '../lib/format';
+import { openAlpha, take } from '../lib/intent';
 import { ConcurrencyChip } from '../components/Concurrency';
 import { BudgetChip } from '../components/BudgetPanel';
 import { PopOutButton } from '../components/FloatingView';
+import { Drawer } from '../components/Drawer';
 import { fmtTime } from './mission/shared';
-import { SubmitReview } from './race/SubmitReview';
-import { TrialRow } from './race/TrialRow';
-import { ScreenGuide } from '../components/ScreenGuide';
 import { useScreenActive } from '../lib/screenActive';
 import { ApiLog } from '../components/ApiLog';
+import { QueueJobResults, titleCaseJob } from './queue/JobResults';
+import { JobRow } from './data/Jobs';
 
 const JOB_TONE: Record<string, 'success' | 'danger' | 'gold' | 'accent' | 'neutral'> = {
-  queued: 'gold',
-  sending: 'accent',
-  sent: 'accent',
-  orphaned: 'danger',
-  done: 'success',
-  failed: 'danger',
-  cancelled: 'neutral',
+  queued: 'gold', sending: 'accent', sent: 'accent', orphaned: 'danger', done: 'success', failed: 'danger', cancelled: 'neutral',
 };
 
-type Tab = 'now' | SimSource | 'jobs' | 'api';
+export const SOURCE_LABEL: Record<SimSource, string> = { workbench: 'Workbench', invent: 'Invent', templates: 'Templates', superalpha: 'SuperAlpha', campaign: 'Campaign', checks: 'Checks', import: 'Imported' };
 
-/** Each place that simulates has its own tab: what it sent, with results. */
-const SOURCES: { value: SimSource; label: string; icon: LucideIcon; from: string }[] = [
-  { value: 'workbench', label: 'Workbench', icon: FlaskConical, from: 'what you simulate from the Workbench' },
-  { value: 'invent', label: 'Invent', icon: Sparkles, from: 'ideas you sent from Invent' },
-  { value: 'templates', label: 'Templates', icon: LayoutTemplate, from: 'template instances you simulated' },
-  { value: 'superalpha', label: 'SuperAlphas', icon: Layers, from: 'SuperAlphas from the Workbench and the lab' },
-  { value: 'campaign', label: 'Campaigns', icon: Bot, from: 'what missions, campaigns and the autopilot simulate' },
-  { value: 'checks', label: 'Checks', icon: ShieldCheck, from: 'robustness checks and settings experiments' },
-];
+export function processTitle(process: SimulationProcess): string {
+  if (process.campaign) return titleCaseJob(process.campaign);
+  const label = process.label?.trim() ?? '';
+  const ladder = /^(ladder rung \d+)/i.exec(label);
+  if (ladder) return titleCaseJob(label.includes(' · ') ? label.split(' · ').slice(0, 3).join(' · ') : ladder[1]);
+  if (/^(decorrelate|drawdown|turnover) ·/i.test(label)) return titleCaseJob(label);
+  return SOURCE_LABEL[process.source];
+}
 
-/**
- * Race Control. The overview shows only what is waiting or with BRAIN now, whatever started it;
- * each place that simulates (the Workbench, Invent, templates, SuperAlphas, campaigns, checks) has
- * its own tab with its recent results. Lists scroll inside their panel; the page does not.
- */
+type Workspace = 'api' | 'ai' | 'requests';
+const destination = (name: string | null): Workspace | null => name === 'api' || name === 'ai' ? name : name === 'jobs' || name === 'requests' ? 'requests' : null;
+const LIVE = new Set(['queued', 'running', 'paused', 'waiting']);
+
 export function Queue() {
-  const screenActive = useScreenActive();
-  // What the app shows at the top right of every page (the music chip).
-  const headerExtra = useContext(PageHeaderExtra);
+  const active = useScreenActive();
   const [data, setData] = useState<QueueOverview | null>(null);
+  const [tasks, setTasks] = useState<Task[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [reviewing, setReviewing] = useState<string | null>(null);
-  const [confirmAbandon, setConfirmAbandon] = useState<string | null>(null);
-  const [confirmStopAll, setConfirmStopAll] = useState(false);
-  const [tab, setTab] = useRemembered<Tab>('queue.tab', 'now');
-
-  const load = useCallback(() => {
-    api
-      .queueOverview()
-      .then((d) => {
-        setData(d);
-        setError(null);
-      })
-      .catch((e) => setError(errorMessage(e)));
-  }, []);
-  const busy = data ? data.counts.simsQueued + data.counts.simsRunning > 0 : false;
-  useEffect(() => {
-    if (!screenActive) return;
-    load();
-    const id = setInterval(load, busy ? 1500 : 8000);
-    return () => clearInterval(id);
-  }, [load, busy, screenActive]);
-  // Another screen may open a tab here (for example "follow it in Queue → Workbench").
-  useEffect(() => {
-    const go = (e: Event) => setTab((e as CustomEvent<Tab>).detail);
-    window.addEventListener('pw:queue-tab', go);
-    return () => window.removeEventListener('pw:queue-tab', go);
-  }, [setTab]);
-
-  /** Stops running simulations (the jobs named, or all): cancelled on BRAIN where it allows it, and new sends wait two minutes. */
-  const stopRunning = (jobIds: string[]) =>
-    api
-      .queueStopRunning(jobIds)
-      .then((r) => {
-        setConfirmAbandon(null);
-        setConfirmStopAll(false);
-        setNotice(
-          r.stopped
-            ? `Stopped ${fmtInt(r.stopped)} running job${r.stopped === 1 ? '' : 's'}${r.cancelledOnBrain === r.stopped ? '; BRAIN cancelled them' : r.cancelledOnBrain ? `; BRAIN cancelled ${fmtInt(r.cancelledOnBrain)}, the others may still finish there` : '; BRAIN may still finish them (their results are not read)'}. New simulations wait two minutes so BRAIN frees the slots.`
-            : 'Nothing was running.',
-        );
-        load();
-      })
-      .catch((e) => setNotice(errorMessage(e)));
-
-  const cancel = (jobId: string | null, trialId: string | null, abandon = false) =>
-    abandon && jobId
-      ? stopRunning([jobId])
-      : api
-          .queueCancel(jobId, trialId, abandon)
-          .then(() => {
-            setConfirmAbandon(null);
-            setNotice('Cancelled before it reached BRAIN; no simulation was spent.');
-            load();
-          })
-          .catch((e) => setNotice(errorMessage(e)));
-
-  /** Many at once: the ticked ones, or every waiting one from a source (or from everywhere but campaigns). */
-  const cancelMany = (source: SimSource | null, trialIds: string[]) =>
-    api
-      .queueCancelMany(source, trialIds)
-      .then((n) => {
-        setNotice(n ? `Cancelled ${fmtInt(n)} simulation${n === 1 ? '' : 's'} before ${n === 1 ? 'it' : 'they'} reached BRAIN; nothing was spent.` : 'Nothing was waiting to cancel (what is with BRAIN already finishes).');
-        load();
-      })
-      .catch((e) => setNotice(errorMessage(e)));
-
-  const retry = (jobIds?: string[]) =>
-    api
-      .queueRetry(jobIds)
-      .then((r) => {
-        const parts = [r.reread ? `${r.reread} result(s) BRAIN already has will be read again (no new simulations)` : '', r.resent ? `${r.resent} refused simulation(s) will be sent again with fixed settings` : ''].filter(Boolean);
-        setNotice(r.jobs ? `${parts.join('; ')}.` : 'Nothing failed to retry.');
-        load();
-      })
-      .catch((e) => setNotice(errorMessage(e)));
-
-  const health = useMemo(
-    () =>
-      (data?.api ?? []).reduce(
-        (a, e) => ({ calls: a.calls + e.calls, errors: a.errors + e.errors, limited: a.limited + e.rateLimited, latency: a.latency + e.meanLatencyMs * e.calls }),
-        { calls: 0, errors: 0, limited: 0, latency: 0 },
-      ),
-    [data],
-  );
-
-  if (error && !data) return <ErrorState title="Could not load the queue" body={error} onRetry={load} />;
-  if (!data) return <Skeleton className="h-96" />;
-
-  const q = data.quota;
-  const used = q.limit !== null && q.remaining !== null ? q.limit - q.remaining : null;
-  const count = (s: SimSource) => data.sources.find((x) => x.source === s);
-  const failedJobs = data.jobs.filter((j) => j.state === 'failed' || j.state === 'orphaned').length;
-
-  return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="flex min-w-0 flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="font-display text-3xl font-extrabold uppercase leading-none text-hi">Queue</h1>
-          <p className="mt-1 truncate font-body text-[11px] uppercase tracking-widest text-lo">What is waiting and with BRAIN · each source's results in its own tab · the quota</p>
-        </div>
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="text-[11px] text-lo">Runner: {data.runner.message || 'idle'}</span>
-          <ConcurrencyChip />
-          <BudgetChip />
-          <PopOutButton id="queue" title="Queue" />
-          {headerExtra}
-        </div>
-      </div>
-      <ScreenGuide id="queue" steps={['Now: everything waiting or with BRAIN, whatever started it', 'Each place that simulates has its own tab of results', 'How many run at once is one setting (Settings → Simulation)']} />
-      {notice ? (
-        <Callout tone="accent">
-          <span className="flex items-center justify-between gap-3">
-            {notice}
-            <button type="button" className="text-xs underline" onClick={() => setNotice(null)}>
-              dismiss
-            </button>
-          </span>
-        </Callout>
-      ) : null}
-
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
-        <StatTile label="Waiting" value={fmtInt(data.counts.simsQueued)} hint={data.counts.simsHeld ? `${fmtInt(data.counts.simsHeld)} held by paused campaigns` : 'simulations not sent yet'} tone={data.counts.simsQueued ? 'fire' : 'hi'} />
-        <StatTile label="With BRAIN" value={fmtInt(data.counts.simsRunning)} hint={`${data.concurrency.inFlight} of ${data.concurrency.effective} requests at once`} tone="accent" />
-        <StatTile label="Jobs done" value={fmtInt(data.counts.done)} />
-        <StatTile label="Jobs failed" value={fmtInt(data.counts.failed)} tone={data.counts.failed ? 'danger' : 'hi'} />
-        <StatTile
-          label="Quota left"
-          value={q.remaining === null ? '—' : fmtInt(q.remaining)}
-          hint={q.limit !== null ? `of ${fmtInt(q.limit)}${q.resetsInSecs ? ` · resets in ${fmtDuration(q.resetsInSecs)}` : ''}${used !== null && q.reserveFloor ? ` · ${fmtInt(q.reserveFloor)} kept for you` : ''}` : 'reported with the first simulation'}
-          tone={q.remaining !== null && q.reserveFloor !== null && q.remaining <= q.reserveFloor ? 'fire' : 'hi'}
-        />
-      </div>
-
-      {data.counts.simsRunning || data.sendsHeldUntil ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
-          {data.sendsHeldUntil ? <SendHold until={data.sendsHeldUntil} onRelease={() => api.queueReleaseSends().then(load).catch((e) => setNotice(errorMessage(e)))} /> : null}
-          {data.counts.simsRunning ? (
-            confirmStopAll ? (
-              <span className="ml-auto flex flex-wrap items-center gap-2">
-                <span className="text-gold-ink">Stop all {fmtInt(data.counts.simsRunning)} running? They are already charged; BRAIN is asked to cancel them.</span>
-                <Button size="sm" variant="danger" onClick={() => stopRunning([])}>
-                  <Square className="h-3.5 w-3.5" aria-hidden="true" /> Stop them
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => setConfirmStopAll(false)}>Keep running</Button>
-              </span>
-            ) : (
-              <Button className="ml-auto" size="sm" variant="outline" onClick={() => setConfirmStopAll(true)} title="Stop what BRAIN is running now; new simulations then wait two minutes">
-                <Square className="h-3.5 w-3.5" aria-hidden="true" /> Stop running ({fmtInt(data.counts.simsRunning)})
-              </Button>
-            )
-          ) : null}
-        </div>
-      ) : null}
-
-      <Tabs<Tab>
-        label="Queue"
-        value={tab}
-        onChange={(t) => {
-          setReviewing(null);
-          setTab(t);
-        }}
-        tabs={[
-          { value: 'now', label: 'Now', icon: Activity, badge: <Badge variant={data.active.length ? 'accent' : 'neutral'}>{data.active.length}</Badge> },
-          ...SOURCES.map((s) => {
-            const c = count(s.value);
-            return { value: s.value as Tab, label: s.label, icon: s.icon, badge: c ? <Badge variant={c.active ? 'accent' : c.failed ? 'danger' : 'neutral'}>{c.active || c.done + c.failed}</Badge> : undefined };
-          }),
-          { value: 'jobs', label: 'Jobs', icon: ListOrdered, badge: failedJobs ? <Badge variant="danger">{failedJobs}</Badge> : undefined },
-          { value: 'api', label: 'API', icon: PlugZap, badge: health.errors || health.limited ? <Badge variant="gold">{health.errors + health.limited}</Badge> : undefined },
-        ]}
-      />
-
-      <section className="min-h-0 flex-1 overflow-y-auto border border-border bg-s1 p-4" aria-label="Queue contents">
-        {reviewing ? (
-          <div className="grid gap-3">
-            <Button size="sm" variant="ghost" className="justify-self-start" onClick={() => setReviewing(null)}>
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Back to the list
-            </Button>
-            <SubmitReview alphaId={reviewing} onClose={() => setReviewing(null)} onSubmitted={load} />
-          </div>
-        ) : tab === 'now' ? (
-          <NowList trials={data.active} onCancel={(id) => cancel(null, id)} onCancelMany={cancelMany} />
-        ) : tab === 'jobs' ? (
-          <JobsList data={data} confirmAbandon={confirmAbandon} setConfirmAbandon={setConfirmAbandon} cancel={cancel} retry={retry} />
-        ) : tab === 'api' ? (
-          <ApiTab data={data} health={health} />
-        ) : (
-          <SourceList key={tab} source={tab} onReview={setReviewing} onCancel={(id) => cancel(null, id)} onCancelAll={() => cancelMany(tab, [])} refreshKey={data.counts.done + data.counts.failed + data.counts.simsQueued} />
-        )}
-      </section>
-    </div>
-  );
-}
-
-export const SOURCE_LABEL: Record<SimSource, string> = { workbench: 'Workbench', invent: 'Invent', templates: 'Template', superalpha: 'SuperAlpha', campaign: 'Campaign', checks: 'Check', import: 'Imported' };
-
-/** Everything waiting or with BRAIN now, whatever started it; waiting ones can be ticked and cancelled together. */
-function NowList({ trials, onCancel, onCancelMany }: { trials: ManualTrial[]; onCancel: (trialId: string) => void; onCancelMany: (source: SimSource | null, trialIds: string[]) => void }) {
-  const [ticked, setTicked] = useState<Set<string>>(new Set());
-  const [confirm, setConfirm] = useState(false);
-  if (!trials.length) return <p className="text-sm text-md">Nothing is waiting or with BRAIN. Results stay in each source's tab: Workbench, Invent, Templates, SuperAlphas, Campaigns, Checks.</p>;
-  const running = trials.filter((t) => t.state === 'running');
-  const waiting = trials.filter((t) => t.state !== 'running');
-  // Campaigns' simulations are paused or stopped with their campaign (Mission Control).
-  const cancellable = waiting.filter((t) => t.state === 'queued' && (t.source ?? 'workbench') !== 'campaign');
-  const tickedNow = cancellable.filter((t) => ticked.has(t.id)).map((t) => t.id);
-  const toggle = (id: string, on: boolean) =>
-    setTicked((x) => {
-      const next = new Set(x);
-      if (on) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  const block = (title: string, list: ManualTrial[], actions?: ReactNode) =>
-    list.length ? (
-      <div className="grid gap-1.5">
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <p className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">
-            {title} · {list.length}
-          </p>
-          {actions}
-        </div>
-        <ul className="grid gap-1.5">
-          {list.map((t) => {
-            const canCancel = t.state === 'queued' && (t.source ?? 'workbench') !== 'campaign';
-            return (
-              <li key={t.id} className={cn('flex min-w-0 items-center gap-2 border px-3 py-1.5', ticked.has(t.id) && canCancel ? 'border-danger/50' : 'border-border')}>
-                {canCancel ? <Checkbox className="min-h-0" label="" aria-label={`Tick ${t.expression}`} checked={ticked.has(t.id)} onChange={(e) => toggle(t.id, e.target.checked)} /> : null}
-                <Badge variant={t.state === 'running' ? 'accent' : 'gold'}>{t.state === 'running' ? 'with BRAIN' : 'waiting'}</Badge>
-                <Badge variant="neutral">{SOURCE_LABEL[t.source ?? 'workbench']}</Badge>
-                <code className="min-w-0 flex-1 truncate font-data text-xs text-hi" title={t.expression}>
-                  {t.kind === 'SUPER' ? t.expression.replace('\n', ' · ') : t.expression}
-                </code>
-                <span className="hidden shrink-0 font-data text-[10px] text-lo md:inline">
-                  {t.campaign ?? t.label ?? ''} {t.settings?.region ? `· ${t.settings.region} D${t.settings.delay} ${t.settings.universe}` : ''}
-                </span>
-                {canCancel ? (
-                  <Button size="sm" variant="ghost" onClick={() => onCancel(t.id)} aria-label="Cancel this simulation">
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      </div>
-    ) : null;
-  const actions = cancellable.length ? (
-    <span className="flex flex-wrap items-center gap-1.5">
-      <Button size="sm" variant="ghost" onClick={() => setTicked(tickedNow.length === cancellable.length ? new Set() : new Set(cancellable.map((t) => t.id)))}>
-        {tickedNow.length === cancellable.length ? 'Tick none' : 'Tick all'}
-      </Button>
-      {tickedNow.length ? (
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => {
-            onCancelMany(null, tickedNow);
-            setTicked(new Set());
-          }}
-        >
-          <X className="h-3.5 w-3.5" aria-hidden="true" /> Cancel {tickedNow.length} ticked
-        </Button>
-      ) : null}
-      {confirm ? (
-        <span className="flex items-center gap-1">
-          <span className="text-[11px] text-gold-ink">Cancel all {cancellable.length} waiting?</span>
-          <Button
-            size="sm"
-            variant="danger"
-            onClick={() => {
-              onCancelMany(null, []);
-              setConfirm(false);
-              setTicked(new Set());
-            }}
-          >
-            Cancel them
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => setConfirm(false)}>
-            Keep
-          </Button>
-        </span>
-      ) : (
-        <Button size="sm" variant="outline" onClick={() => setConfirm(true)} title="Every waiting simulation except campaigns' (pause or stop those in Mission Control); nothing with BRAIN is touched">
-          <X className="h-3.5 w-3.5" aria-hidden="true" /> Cancel all waiting
-        </Button>
-      )}
-    </span>
-  ) : null;
-  return (
-    <div className="grid gap-4">
-      {block('Waiting for a slot', waiting, actions)}
-      {block('With BRAIN', running)}
-    </div>
-  );
-}
-
-/** One source's recent simulations, with their results. */
-/** A finished result with no potential: terminal, under the bars (Sharpe ≥ 1.25, fitness ≥ 1,
- * turnover 1–70%, a drawdown below its returns), and not a live alpha. */
-function hasNoPotential(t: ManualTrial): boolean {
-  if (['planned', 'queued', 'running'].includes(t.state) || t.status === 'ACTIVE') return false;
-  const passes = t.sharpe != null && t.sharpe >= 1.25 && t.fitness != null && t.fitness >= 1 && t.turnover != null && t.turnover >= 0.01 && t.turnover <= 0.7 && t.returns != null && t.drawdown != null && Math.abs(t.drawdown) < t.returns;
-  return !passes;
-}
-
-function SourceList({ source, onReview, onCancel, onCancelAll, refreshKey }: { source: SimSource; onReview: (alphaId: string) => void; onCancel: (trialId: string) => void; onCancelAll: () => void; refreshKey: number }) {
-  const [trials, setTrials] = useState<ManualTrial[] | null>(null);
-  const [confirm, setConfirm] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
-  const [clearing, setClearing] = useState(false);
-  const [filter, setFilter] = useRemembered(`queue.filter.${source}`, '');
-  const reload = useCallback(() => {
-    api.queueTrials(source, 300).then(setTrials).catch(() => setTrials([]));
-  }, [source]);
-  useEffect(reload, [reload, refreshKey]);
-  const clearNoPotential = async () => {
-    setClearing(true);
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [view, setView] = useState<Workspace | null>(() => destination(take<string>('queue.tab')));
+  const [question, setQuestion] = useState<string | null>(null);
+  const [result, setResult] = useState<{ id: string; title: string; task: boolean } | null>(null);
+  const [selectedJob, setSelectedJob] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState('');
+  const [limit, setLimit] = useState(60);
+  const [ladderGroup, setLadderGroup] = useState<string | null>(null);
+  const [selectedCards, setSelectedCards] = useState<string[]>([]);
+  const refreshing = useRef(false);
+  const load = useCallback(async () => {
+    if (refreshing.current) return;
+    refreshing.current = true;
     try {
-      const n = await api.queueDismissNoPotential(source);
-      setConfirmClear(false);
-      reload();
-      toast.success(n ? `Cleared ${fmtInt(n)} result(s) with no potential from view (the ledger keeps them).` : 'Nothing with no potential to clear here.');
-    } catch (e) {
-      toast.error(errorMessage(e));
-    } finally {
-      setClearing(false);
-    }
-  };
-  const meta = SOURCES.find((s) => s.value === source);
-  if (!trials) return <Skeleton className="h-40" />;
-  const noPotential = trials.filter(hasNoPotential).length;
-  const shown = trials.filter((t) => !filter || t.state === filter || (filter === 'unsubmitted' && t.state === 'done' && t.status !== 'ACTIVE') || (filter === 'active' && (t.state === 'queued' || t.state === 'running')));
-  const waiting = source === 'campaign' ? 0 : trials.filter((t) => t.state === 'queued').length;
-  return (
-    <div className="grid gap-3">
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <p className="min-w-0 text-xs text-md">
-          {meta?.from ?? 'Simulations'}: {trials.length} recent, newest first. Results also go to the ledger and count toward each family.
-        </p>
-        {waiting ? (
-          confirm ? (
-            <span className="flex items-center gap-1">
-              <span className="text-[11px] text-gold-ink">Cancel all {waiting} waiting from here?</span>
-              <Button
-                size="sm"
-                variant="danger"
-                onClick={() => {
-                  onCancelAll();
-                  setConfirm(false);
-                }}
-              >
-                Cancel them
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setConfirm(false)}>
-                Keep
-              </Button>
-            </span>
-          ) : (
-            <Button size="sm" variant="outline" onClick={() => setConfirm(true)} title="Nothing with BRAIN is touched">
-              <X className="h-3.5 w-3.5" aria-hidden="true" /> Cancel {waiting} waiting
-            </Button>
-          )
-        ) : null}
-        {noPotential ? (
-          confirmClear ? (
-            <span className="flex items-center gap-1">
-              <span className="text-[11px] text-gold-ink">Clear {noPotential} with no potential from view?</span>
-              <Button size="sm" variant="danger" loading={clearing} onClick={clearNoPotential}>Clear them</Button>
-              <Button size="sm" variant="ghost" onClick={() => setConfirmClear(false)}>Keep</Button>
-            </span>
-          ) : (
-            <Button size="sm" variant="outline" onClick={() => setConfirmClear(true)} title="Removes from this view every finished result that showed no potential (under the bars, not a live alpha), whatever its status. The research ledger keeps them; this only tidies the list.">
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Clear {noPotential} with no potential
-            </Button>
-          )
-        ) : null}
-        <NativeSelect className="min-h-8 w-auto py-0.5 text-xs" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Show">
-          <option value="">All</option>
-          <option value="active">Waiting or with BRAIN</option>
-          <option value="done">Done</option>
-          <option value="unsubmitted">Done, not submitted</option>
-          <option value="failed">Failed</option>
-          <option value="cancelled">Cancelled</option>
-        </NativeSelect>
+      const [next, jobs] = await Promise.all([api.queueOverview(true), api.tasks([])]);
+      setData(next);
+      setTasks(jobs);
+      setError(null);
+    } catch (e) { setError(errorMessage(e)); }
+    finally { refreshing.current = false; }
+  }, []);
+
+  const running = Boolean(data?.counts.simsRunning || data?.counts.simsQueued || tasks.some((task) => task.state === 'running' || task.state === 'queued'));
+  useEffect(() => {
+    if (!active) return;
+    void load();
+    const id = window.setInterval(load, running ? 2000 : 9000);
+    return () => window.clearInterval(id);
+  }, [active, load, running]);
+  useEffect(() => {
+    const open = (event: Event) => {
+      take('queue.tab');
+      setView(destination((event as CustomEvent<string>).detail));
+    };
+    window.addEventListener('pw:queue-tab', open);
+    return () => window.removeEventListener('pw:queue-tab', open);
+  }, []);
+
+  async function act(action: () => Promise<unknown>, message = '') {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await action();
+      setNotice(message);
+      await load();
+    } catch (e) { setNotice(errorMessage(e)); }
+    finally { setQuestion(null); setBusy(false); }
+  }
+
+  function toggle(process: SimulationProcess) {
+    const { campaignId, experimentId, processPaused } = process;
+    if (campaignId) void act(() => api.campaignAction(campaignId, processPaused ? 'resume' : 'pause'));
+    else if (experimentId) void act(() => api.queuePauseProcess(experimentId, !processPaused));
+  }
+
+  if (!data) return error ? <ErrorState title="Could not load Queue" body={error} onRetry={load} /> : <Skeleton className="h-72" />;
+  const health = data.api.reduce((sum, item) => ({
+    calls: sum.calls + item.calls, errors: sum.errors + item.errors, limited: sum.limited + item.rateLimited,
+    latency: sum.latency + item.meanLatencyMs * item.calls,
+  }), { calls: 0, errors: 0, limited: 0, latency: 0 });
+  const q = search.trim().toLowerCase();
+  const cards = [
+    ...data.processes.map((process) => ({
+      key: process.id, title: processTitle(process), group: 'simulation', process, task: null,
+      active: !!(process.waiting || process.running), failed: process.failed > 0,
+    })),
+    ...tasks.filter((task) => task.kind !== 'campaign' || !data.processes.some((p) => p.campaignId && p.campaignId === task.subjectId && (p.running || p.waiting))).map((task) => ({
+      key: task.id, title: titleCaseJob(task.title), group: 'task', process: null, task,
+      active: LIVE.has(task.state), failed: task.state === 'failed',
+    })),
+  ].filter((card) => (!q || [card.title, card.key, card.process?.scope, card.process?.label].some((value) => value?.toLowerCase().includes(q))) &&
+    (!filter || (filter === 'active' && card.active) || (filter === 'finished' && !card.active) || (filter === 'failed' && card.failed)))
+    .sort((a, b) => Number(b.active) - Number(a.active) ||
+      (b.process?.updatedAt ?? b.task?.updatedAt ?? 0) - (a.process?.updatedAt ?? a.task?.updatedAt ?? 0));
+  const groupOf = (card: typeof cards[number]) => card.process && /^ladder rung \d+/i.test(card.process.label ?? '') ? `Ladder · ${card.process.scope ?? 'Scope unavailable'}` : null;
+  const ladderGroups = new Map<string, typeof cards>();
+  for (const card of cards) {
+    const group = groupOf(card);
+    if (!group) continue;
+    const members = ladderGroups.get(group) ?? [];
+    members.push(card);
+    ladderGroups.set(group, members);
+  }
+  const selected = cards.filter((card) => !card.active && selectedCards.includes(card.key));
+  const selectable = (key: string, title: string) => <input type="checkbox" className="h-3.5 w-3.5 shrink-0 accent-accent" aria-label={`Select ${title} for deletion`} checked={selectedCards.includes(key)} onChange={() => setSelectedCards((keys) => keys.includes(key) ? keys.filter((id) => id !== key) : [...keys, key])} />;
+
+  async function removeSelected() {
+    const outcomes = await Promise.allSettled(selected.map((card) => card.task ? api.taskAction(card.key, 'delete') : api.queueDismissProcess(card.key)));
+    const deleted = new Set(selected.filter((_, index) => outcomes[index].status === 'fulfilled').map((card) => card.key));
+    setSelectedCards((keys) => keys.filter((key) => !deleted.has(key)));
+    if (deleted.size < selected.length) throw new Error(`Deleted ${deleted.size} of ${selected.length} jobs. Check that the others are settled.`);
+  }
+
+  function renderCard({ key, title, process, task, active: working }: typeof cards[number]) {
+    return task ? (
+          <Card flat key={key} className="p-2">{!working ? <div className="flex justify-end">{selectable(key, title)}</div> : null}<JobRow task={task} onResults={() => setResult({ id: key, title, task: true })} busy={busy} onAction={(id, action: TaskAction) => void act(() => api.taskAction(id, action))} /></Card>
+        ) : process ? <Card flat key={key} className="min-w-0 p-2">
+          <div className="flex items-center gap-2">
+            {!working ? selectable(key, title) : null}
+            <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-hi" title={title}>{title}</h3>
+            <Badge variant={process.failed ? 'danger' : process.processPaused && working ? 'gold' : working ? 'accent' : 'neutral'}>{process.processStopped ? 'Stopped' : process.processPaused && working ? 'Paused' : process.running ? 'Running' : process.waiting ? 'Waiting' : process.failed ? 'Failed' : process.done ? 'Finished' : 'Cancelled'}</Badge>
+            {!working ? <Button size="icon" className="h-7 w-7" variant="ghost" disabled={busy} title="Delete job" aria-label={`Delete ${title}`} onClick={() => void act(() => api.queueDismissProcess(key), 'Job deleted. Research records are kept.')}><Trash2 className="h-3.5 w-3.5" /></Button> : null}
+          </div>
+          {process.scope ? <p className="truncate text-[11px] text-lo">{process.scope}{process.updatedAt ? ` · ${fmtTime(process.updatedAt)}` : ''}</p> : null}
+          <p className="mt-1 text-xs text-lo">{process.waiting} waiting · {process.running} with BRAIN · {process.done} finished{process.failed ? ` · ${process.failed} failed` : ''}{process.cancelled ? ` · ${process.cancelled} cancelled` : ''}</p>
+          <div className="mt-2 flex flex-wrap gap-1">
+            <Button size="sm" variant="outline" onClick={() => setResult({ id: key, title, task: false })}>Results</Button>
+            {(process.campaignId && working) || (process.experimentId && process.waiting > 0) ? <Button size="sm" variant="outline" disabled={busy} onClick={() => toggle(process)}>{process.processPaused ? 'Resume' : 'Pause'}</Button> : null}
+            {(process.campaignId && working) || (process.experimentId && working && !process.processStopped) ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
+              if (question !== `stop:${key}`) { setQuestion(`stop:${key}`); return; }
+              if (process.campaignId) void act(() => api.campaignAction(process.campaignId!, 'stop'));
+              else if (process.experimentId) void act(() => api.queueStopProcess(process.experimentId!));
+            }}>{question === `stop:${key}` ? 'Confirm stop' : 'Stop'}</Button> : null}
+            {!process.campaignId && process.experimentId && process.waiting ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
+              if (question === `cancel:${key}`) void act(() => api.queueCancelProcessWaiting(process.experimentId!));
+              else setQuestion(`cancel:${key}`);
+            }}>{question === `cancel:${key}` ? 'Confirm cancel' : 'Cancel waiting'}</Button> : null}
+
+            {question?.endsWith(`:${key}`) ? <Button size="sm" variant="ghost" onClick={() => setQuestion(null)}>Keep</Button> : null}
+          </div>
+        </Card> : null;
+  }
+
+  const visibleCount = cards.length - [...ladderGroups.values()].reduce((n, members) => n + members.length - 1, 0);
+  return <div className="flex h-full min-h-0 flex-col gap-2">
+    <PageHeader title="Queue" subtitle={data.runner.message || 'Idle'} actions={<>
+      <ConcurrencyChip /><BudgetChip /><PopOutButton id="queue" title="Queue" />
+    </>} />
+    <Card className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-2 text-xs">
+      <span><strong>{fmtInt(data.counts.simsQueued)}</strong> waiting</span>
+      <span><strong>{fmtInt(data.counts.simsRunning)}</strong> with BRAIN</span>
+      <span><strong>{fmtInt(data.counts.simsHeld)}</strong> held</span>
+      <span><strong>{fmtInt(data.counts.done)}</strong> finished</span>
+      <span><strong>{fmtInt(data.counts.failed)}</strong> failed</span>
+      <div className="ml-auto flex flex-wrap gap-1">
+        <Button size="sm" variant="outline" onClick={() => setView('requests')}><ListOrdered className="h-3.5 w-3.5" /> Requests</Button>
+        <Button size="sm" variant="outline" onClick={() => setView('api')}><PlugZap className="h-3.5 w-3.5" /> API log</Button>
+        <Button size="sm" variant="outline" onClick={() => setView('ai')}><Bot className="h-3.5 w-3.5" /> AI log</Button>
       </div>
-      {shown.length === 0 ? (
-        <p className="text-sm text-lo">{trials.length ? 'Nothing matches.' : 'Nothing simulated from here yet.'}</p>
-      ) : (
-        <ul className="grid gap-2">
-          {shown.map((t) => (
-            <TrialRow key={t.id} trial={t} onReview={t.alphaId ? () => onReview(t.alphaId as string) : undefined} onCancel={source !== 'campaign' ? () => onCancel(t.id) : undefined} />
-          ))}
-        </ul>
-      )}
+    </Card>
+    <div className="flex shrink-0 flex-wrap items-center gap-2">
+      <Input className="min-w-40 max-w-sm" placeholder="Find a job" aria-label="Find a job" value={search} onChange={(e) => { setSearch(e.target.value); setLimit(60); }} />
+      <NativeSelect className="w-auto" aria-label="Job status" value={filter} onChange={(e) => { setFilter(e.target.value); setLimit(60); }}>
+        <option value="">All jobs</option><option value="active">Active or paused</option><option value="finished">Finished</option><option value="failed">Failed</option>
+      </NativeSelect>
+      {selected.length ? <>
+        <Button size="sm" variant="outline" disabled={busy} title="Delete selected jobs" aria-label="Delete selected jobs" onClick={() => {
+          if (question === 'bulk') void act(removeSelected, 'Selected jobs deleted.');
+          else setQuestion('bulk');
+        }}><Trash2 className="h-3.5 w-3.5" />{question === 'bulk' ? `Confirm ${selected.length}` : selected.length}</Button>
+        <Button size="sm" variant="ghost" onClick={() => { setSelectedCards([]); setQuestion(null); }}>Clear selection</Button>
+      </> : null}
+      {data.sendsHeldUntil ? <SendHold until={data.sendsHeldUntil} onRelease={() => void act(() => api.queueReleaseSends())} /> : null}
     </div>
-  );
+    {notice || error ? <Callout className="shrink-0 p-2" tone={error ? 'danger' : 'accent'}>{error ?? notice} <button type="button" className="underline" onClick={() => { setNotice(''); setError(null); }}>Dismiss</button></Callout> : null}
+    <div className="min-h-0 flex-1 overflow-auto p-0.5">
+      {!cards.length ? <Card className="p-3 text-sm text-lo">No jobs match.</Card> : null}
+      <div className="grid auto-rows-min gap-2 lg:grid-cols-2 2xl:grid-cols-3">
+        {cards.filter((card) => {
+          const group = groupOf(card);
+          return !group || ladderGroups.get(group)?.[0].key === card.key;
+        }).slice(0, limit).map((card) => {
+          const group = groupOf(card);
+          if (!group) return renderCard(card);
+          const members = ladderGroups.get(group) ?? [];
+          const settled = members.filter((member) => !member.active).map((member) => member.key);
+          return <Card flat key={group} className="grid gap-1 p-2">
+            <div className="flex items-center gap-2">
+              <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-hi">{group}</h3>
+              {settled.length ? <Button size="icon" className="h-7 w-7" variant="ghost" title="Select finished runs in this group" aria-label={`Select finished runs in ${group}`} onClick={() => setSelectedCards((keys) => [...new Set([...keys, ...settled])])}><ListOrdered className="h-3.5 w-3.5" /></Button> : null}
+              <Button size="sm" variant="outline" onClick={() => setLadderGroup(group)}>Runs</Button>
+            </div>
+            <p className="text-xs text-lo">{members.length} runs · {members.filter((member) => member.active).length} active · {members.reduce((n, member) => n + (member.process?.done ?? 0), 0)} complete results</p>
+          </Card>;
+        })}
+
+      </div>
+      {visibleCount > limit ? <Button className="mt-2" size="sm" variant="outline" onClick={() => setLimit((n) => n + 60)}>Show more jobs ({visibleCount - limit})</Button> : null}
+    </div>
+    {ladderGroup && !result ? <Drawer open wide title={ladderGroup} subtitle="Runs and their results" onClose={() => setLadderGroup(null)}>
+      <div className="grid gap-2 sm:grid-cols-2">{(ladderGroups.get(ladderGroup) ?? []).map(renderCard)}</div>
+    </Drawer> : null}
+    {result ? <Drawer open title={result.title} subtitle="Job results" wide onClose={() => setResult(null)}>
+      <QueueJobResults key={result.id} target={result} process={data.processes.find((p) => p.id === result.id)}
+        task={tasks.find((t) => t.id === result.id)} onAlpha={(id) => { setResult(null); openAlpha(id); }} />
+    </Drawer> : null}
+    <Drawer open={view !== null} title={view === 'ai' ? 'AI activity' : view === 'api' ? 'BRAIN API activity' : 'BRAIN requests'} onClose={() => { setView(null); setSelectedJob(null); }}>
+      {view === 'requests' ? <JobsList data={data} confirmAbandon={selectedJob} setConfirmAbandon={setSelectedJob}
+        cancel={(id, _trial, abandon) => void act(() => abandon && id ? api.queueStopRunning([id]) : api.queueCancel(id, null, false))}
+        retry={(ids) => void act(() => api.queueRetry(ids))} /> : null}
+      {view === 'api' ? <div className="grid gap-3"><ApiHealth data={data} health={health} /><ApiLog mode="brain" /></div> : null}
+      {view === 'ai' ? <ApiLog mode="ai" /> : null}
+    </Drawer>
+  </div>;
 }
 
 function JobsList({
@@ -527,20 +315,6 @@ function JobsList({
           })}
         </ul>
       )}
-    </div>
-  );
-}
-
-/** The API tab: health (rates, errors, latency by endpoint) or the log of every call and its answer. */
-function ApiTab({ data, health }: { data: QueueOverview; health: { calls: number; errors: number; limited: number; latency: number } }) {
-  const [view, setView] = useRemembered<'health' | 'log'>('queue.api.view', 'health');
-  return (
-    <div className="grid gap-3">
-      <div className="flex gap-1" role="group" aria-label="API view">
-        <Button size="sm" variant={view === 'health' ? 'accent' : 'ghost'} onClick={() => setView('health')}>Health</Button>
-        <Button size="sm" variant={view === 'log' ? 'accent' : 'ghost'} onClick={() => setView('log')}>Log: BRAIN and AI responses</Button>
-      </div>
-      {view === 'health' ? <ApiHealth data={data} health={health} /> : <ApiLog />}
     </div>
   );
 }

@@ -4,6 +4,7 @@ import { FileText, FolderOpen, HelpCircle, Pause, PencilLine, Play } from 'lucid
 import toast from 'react-hot-toast';
 import { api, errorMessage, type CampaignDetail, type CandidateTimeline, type PlannedCampaign, type StageName } from '../../ipc';
 import { Drawer } from '../../components/Drawer';
+import { ExperimentDrawer } from '../../components/ExperimentHistory';
 import { fmtInt } from '../../lib/format';
 import { Dialog, FunnelBars, STRUCTURE_LABEL, StatusBadge } from './shared';
 import { useScreenActive } from '../../lib/screenActive';
@@ -26,6 +27,7 @@ export function CampaignDrawer({ id, onClose, onDossier }: { id: string; onClose
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<string | null>(null);
+  const [experimentOpen, setExperimentOpen] = useState(false);
   useEffect(() => {
     if (!screenActive) return;
     let alive = true;
@@ -168,6 +170,7 @@ export function CampaignDrawer({ id, onClose, onDossier }: { id: string; onClose
           <div className="flex items-center justify-between gap-3">
             <p className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">{fmtInt(rows.length)} candidates</p>
             <span className="ml-auto flex items-center gap-1">
+              <Button size="sm" variant="ghost" onClick={() => setExperimentOpen(true)}>Experiment record</Button>
               <Button size="sm" variant="ghost" disabled={busy} onClick={writeReport} title="Spec versions, budget, funnel, best candidates and journal, as Markdown in the exports folder">
                 <FileText className="h-4 w-4" aria-hidden="true" /> Report
               </Button>
@@ -216,6 +219,7 @@ export function CampaignDrawer({ id, onClose, onDossier }: { id: string; onClose
         <p className="text-sm text-lo">Loading…</p>
       )}
       <WhyDrawer id={why} onClose={() => setWhy(null)} />
+      <ExperimentDrawer reference={experimentOpen ? `campaign:${id}` : null} onClose={() => setExperimentOpen(false)} />
     </Dialog>
   );
 }

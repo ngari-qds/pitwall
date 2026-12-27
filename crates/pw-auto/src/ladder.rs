@@ -1,5 +1,5 @@
 //! The Operator Ladder: fields through every operator the account has (rung 0), judged, and the
-//! best wrapped by every operator again (rung 1, 2…) until a target is reached, the budget is
+//! best wrapped in later rungs until a target is reached, the budget is
 //! spent, or a rung improves nothing.
 //!
 //! Each operator is written as its usage rule says ([`crate::oprules`]): every form of it, with the
@@ -554,7 +554,7 @@ pub fn choose<'a>(
             .filter_map(|n| all.iter().find(|o| o.name.eq_ignore_ascii_case(n)).copied())
             .collect()
     };
-    if !spec.only.is_empty() {
+    if !spec.only.is_empty() && spec.operators != OperatorChoice::Unused {
         let ops = pick(&spec.only);
         let missing: Vec<&String> = spec
             .only
@@ -607,21 +607,21 @@ pub fn choose<'a>(
         OperatorChoice::Unused => {
             let audit = crate::audit::quarter(store, catalog, crate::audit::today())?;
             let unused = audit.unused_names();
-            let ops: Vec<&OperatorInfo> = all.iter().copied().filter(|o| unused.contains(&o.name)).collect();
-            if audit.alphas == 0 {
-                // No submitted alpha for this quarter is in the mirror, so nothing can be told
-                // apart: every operator reads as unused. The filter needs your submitted alphas.
+            let ops: Vec<&OperatorInfo> = all.iter().copied().filter(|o| {
+                unused.contains(&o.name) && (spec.only.is_empty() || spec.only.iter().any(|name| o.name.eq_ignore_ascii_case(name)))
+            }).collect();
+            if !audit.complete {
                 notes.push(format!(
-                    "no alpha submitted in {} is synced here, so used and unused cannot be told apart yet: sync your submitted alphas (Data screen), then pick Unused again. Every operator runs for now",
-                    audit.quarter
+                    "Unused operators in {} need a fresh, complete submission audit. Refresh quarter operators. {} alpha(s) could not be audited.",
+                    audit.quarter, audit.unreadable_alphas
                 ));
-                (all.clone(), Vec::new())
+                (Vec::new(), Vec::new())
             } else if ops.is_empty() {
                 notes.push(format!(
-                    "every operator is used across your {} alpha(s) in {} already: every operator runs",
+                    "No runnable unused operators remain across your {} alpha(s) in {}",
                     audit.alphas, audit.quarter
                 ));
-                (all.clone(), Vec::new())
+                (Vec::new(), Vec::new())
             } else {
                 notes.push(format!(
                     "{} operator(s) not used in your {} alpha(s) in {}",
@@ -1075,9 +1075,6 @@ fn order_rng<'a>(rung_no: u32, hashes: impl Iterator<Item = &'a str>) -> crate::
     crate::rng::Rng::from_text(&format!("rung {rung_no}: {}", v.join(",")))
 }
 
-/// The most a bred rung 0 may ask for.
-pub const MAX_SAMPLE: u32 = 500;
-
 /// A simulated rung result, judged.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1105,7 +1102,7 @@ impl Judged {
             expression: expression.into(),
             sharpe,
             fitness: s.fitness?,
-            turnover: s.turnover.unwrap_or(0.0),
+            turnover: s.turnover.filter(|t| t.is_finite() && *t >= 0.0).unwrap_or(f64::INFINITY),
             passes: crate::judge::passes(s),
             unreliable: crate::judge::unreliable(s),
             reversed: sharpe < 0.0,
@@ -1172,17 +1169,21 @@ pub fn negate(expression: &str) -> String {
     format!("-{}", crate::oprules::operand(t))
 }
 
-/// Trusted results, best first by absolute metrics: fitness, then Sharpe, each with the sign
-/// applied (a strongly negative result ranks as its negation).
+/// Trusted candidates ranked by absolute Sharpe, with fitness and then lower turnover within 0.10 of each band leader.
 pub fn ranked(results: &[Judged]) -> Vec<&Judged> {
-    let mut v: Vec<&Judged> = results.iter().filter(|j| j.unreliable.is_none()).collect();
-    v.sort_by(|a, b| {
-        b.abs_fitness()
-            .total_cmp(&a.abs_fitness())
-            .then_with(|| b.abs_sharpe().total_cmp(&a.abs_sharpe()))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    v
+    let mut ranked: Vec<_> = results.iter().filter(|j| j.unreliable.is_none() && j.sharpe.is_finite()).collect();
+    let sharpe_order = |a: &&Judged, b: &&Judged| {
+        b.abs_sharpe().total_cmp(&a.abs_sharpe()).then_with(|| a.id.cmp(&b.id))
+    };
+    ranked.sort_by(sharpe_order);
+    let mut start = 0;
+    while start < ranked.len() {
+        let leader = ranked[start].abs_sharpe();
+        let end = start + ranked[start..].partition_point(|j| leader - j.abs_sharpe() <= 0.100_000_001);
+        ranked[start..end].sort_by(|a, b| b.abs_fitness().total_cmp(&a.abs_fitness()).then_with(|| a.turnover.total_cmp(&b.turnover)).then_with(|| sharpe_order(a, b)));
+        start = end;
+    }
+    ranked
 }
 
 /// The rung a campaign candidate belongs to (its arm is `l:{rung}:{operator}`).
@@ -1304,7 +1305,8 @@ pub fn plan(
     };
     let build = |r: u32| -> pw_store::Result<Rung> {
         let chosen = choose(store, pool.catalog.as_ref(), ls, r)?;
-        Ok(rung(r, &inputs_of(r), &chosen, ls, pool))
+        let inputs = inputs_of(r);
+        Ok(rung(r, &inputs, &chosen, ls, pool))
     };
     let Some(r) = current else {
         let built = build(0)?;
@@ -1483,395 +1485,6 @@ pub struct RungRequest {
     /// Its number (one more than the rung its trials came from).
     #[serde(default)]
     pub rung: u32,
-    /// Rung 0 bred from your own expression instead of built from fields.
-    #[serde(default)]
-    pub engineer: Option<Engineer>,
-}
-
-/// Genetic engineering of your own expression as the Ladder's rung 0: its data field swapped for
-/// others (the fields you chose, else every field your field rule lets in, in the order the
-/// Ladder suggests them), its operators replaced by others of the chosen set that fit (all, your
-/// best, your usual, unused this quarter), and its lookbacks set by each new field's cadence
-/// (quarterly or sparse data gets longer windows). No more expressions than the chosen set has
-/// operators, so the cost matches a rung built from the same choice.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Engineer {
-    pub expression: String,
-    /// Swap its data field(s).
-    pub fields: bool,
-    /// Replace its operators.
-    pub operators: bool,
-    /// Set its lookbacks by each new field's cadence.
-    pub lookbacks: bool,
-    /// One change per expression, or every change at once.
-    pub mode: crate::genetic::Mode,
-    /// Operators only of the same family as the ones they replace.
-    pub same_family: bool,
-    pub seed: u64,
-    /// How many to breed, drawn at random from a wider pool of offspring (at most
-    /// [`MAX_SAMPLE`]); none: as many as the chosen operators.
-    pub sample: Option<u32>,
-    /// Replace only these operators of the expression (by name); empty: every operator in it.
-    #[serde(default)]
-    pub only_ops: Vec<String>,
-}
-
-impl Default for Engineer {
-    fn default() -> Self {
-        Self {
-            expression: String::new(),
-            fields: true,
-            operators: true,
-            lookbacks: true,
-            mode: crate::genetic::Mode::One,
-            same_family: false,
-            seed: 1,
-            sample: None,
-            only_ops: Vec::new(),
-        }
-    }
-}
-
-/// A lookback moved from one cadence's window set to another's at the same place in the set
-/// (daily 5 → quarterly 63, daily 21 → quarterly 252), so a sparse field gets windows it can fill.
-pub fn retuned_window(w: u32, from: Cadence, to: Cadence) -> u32 {
-    if from == to {
-        return w;
-    }
-    let (a, b) = (window_set(from), window_set(to));
-    let at = a
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, x)| x.abs_diff(w))
-        .map_or(0, |(i, _)| i);
-    b[at.min(b.len() - 1)]
-}
-
-/// Rung 0 bred from your expression (see [`Engineer`]).
-pub fn engineered_rung(
-    eng: &Engineer,
-    fields: &[String],
-    chosen: &Chosen<'_>,
-    spec: &LadderSpec,
-    pool: &Pool,
-) -> Rung {
-    use crate::genetic::{GeneticSpec, Mode};
-    let catalog = pool.catalog.as_ref();
-    let mut out = Rung {
-        rung: 0,
-        operators: chosen.ops.iter().map(|o| o.name.clone()).collect(),
-        notes: chosen.notes.clone(),
-        ..Rung::default()
-    };
-    let original = eng.expression.trim().to_string();
-    let parsed = pw_fx::check(&original, catalog, &CheckOptions::default());
-    if original.is_empty() || !parsed.fit_to_draft() {
-        out.notes.push(if original.is_empty() {
-            "write the expression to breed from".into()
-        } else {
-            format!(
-                "your expression does not compile here: {}",
-                parsed
-                    .diagnostics
-                    .iter()
-                    .find(|d| d.severity == pw_fx::Severity::Error)
-                    .map(|d| d.message.clone())
-                    .unwrap_or_default()
-            )
-        });
-        return out;
-    }
-    // As many as you ask for, else as many as the chosen operators. The sample is not curated: the
-    // candidates are shuffled and the first `cap` valid ones are kept, so a sample of 100 is 100
-    // drawn at random from everything that could be bred, not a hand-picked best-of.
-    let cap = eng
-        .sample
-        .map_or(chosen.ops.len().max(1), |n| n.clamp(1, MAX_SAMPLE) as usize);
-    let breadth = cap;
-    let own = crate::genetic::fields_of(&original, catalog);
-    let field_of = |id: &str| pool.fields.iter().find(|f| f.id == id);
-    let cadence = |id: &str| pool.profiles.get(id).map_or(Cadence::Daily, |p| p.cadence);
-    // The fields to swap in: yours, else every field the rule lets in, best suggested first; of
-    // the same type as the one they replace, never a group, a bookkeeping field or itself.
-    let candidates = |of: &str| -> Vec<String> {
-        let kind = field_of(of)
-            .map(|f| f.kind.to_ascii_uppercase())
-            .unwrap_or_else(|| "MATRIX".into());
-        let fits = |f: &pw_store::catalog::PoolField| {
-            f.id != of
-                && f.kind.eq_ignore_ascii_case(&kind)
-                && !own.contains(&f.id)
-                && crate::untapped::not_a_signal(&f.id, f.description.as_deref()).is_none()
-                && pool
-                    .profiles
-                    .get(&f.id)
-                    .is_none_or(|p| p.kind != crate::profiles::Kind::Category)
-        };
-        if !fields.is_empty() {
-            return fields
-                .iter()
-                .filter(|id| field_of(id).is_some_and(fits))
-                .cloned()
-                .collect();
-        }
-        let mut v: Vec<&pw_store::catalog::PoolField> = pool
-            .fields
-            .iter()
-            .filter(|f| fits(f) && spec.field_rule.fits(f))
-            .collect();
-        let untouched = |f: &pw_store::catalog::PoolField| {
-            u8::from(f.user_count == Some(0)) + u8::from(f.alpha_count == Some(0))
-        };
-        v.sort_by(|a, b| {
-            untouched(b)
-                .cmp(&untouched(a))
-                .then(
-                    b.value_score
-                        .unwrap_or(0.0)
-                        .total_cmp(&a.value_score.unwrap_or(0.0)),
-                )
-                .then(b.coverage.unwrap_or(0.0).total_cmp(&a.coverage.unwrap_or(0.0)))
-                .then(a.id.cmp(&b.id))
-        });
-        v.into_iter().map(|f| f.id.clone()).collect()
-    };
-    // A field swapped in, with its lookbacks set by its cadence: the expression and what changed.
-    let swapped = |expr: &str, from: &str, to: &str| -> (String, Vec<String>) {
-        let mut e = crate::genetic::swap_field(expr, from, to);
-        let mut note = vec![format!("{from} → {to}")];
-        if eng.lookbacks {
-            let (a, b) = (cadence(from), cadence(to));
-            if let Some((r, changed)) = crate::genetic::retune(&e, catalog, &|w| retuned_window(w, a, b))
-                && !changed.is_empty()
-            {
-                e = r;
-                note.push(format!(
-                    "lookbacks {} for {} data",
-                    changed
-                        .iter()
-                        .map(|(x, y)| format!("{x}→{y}"))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    b.as_str()
-                ));
-            }
-        }
-        (e, note)
-    };
-    // The operators genetic engineering may bring in: the ones you chose. But if none of them can
-    // take the place of anything in your expression, it would breed nothing at all — so fall back to
-    // every operator you can use, and say so, rather than hand back an empty rung. The chosen set is
-    // kept whenever it can breed even one offspring.
-    let mut broadened = false;
-    let bred_only: Vec<String> = if eng.operators && !out.operators.is_empty() {
-        let probe = crate::genetic::breed(
-            &original,
-            catalog,
-            &GeneticSpec {
-                mode: Mode::One,
-                count: 1,
-                seed: eng.seed,
-                same_family: eng.same_family,
-                only: out.operators.clone(),
-                replace_ops: eng.only_ops.clone(),
-                ..GeneticSpec::default()
-            },
-            crate::decorrelate::Goal::Correlation,
-        );
-        if probe.is_empty() {
-            broadened = true;
-            Vec::new()
-        } else {
-            out.operators.clone()
-        }
-    } else {
-        out.operators.clone()
-    };
-    let genetic = |expr: &str, mode: Mode, count: usize, seed: u64| {
-        crate::genetic::breed(
-            expr,
-            catalog,
-            &GeneticSpec {
-                mode,
-                count,
-                seed,
-                same_family: eng.same_family,
-                only: bred_only.clone(),
-                replace_ops: eng.only_ops.clone(),
-                ..GeneticSpec::default()
-            },
-            crate::decorrelate::Goal::Correlation,
-        )
-    };
-    let mut drafts: Vec<(String, Vec<String>)> = Vec::new();
-    // Field offspring, systematically: each original field in turn, each candidate in order.
-    let mut field_kids: Vec<(String, Vec<String>)> = Vec::new();
-    if eng.fields {
-        let lists: Vec<(String, Vec<String>)> = own.iter().map(|f| (f.clone(), candidates(f))).collect();
-        let longest = lists.iter().map(|(_, c)| c.len()).max().unwrap_or(0);
-        for i in 0..longest {
-            for (from, list) in &lists {
-                if let Some(to) = list.get(i) {
-                    field_kids.push(swapped(&original, from, to));
-                }
-            }
-        }
-        if lists.iter().all(|(_, c)| c.is_empty()) {
-            out.notes.push(if fields.is_empty() {
-                "no other field passes your field rule here: loosen it or choose fields".into()
-            } else {
-                "none of the fields you chose can take this one's place (another type, a group or the same field)".into()
-            });
-        }
-    }
-    match eng.mode {
-        Mode::One => {
-            let op_kids: Vec<(String, Vec<String>)> = if eng.operators {
-                genetic(&original, Mode::One, breadth, eng.seed)
-                    .into_iter()
-                    .map(|o| (o.expression, vec![o.change]))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let (mut a, mut b) = (field_kids.into_iter(), op_kids.into_iter());
-            loop {
-                let (x, y) = (a.next(), b.next());
-                if x.is_none() && y.is_none() {
-                    break;
-                }
-                drafts.extend(x);
-                drafts.extend(y);
-            }
-        }
-        Mode::All => {
-            let bases: Vec<(String, Vec<String>)> = if field_kids.is_empty() {
-                vec![(original.clone(), Vec::new())]
-            } else {
-                field_kids
-            };
-            for (i, (base, note)) in bases.iter().cycle().take(breadth * 2).enumerate() {
-                if !eng.operators {
-                    drafts.push((base.clone(), note.clone()));
-                    continue;
-                }
-                if let Some(o) = genetic(base, Mode::All, 1, eng.seed.wrapping_add(i as u64))
-                    .into_iter()
-                    .next()
-                {
-                    let mut n = note.clone();
-                    n.push(o.change);
-                    drafts.push((o.expression, n));
-                }
-            }
-        }
-    }
-    // An explicit sample is drawn at random: shuffle every candidate so that keeping the first `cap`
-    // that compile is an unbiased N of everything that could be bred, not the first N (the candidates
-    // are generated field-first and best-first). Without a sample the default order is kept, so the
-    // handful bred spans each field and operator in turn.
-    if eng.sample.is_some() {
-        crate::rng::Rng::new(eng.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).max(1)).shuffle(&mut drafts);
-    }
-    let ops_profiles = crate::profiles::op_profiles(catalog);
-    let mut seen: HashSet<String> = pw_fx::canonical(&original).map(|c| c.hash).into_iter().collect();
-    for (expr, note) in drafts {
-        if out.items.len() >= cap {
-            break;
-        }
-        let repaired = crate::profiles::repair(&expr, &ops_profiles, &pool.profiles);
-        if let Some(wrong) = repaired.wrong.first() {
-            out.skipped.push(Skipped {
-                operator: "(bred)".into(),
-                input: expr.clone(),
-                reason: format!("does not suit the data: {}", wrong.problem),
-            });
-            continue;
-        }
-        let expression =
-            pw_fx::complete_keywords(&repaired.expression, catalog).unwrap_or(repaired.expression.clone());
-        let report = pw_fx::check(&expression, catalog, &CheckOptions::default());
-        let (true, Some(canon), Some(analysis)) = (report.fit_to_draft(), report.canonical, report.analysis)
-        else {
-            continue;
-        };
-        if !seen.insert(canon.hash.clone()) {
-            continue;
-        }
-        let mut n = note;
-        n.extend(repaired.changes.iter().cloned());
-        out.items.push(RungItem {
-            expression,
-            operator: "genetic".into(),
-            category: None,
-            input: original.clone(),
-            window: None,
-            parent: None,
-            canonical_hash: canon.hash,
-            family_hash: canon.family_hash,
-            structure: analysis.classification.structure,
-            fields: analysis
-                .fields
-                .iter()
-                .filter(|f| f.kind != pw_fx::FieldKind::Group)
-                .map(|f| f.name.clone())
-                .collect(),
-            note: (!n.is_empty()).then(|| n.join("; ")),
-        });
-    }
-    let bred = out.items.len();
-    if broadened && bred > 0 {
-        out.notes.push(
-            "none of the operators you chose could replace any in your expression, so these use \
-             your full operator set — pick 'all', or a wider set, to steer them"
-                .into(),
-        );
-    }
-    // Already a random `cap` (the candidates were shuffled before judging); re-shuffle only to spread
-    // the simulation order across fields and operators.
-    let seed = order_rng(0, out.items.iter().map(|i| i.canonical_hash.as_str())).next_u64() ^ eng.seed;
-    crate::rng::Rng::new(seed).shuffle(&mut out.items);
-    out.items.truncate(cap);
-    if bred == 0 {
-        // Nothing came out: say what to change rather than leave a bare count. Which switch is off,
-        // or which input is empty, decides the advice (the field-rule note above already covers an
-        // empty field list, so this adds only what it does not).
-        let mut why: Vec<String> = Vec::new();
-        if !eng.operators && !eng.fields {
-            why.push("turn on operator or field changes".into());
-        } else {
-            if eng.operators {
-                why.push(if eng.only_ops.is_empty() {
-                    "the operators you can use here replace none in your expression".into()
-                } else {
-                    "the operators you picked to engineer are not in your expression".into()
-                });
-            }
-            if eng.fields && !fields.is_empty() {
-                why.push("none of the fields you gave fit (another type, a group, or already in it)".into());
-            }
-        }
-        if !why.is_empty() {
-            out.notes
-                .push(format!("nothing could be bred from yours: {}", why.join("; ")));
-        } else {
-            out.notes.push("nothing could be bred from yours".into());
-        }
-    } else {
-        out.notes.push(match eng.sample {
-            Some(n) if bred < n as usize => {
-                format!("bred {bred} from yours: no more could be made than that (you asked for {n})")
-            }
-            Some(n) => format!("{bred} bred from yours, drawn at random (you asked for {n})"),
-            None => {
-                format!(
-                    "bred {bred} expression(s) from yours; at most {cap}, as many as the chosen operators"
-                )
-            }
-        });
-    }
-    out
 }
 
 /// A rung for the Workbench, built for the request's scope.
@@ -1914,11 +1527,6 @@ pub fn manual_rung(store: &Store, req: &RungRequest) -> pw_store::Result<Rung> {
         v
     };
     let chosen = choose(store, pool.catalog.as_ref(), &req.spec, req.rung)?;
-    if let Some(eng) = &req.engineer
-        && req.wrap.is_empty()
-    {
-        return Ok(engineered_rung(eng, &req.fields, &chosen, &req.spec, &pool));
-    }
     let mut r = rung(req.rung, &inputs, &chosen, &req.spec, &pool);
     if inputs.is_empty() {
         r.notes.push(if req.wrap.is_empty() {
@@ -2033,18 +1641,23 @@ pub struct OperatorStanding {
     pub secondary: Vec<OperatorUse>,
     /// Operators a ladder can run here (every one with a usage rule, and any other that wraps one input).
     pub runnable: usize,
+    pub unused_runnable: usize,
     pub audit: crate::audit::OperatorAudit,
 }
 
 pub fn standing(store: &Store) -> pw_store::Result<OperatorStanding> {
     let catalog = crate::catalog::compiler_catalog(store)?.unwrap_or_default();
     let (primary, secondary) = usual_operators(store, &catalog)?;
+    let audit = crate::audit::quarter(store, &catalog, crate::audit::today())?;
+    let runnable = ladder_operators(&catalog);
+    let unused = audit.unused_names();
     Ok(OperatorStanding {
         best: best_operators(store, &catalog, RANK_MIN_ALPHAS)?,
         primary,
         secondary,
-        runnable: ladder_operators(&catalog).len(),
-        audit: crate::audit::quarter(store, &catalog, crate::audit::today())?,
+        runnable: runnable.len(),
+        unused_runnable: runnable.iter().filter(|operator| unused.contains(&operator.name)).count(),
+        audit,
     })
 }
 
@@ -2316,228 +1929,6 @@ mod tests {
     /// lookbacks of a quarterly field moved to its windows, operators replaced only by the chosen
     /// set's, and never more expressions than that set has operators.
     #[test]
-    fn your_expression_is_bred_within_the_chosen_operators() {
-        use pw_store::catalog::PoolField;
-        let mut catalog = MemoryCatalog::default();
-        for o in crate::opref::reference().values() {
-            let scopes: Vec<Scope> = o.scopes.iter().filter_map(|s| Scope::from_brain(s)).collect();
-            let def = o.definition.lines().next().unwrap_or(&o.definition);
-            catalog.add_named_operator(&o.name, def, &scopes, Some(&o.category));
-        }
-        let mut fields = Vec::new();
-        for (id, desc, users) in [
-            ("close", "Daily close price", 0),
-            ("fnd6_sales", "Quarterly sales, as reported", 0),
-            ("est_eps", "Analyst EPS estimate, daily", 0),
-            ("crowded_field", "Daily crowded series", 900),
-            ("fnd6_flag", "Update flag", 0),
-        ] {
-            fields.push(PoolField {
-                id: id.into(),
-                kind: "MATRIX".into(),
-                description: Some(desc.into()),
-                dataset_id: Some("d".into()),
-                category: Some("c".into()),
-                coverage: Some(0.9),
-                user_count: Some(users),
-                alpha_count: Some(users),
-                value_score: None,
-            });
-            catalog.add_field(pw_fx::FieldInfo {
-                id: id.into(),
-                kind: pw_fx::FieldKind::Matrix,
-                dataset: Some("d".into()),
-                category: Some("c".into()),
-            });
-        }
-        let catalog = std::sync::Arc::new(catalog);
-        let pool = Pool::new(fields, Vec::new(), catalog.clone());
-        assert_eq!(
-            pool.profiles.get("fnd6_sales").map(|p| p.cadence),
-            Some(Cadence::Slow)
-        );
-        let few = [
-            "ts_mean",
-            "ts_median",
-            "rank",
-            "zscore",
-            "ts_rank",
-            "ts_decay_linear",
-        ];
-        let chosen = Chosen {
-            ops: ladder_operators(&catalog)
-                .into_iter()
-                .filter(|o| few.contains(&o.name.as_str()))
-                .collect(),
-            inner: Vec::new(),
-            notes: Vec::new(),
-            left_out: Vec::new(),
-        };
-        let spec = LadderSpec::default();
-        let eng = Engineer {
-            expression: "rank(ts_mean(close, 5))".into(),
-            ..Engineer::default()
-        };
-        let r = engineered_rung(&eng, &[], &chosen, &spec, &pool);
-        assert!(
-            !r.items.is_empty() && r.items.len() <= few.len(),
-            "{} items: {:?}",
-            r.items.len(),
-            r.notes
-        );
-        let exprs: Vec<&str> = r.items.iter().map(|i| i.expression.as_str()).collect();
-        // Fields: untouched ones, never the crowded one, a flag or itself; a quarterly field's 5
-        // days become its first window (63).
-        assert!(
-            exprs.iter().any(|e| e.contains("ts_mean(fnd6_sales, 63)")),
-            "{exprs:?}"
-        );
-        assert!(exprs.iter().any(|e| e.contains("est_eps")), "{exprs:?}");
-        assert!(
-            exprs
-                .iter()
-                .all(|e| !e.contains("crowded_field") && !e.contains("fnd6_flag"))
-        );
-        assert!(r.items.iter().any(|i| {
-            i.note
-                .as_deref()
-                .is_some_and(|n| n.contains("lookbacks 5→63 for slow data"))
-        }));
-        // Operators: only the chosen set's.
-        for i in &r.items {
-            let report = pw_fx::check(&i.expression, catalog.as_ref(), &CheckOptions::default());
-            for op in report.analysis.unwrap().calls.keys() {
-                assert!(
-                    few.contains(&op.as_str()),
-                    "{op} is not in the chosen set: {}",
-                    i.expression
-                );
-            }
-        }
-        assert!(
-            exprs
-                .iter()
-                .any(|e| e.contains("(close") && !e.starts_with("rank(ts_mean(close, 5")),
-            "an operator replaced: {exprs:?}"
-        );
-        // The fields you chose, only.
-        let mine = engineered_rung(&eng, &["est_eps".into()], &chosen, &spec, &pool);
-        assert!(mine.items.iter().all(|i| !i.expression.contains("fnd6_sales")));
-        // All at once: a field and operators changed in each.
-        let all = engineered_rung(
-            &Engineer {
-                mode: crate::genetic::Mode::All,
-                ..eng.clone()
-            },
-            &[],
-            &chosen,
-            &spec,
-            &pool,
-        );
-        assert!(!all.items.is_empty() && all.items.len() <= few.len());
-        assert!(
-            all.items.iter().all(|i| !i.expression.contains("close")),
-            "every one has another field"
-        );
-        assert!(all.items.iter().all(|i| {
-            i.note
-                .as_deref()
-                .is_some_and(|n| n.contains(" → ") && n.contains("; "))
-        }));
-        // Fields only, with the lookbacks left as they were.
-        let fixed = engineered_rung(
-            &Engineer {
-                operators: false,
-                lookbacks: false,
-                ..eng.clone()
-            },
-            &[],
-            &chosen,
-            &spec,
-            &pool,
-        );
-        // Fields only, lookbacks as written: a daily field keeps them; the data check still moves
-        // a 5-day mean of quarterly data to its own window, and says so.
-        let daily = fixed
-            .items
-            .iter()
-            .find(|i| i.expression.contains("est_eps"))
-            .unwrap();
-        assert!(
-            daily.expression.contains("ts_mean(est_eps, 5)"),
-            "{}",
-            daily.expression
-        );
-        let slow = fixed
-            .items
-            .iter()
-            .find(|i| i.expression.contains("fnd6_sales"))
-            .unwrap();
-        assert!(
-            slow.note
-                .as_deref()
-                .is_some_and(|n| n.contains("lookback 5 → 63")),
-            "{:?}",
-            slow.note
-        );
-        assert_eq!(retuned_window(21, Cadence::Daily, Cadence::Slow), 252);
-        assert_eq!(retuned_window(252, Cadence::Daily, Cadence::Slow), 504);
-        assert_eq!(retuned_window(63, Cadence::Slow, Cadence::Daily), 5);
-        // A broken expression says so.
-        let bad = engineered_rung(
-            &Engineer {
-                expression: "rank(".into(),
-                ..eng
-            },
-            &[],
-            &chosen,
-            &spec,
-            &pool,
-        );
-        assert!(bad.items.is_empty() && bad.notes.iter().any(|n| n.contains("does not compile")));
-        // A sample: exactly as many as asked when there are more, drawn the same way each time.
-        let three = Engineer {
-            sample: Some(3),
-            ..Engineer {
-                expression: "rank(ts_mean(close, 5))".into(),
-                ..Engineer::default()
-            }
-        };
-        let a = engineered_rung(&three, &[], &chosen, &spec, &pool);
-        let b = engineered_rung(&three, &[], &chosen, &spec, &pool);
-        assert_eq!(a.items.len(), 3, "{:?}", a.notes);
-        assert!(
-            a.notes.iter().any(|n| n.contains("drawn at random")),
-            "{:?}",
-            a.notes
-        );
-        assert_eq!(
-            a.items.iter().map(|i| &i.expression).collect::<Vec<_>>(),
-            b.items.iter().map(|i| &i.expression).collect::<Vec<_>>()
-        );
-        // More than the chosen operators when asked; and says so when fewer can be made.
-        let many = engineered_rung(
-            &Engineer {
-                sample: Some(MAX_SAMPLE),
-                ..three.clone()
-            },
-            &[],
-            &chosen,
-            &spec,
-            &pool,
-        );
-        assert!(many.items.len() > few.len(), "{} items", many.items.len());
-        assert!(
-            many.notes.iter().any(|n| n.contains("no more could be made")),
-            "{:?}",
-            many.notes
-        );
-        // Another draw, another sample.
-        let other = engineered_rung(&Engineer { seed: 7, ..three }, &[], &chosen, &spec, &pool);
-        assert_eq!(other.items.len(), 3);
-    }
-
-    #[test]
     fn every_operator_of_the_reference_runs_in_its_rules_forms() {
         use pw_store::catalog::PoolField;
         let mut catalog = MemoryCatalog::default();
@@ -2794,7 +2185,7 @@ mod tests {
     }
 
     #[test]
-    fn the_best_are_judged_by_fitness_then_sharpe_and_only_when_trusted() {
+    fn fitness_breaks_close_sharpe_bands_for_trusted_results() {
         let j = |id: &str, sharpe: f64, fitness: f64, unreliable: bool| Judged {
             id: id.into(),
             expression: id.into(),
@@ -2808,7 +2199,7 @@ mod tests {
         };
         let all = vec![
             j("a", 2.0, 1.1, false),
-            j("b", 1.5, 1.4, false),
+            j("b", 2.42, 1.4, false),
             j("c", 9.0, 9.0, true),
             j("d", 2.5, 1.1, false),
         ];

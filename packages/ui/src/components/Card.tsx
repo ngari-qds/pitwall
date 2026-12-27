@@ -13,7 +13,7 @@ export const Card = forwardRef<HTMLDivElement, CardProps>(({ glow = 'none', flat
   <div
     ref={ref}
     className={cn(
-      'ah bg-s1 transition-all duration-300',
+      'ah pw-card min-w-0 bg-s1',
       flat ? 'border border-border' : 'rounded shadow-card',
       padded && 'p-5',
       glow === 'accent' && 'hover:shadow-accent',
@@ -47,7 +47,7 @@ export function Callout({ title, tone = 'accent', className, children, ...props 
 export function StatTile({ label, value, tone = 'hi', hint, className }: { label: string; value: React.ReactNode; tone?: 'hi' | 'accent' | 'fire' | 'success' | 'danger'; hint?: React.ReactNode; className?: string }) {
   const tones = { hi: 'text-hi', accent: 'text-accent-ink', fire: 'text-fire-ink', success: 'text-success-ink', danger: 'text-danger-ink' };
   return (
-    <div className={cn('ah rounded bg-s1 p-4 shadow-card', className)}>
+    <div className={cn('ah pw-stat min-w-0 rounded bg-s1 p-4 shadow-card', className)}>
       <p className="font-body text-xs font-semibold uppercase tracking-widest text-lo">{label}</p>
       <p className={cn('mt-2 font-data text-2xl', tones[tone])}>{value}</p>
       {hint ? <p className="mt-1 text-xs text-lo">{hint}</p> : null}

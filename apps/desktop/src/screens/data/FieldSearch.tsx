@@ -9,6 +9,7 @@ const kindVariant = (k: string) => (k === 'MATRIX' ? 'accent' : k === 'VECTOR' ?
 /** Offline search over the synced catalog, in every scope or one the account may use. */
 export function FieldSearch({ scopes, onSyncFields, initialQuery = '' }: { scopes: ScopeStatus[]; onSyncFields: (s: ScopeStatus) => void; initialQuery?: string }) {
   const withFields = scopes.filter((s) => s.fields > 0);
+  const [kind, setKind] = useState('');
   const [query, setQuery] = useState(initialQuery);
   const [scopeLabel, setScopeLabel] = useState('');
   const [hits, setHits] = useState<FieldHit[] | null>(null);
@@ -19,25 +20,29 @@ export function FieldSearch({ scopes, onSyncFields, initialQuery = '' }: { scope
   useEffect(() => {
     if (!query.trim()) {
       setHits(null);
+      setError(null);
+      setLoading(false);
       return;
     }
+    let current = true;
     setLoading(true);
     const id = setTimeout(() => {
       api
-        .catalogSearch(query, scope ? scope.scope : null, 100)
+        .catalogSearch(query, scope ? scope.scope : null, 100, kind || undefined)
         .then((h) => {
+          if (!current) return;
           setHits(h);
           setError(null);
         })
-        .catch((e) => setError(errorMessage(e)))
-        .finally(() => setLoading(false));
+        .catch((e) => { if (current) setError(errorMessage(e)); })
+        .finally(() => { if (current) setLoading(false); });
     }, 120);
-    return () => clearTimeout(id);
-  }, [query, scope]);
+    return () => { current = false; clearTimeout(id); };
+  }, [query, scope, kind]);
 
   return (
     <div className="grid gap-6">
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <div className="grid grid-cols-1 gap-2 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)_minmax(7rem,1fr)]">
         <Field label="Search fields">
           <Input autoFocus placeholder="sentiment, rdipa, close…" value={query} onChange={(e) => setQuery(e.target.value)} />
         </Field>
@@ -52,6 +57,9 @@ export function FieldSearch({ scopes, onSyncFields, initialQuery = '' }: { scope
             ))}
           </NativeSelect>
         </Field>
+        <Field label="Field type"><NativeSelect value={kind} onChange={(e) => setKind(e.target.value)}>
+          <option value="">All types</option><option value="MATRIX">Matrix</option><option value="VECTOR">Vector</option><option value="GROUP">Group</option>
+        </NativeSelect></Field>
       </div>
 
       {error ? <ErrorState title="Search failed" body={error} /> : null}

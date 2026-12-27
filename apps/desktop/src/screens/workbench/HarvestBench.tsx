@@ -1,11 +1,10 @@
 import { useState } from 'react';
 import toast from 'react-hot-toast';
-import { Badge, Button, Card, Input, cn } from '@pitwall/ui';
-import { Copy, Dna, GitCompareArrows, Sprout, TriangleAlert } from 'lucide-react';
+import { Badge, Button, Callout, Card, Input, cn } from '@pitwall/ui';
+import { Copy, GitCompareArrows, Sprout, TriangleAlert } from 'lucide-react';
 import { api, errorMessage, type HarvestItem } from '../../ipc';
 import { useRemembered } from '../../lib/useRemembered';
-import { sendToDecorrelate, sendToLadderExpression } from '../../lib/workbenchDraft';
-import { isEnabled } from '../../lib/features';
+import { sendToDecorrelate } from '../../lib/workbenchDraft';
 
 /** How long to wait between correlation checks, so BRAIN's correlation limit is never exceeded. */
 const CORR_PACING_MS = 1500;
@@ -43,16 +42,20 @@ export function HarvestBench() {
   const [minFitness, setMinFitness] = useRemembered('workbench.harvest.minFitness', 1);
   const [limit, setLimit] = useRemembered('workbench.harvest.limit', 50);
   const [items, setItems] = useState<HarvestItem[] | null>(null);
+  const [screened, setScreened] = useState<{ sharpe: number; fitness: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   async function harvest() {
     setBusy('harvest');
+    setError(null);
     try {
       const got = await api.harvest(minSharpe, minFitness, Math.max(1, Math.min(500, Math.round(limit))));
       setItems(got);
+      setScreened({ sharpe: minSharpe, fitness: minFitness });
       toast.success(got.length ? `${got.length} promising unsubmitted alpha(s)` : 'None above these thresholds yet', { id: 'harvest' });
     } catch (e) {
-      toast.error(errorMessage(e), { id: 'harvest' });
+      setError(errorMessage(e));
     } finally {
       setBusy(null);
     }
@@ -67,21 +70,35 @@ export function HarvestBench() {
     replace(updated);
   }
 
+  async function checkSingle(id: string) {
+    setBusy(id);
+    try {
+      await checkOne(id);
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function checkAll() {
     if (!items) return;
     setBusy('correlations');
     try {
       const pending = items.filter((i) => i.selfCorrelation == null);
+      let failed = 0;
       for (let k = 0; k < pending.length; k++) {
         try {
           await checkOne(pending[k].alphaId);
         } catch (e) {
+          failed++;
           toast.error(`${pending[k].alphaId}: ${errorMessage(e)}`, { id: 'harvest-corr' });
         }
         // One at a time, spaced out, so BRAIN's correlation limit is never exceeded.
         if (k < pending.length - 1) await new Promise((r) => setTimeout(r, CORR_PACING_MS));
       }
-      toast.success('Correlations checked', { id: 'harvest-corr' });
+      if (failed) toast.error(`${failed} correlation checks failed. Retry the outstanding checks.`, { id: 'harvest-corr' });
+      else toast.success('Correlations checked', { id: 'harvest-corr' });
     } finally {
       setBusy(null);
     }
@@ -105,11 +122,11 @@ export function HarvestBench() {
             <span className="text-[10px] font-semibold uppercase tracking-widest text-lo">At most</span>
             <Input className="h-8 w-20 text-xs" type="number" min={1} max={500} value={limit} onChange={(e) => setLimit(Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 1))))} aria-label="How many at most" />
           </label>
-          <Button variant="accent" className="h-8" loading={busy === 'harvest'} onClick={harvest}>
+          <Button variant="accent" className="h-8" disabled={busy !== null} loading={busy === 'harvest'} onClick={harvest}>
             <Sprout className="h-4 w-4" aria-hidden="true" /> Harvest
           </Button>
           {items && unchecked > 0 ? (
-            <Button variant="outline" className="h-8" loading={busy === 'correlations'} onClick={checkAll} title="One at a time, spaced out, so BRAIN's correlation limit is never exceeded">
+            <Button variant="outline" className="h-8" disabled={busy !== null} loading={busy === 'correlations'} onClick={checkAll} title="Checks run one at a time with a short pause">
               <GitCompareArrows className="h-4 w-4" aria-hidden="true" /> Check {unchecked} correlation{unchecked === 1 ? '' : 's'}
             </Button>
           ) : null}
@@ -117,11 +134,13 @@ export function HarvestBench() {
         </div>
       </Card>
 
+      {error ? <Callout tone="gold" title="Harvest did not finish" role="alert">{error}{items ? ' The previous results are still shown below.' : ''}</Callout> : null}
+
       <div className="min-h-0 flex-1 overflow-y-auto">
         {!items ? (
           <Card className="p-5 text-sm text-lo">Harvest to see the promising unsubmitted alphas, understood and recommended.</Card>
         ) : !items.length ? (
-          <Card className="p-5 text-sm text-lo">No unsubmitted alpha is above Sharpe {fmt(minSharpe)} and fitness {fmt(minFitness)} yet.</Card>
+          <Card className="p-5 text-sm text-lo">No unsubmitted alpha met Sharpe ≥ {fmt(screened?.sharpe)} and fitness ≥ {fmt(screened?.fitness)} in the last harvest. Adjust either threshold and run Harvest again.</Card>
         ) : (
           <ul className="grid gap-2">
             {items.map((i) => {
@@ -148,18 +167,13 @@ export function HarvestBench() {
                       </span>
                       <span className="ml-auto flex items-center gap-1.5">
                         {i.selfCorrelation == null ? (
-                          <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => checkOne(i.alphaId).catch((e) => toast.error(errorMessage(e)))} title="Check this alpha's correlation with your book">
+                          <Button size="sm" variant="ghost" className="h-7 px-2" disabled={busy !== null} loading={busy === i.alphaId} onClick={() => checkSingle(i.alphaId)} title="Check this alpha's correlation with your book">
                             <GitCompareArrows className="h-3.5 w-3.5" aria-hidden="true" /> Correlation
                           </Button>
                         ) : null}
                         <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => sendToDecorrelate(i.alphaId)} title="Lower its correlation in the Decorrelate bench">
                           <GitCompareArrows className="h-3.5 w-3.5" aria-hidden="true" /> Decorrelate
                         </Button>
-                        {isEnabled('ladder') ? (
-                          <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => sendToLadderExpression(i.expression, { region: i.region, universe: i.universe, delay: i.delay, neutralization: i.neutralization ?? undefined })} title="Engineer it onto other fields and datasets in the Operator Ladder">
-                            <Dna className="h-3.5 w-3.5" aria-hidden="true" /> Engineer
-                          </Button>
-                        ) : null}
                         <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => { navigator.clipboard?.writeText(i.alphaId).then(() => toast.success('Alpha id copied')).catch(() => {}); }} title="Copy the alpha id">
                           <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                         </Button>

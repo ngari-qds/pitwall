@@ -40,7 +40,7 @@ export function previewAlphasFetchedAt(): string | null {
   return syncedUntil;
 }
 let seq = 0;
-const SYNC_KINDS: Record<SyncJob['job'], string> = { access: 'sync.access', account: 'sync.account', catalog: 'sync.catalog', alphas: 'sync.alphas', pnl: 'sync.pnl' };
+const SYNC_KINDS: Record<SyncJob['job'], string> = { access: 'sync.access', account: 'sync.account', catalog: 'sync.catalog', alphas: 'sync.alphas', pnl: 'sync.pnl', keeperCorrelations: 'sync.keeper-correlations' };
 
 const label = (s: CatalogScope) => `${s.instrumentType}·${s.region}·${s.delay}·${s.universe}`;
 
@@ -65,6 +65,8 @@ function title(job: SyncJob): string {
       const f = filterLabel(job.filter);
       return `Fetch ${set} alphas: ${sliceLabel(job.scope)}${f ? ` (${f})` : ''}${set === 'submitted' && !job.skipPnl ? ', with daily PnL' : ''}${job.full ? ' (full)' : ''}`;
     }
+    case 'keeperCorrelations':
+      return `Refresh production correlation · ${job.alphaIds.length} shortlist alphas`;
     case 'pnl':
       return `Sync daily PnL: ${sliceLabel(job.scope)}${job.refresh ? ' (refresh)' : job.staleDays ? `, older than ${job.staleDays} days` : ''}`;
   }
@@ -169,6 +171,8 @@ function finish(job: SyncJob): string {
       syncedUntil = job.scope.region ? syncedUntil : new Date(now).toISOString();
       return `Fetched ${alphas - before} ${set} alphas (${sliceLabel(job.scope)}); ${alphas} in the warehouse.${set === 'submitted' && !job.skipPnl ? ' Daily PnL stored for 20 live alphas.' : ''}`;
     }
+    case 'keeperCorrelations':
+      return `Preview checked ${job.alphaIds.length} shortlist alphas.`;
     case 'pnl': {
       const n = alphas - withPnl;
       withPnl = alphas;
@@ -188,7 +192,7 @@ function queue(job: SyncJob): string {
   if (open) return open.id;
   const id = `SYNC${Date.now().toString(36)}${(seq++).toString(36)}`.toUpperCase();
   const now = Date.now();
-  const priority = { access: 30, account: 28, alphas: 25, catalog: 20, pnl: 10 }[job.job];
+  const priority = { access: 30, account: 28, alphas: 25, catalog: 20, pnl: 10, keeperCorrelations: 15 }[job.job];
   const task: Task = { id, kind, title: title(job), state: 'queued', params: job, checkpoint: {}, progress: { done: 0, total: null, message: '' }, priority, attempts: 0, leaseOwner: null, leaseUntil: null, waitReason: null, notBefore: 0, lastError: null, parentId: null, subjectId: null, createdAt: now, updatedAt: now, startedAt: null, finishedAt: null };
   tasks.set(id, task);
   return id;

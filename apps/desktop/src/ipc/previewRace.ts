@@ -7,7 +7,7 @@ import type { Api, ChecklistItem, SettingsPlan, Concurrency, Duplicate, FxReport
 
 type RaceApi = Pick<
   Api,
-  'settingsAllocate' | 'pyCheck' | 'pyHarness' | 'pySetup' | 'pyTranslate' | 'pyGenerate' | 'pyBatch' | 'pyKit' | 'simPreflight' | 'simQueue' | 'queueOverview' | 'queueCancel' | 'queueCancelMany' | 'queueStopRunning' | 'queueReleaseSends' | 'queueRetry' | 'queueSetConcurrency' | 'concurrencyGet' | 'concurrencySet' | 'queueTrials' | 'queueNoPotentialCount' | 'queueDismissNoPotential' | 'queueRestoreDismissed' | 'submissionReview' | 'submissionFetch' | 'submissionSubmit' | 'submissionWaive' | 'onNotice' | 'notificationsGet' | 'notificationsSet'
+  'settingsAllocate' | 'pyCheck' | 'pyHarness' | 'pySetup' | 'pyTranslate' | 'pyGenerate' | 'pyBatch' | 'pyKit' | 'simPreflight' | 'simQueue' | 'queueOverview' | 'queueCancel' | 'queueCancelMany' | 'queuePauseProcess' | 'queueStopProcess' | 'queueCancelProcessWaiting' | 'queueDismissProcess' | 'queueStopRunning' | 'queueReleaseSends' | 'queueRetry' | 'queueSetConcurrency' | 'concurrencyGet' | 'concurrencySet' | 'queueTrials' | 'queueProcessResults' | 'queueNoPotentialCount' | 'queueDismissNoPotential' | 'queueRestoreDismissed' | 'submissionReview' | 'submissionFetch' | 'submissionSubmit' | 'submissionWaive' | 'onNotice' | 'notificationsGet' | 'notificationsSet'
 >;
 
 /** The research items of the checklist, worked out by the preview's robustness and ledger. */
@@ -16,6 +16,8 @@ export type ResearchItems = (alphaId: string) => { before: ChecklistItem[]; midd
 const WAIVABLE = ['hypothesis', 'holdout', 'deflated', 'plateau', 'ablation', 'selfCorrelation', 'prodCorrelation', 'merged', 'description', 'bestVersion'];
 const waivers: Waiver[] = [];
 
+const stoppedProcesses = new Set<string>();
+const dismissedProcesses = new Set<string>();
 const trials: (ManualTrial & { jobId?: string; hypothesisId?: string | null })[] = [];
 /** Results cleared from the Queue's view (ids). */
 const dismissed = new Set<string>();
@@ -36,7 +38,7 @@ let osNotifications = true;
 let seq = 0;
 let quotaRemaining = 2413;
 let concurrencyLimit = 4;
-let concurrencyRest = { superLimit: 3, agnosticLimit: 2, lanes: 1, agentsTune: false, batchSize: 10, noticeSharpe: 1.25 };
+let concurrencyRest = { superLimit: 3, agnosticLimit: 2, lanes: 1, agentsTune: false, batchSize: 10, noticeSharpe: 1.58 };
 
 const concurrencyNow = (): Concurrency => {
   const inFlight = jobs.filter((j) => j.state === 'sent' || j.state === 'sending').length;
@@ -110,7 +112,7 @@ function emit(n: Omit<Notice, 'os'>) {
 function tick() {
   const now = Date.now();
   for (const t of trials) {
-    if (t.state === 'queued' && now - t.createdAt > 600) t.state = 'running';
+    if (t.state === 'queued' && !t.processPaused && now - t.createdAt > 600) t.state = 'running';
     if (t.state === 'running' && now - t.createdAt > 3000) {
       const h = hash(canonical(t.expression) + settingsKey(t.settings));
       t.state = 'done';
@@ -132,9 +134,11 @@ function tick() {
     if (mine.length && mine.every((t) => t.state === 'done')) {
       if (j.state !== 'done') {
         // One notice per finished batch, only when an alpha in it beats the threshold either way.
-        const best = mine.reduce<ManualTrial | null>((b, t) => (t.sharpe !== null && (!b || Math.abs(t.sharpe) > Math.abs(b.sharpe ?? 0)) ? t : b), null);
-        if (best?.sharpe !== null && best?.sharpe !== undefined && Math.abs(best.sharpe) > concurrencyRest.noticeSharpe) {
-          emit({ kind: 'batch', title: `Batch of ${mine.length} done · best Sharpe ${best.sharpe.toFixed(2)}`, body: `${best.alphaId} from ${best.source === 'invent' ? 'Invent' : best.source === 'templates' ? 'the Template Studio' : 'the Workbench'}. ${mine.length} of ${mine.length} produced an alpha; see them in the Queue, ${best.source} tab.` });
+        const best = mine.filter((trial) => trial.sharpe != null && trial.fitness != null &&
+          Math.abs(trial.sharpe) < 5 && !(Math.abs(trial.sharpe) >= 3 && trial.drawdown != null && Math.abs(trial.drawdown) < 0.01))
+          .sort((a, b) => Math.abs(b.sharpe!) - Math.abs(a.sharpe!))[0];
+        if (best?.sharpe != null && best.fitness != null && Math.abs(best.sharpe) >= concurrencyRest.noticeSharpe) {
+          emit({ kind: 'batch', title: `Potential alpha · Sharpe ${best.sharpe.toFixed(2)} · Fitness ${best.fitness.toFixed(2)}`, body: `${best.alphaId} · Open Alphas to review it.` });
         }
       }
       j.state = 'done';
@@ -154,8 +158,8 @@ export function previewQueueCounts(): QueueCounts {
     done: count('done'),
     failed: count('failed'),
     cancelled: count('cancelled'),
-    simsQueued: trials.filter((t) => t.state === 'queued').length,
-    simsHeld: 0,
+    simsQueued: trials.filter((t) => t.state === 'queued' && !t.processPaused).length,
+    simsHeld: trials.filter((t) => t.state === 'queued' && t.processPaused).length,
     simsRunning: trials.filter((t) => t.state === 'running').length,
   };
 }
@@ -318,6 +322,7 @@ export function previewRace(gate: () => void, check: (source: string) => FxRepor
         if (job) job.simulations = b.n;
         return b.id;
       };
+      const experimentId = id('EXP');
       const out = requests.map((req) => {
         const text = isPython(req) ? requestText(req) : withKeywordsLocal(requestText(req));
         if (isPython(req) && req.settings.region === 'GLB') return { expression: text, trialId: null, jobId: null, reused: null, error: 'BRAIN does not run Python alphas in GLB' };
@@ -331,20 +336,37 @@ export function previewRace(gate: () => void, check: (source: string) => FxRepor
         const now = Date.now();
         const label = req.label ?? null;
         const source: SimSource = req.kind === 'SUPER' ? 'superalpha' : label?.startsWith('invent ·') ? 'invent' : label?.startsWith('template ·') ? 'templates' : label?.startsWith('robustness') ? 'checks' : 'workbench';
-        const t: ManualTrial & { jobId: string; hypothesisId: string | null } = { id: id('TR'), jobId, hypothesisId: req.hypothesisId ?? null, kind: req.kind ?? 'REGULAR', expression: text, canonicalHash: canonical(text), settings: req.settings, state: 'queued', alphaId: null, error: null, label, createdAt: now, updatedAt: now, sharpe: null, fitness: null, turnover: null, returns: null, drawdown: null, margin: null, status: null, source, campaign: null, hypothesis: null };
+        const t: ManualTrial & { jobId: string; hypothesisId: string | null } = { id: id('TR'), jobId, hypothesisId: req.hypothesisId ?? null, kind: req.kind ?? 'REGULAR', expression: text, canonicalHash: canonical(text), settings: req.settings, state: 'queued', alphaId: null, error: null, label, createdAt: now, updatedAt: now, sharpe: null, fitness: null, turnover: null, returns: null, drawdown: null, margin: null, status: null, source, campaign: null, hypothesis: null, experimentId };
         trials.unshift(t);
         return { expression: text, trialId: t.id, jobId, reused: null, error: null };
       });
       return out;
     },
-    async queueOverview(): Promise<QueueOverview> {
+    async queueOverview(compact): Promise<QueueOverview> {
       gate();
       const counts = previewQueueCounts();
       const running = counts.simsQueued + counts.simsRunning > 0;
+      const active = trials.filter((t) => t.state === 'queued' || t.state === 'running' || t.state === 'planned');
+      const processes = new Map<string, QueueOverview['processes'][number]>();
+      for (const trial of trials) {
+        const id = trial.experimentId ?? trial.source ?? 'workbench';
+        if (dismissedProcesses.has(id)) continue;
+        const process = processes.get(id) ?? {
+          id, source: trial.source ?? 'workbench', experimentId: trial.experimentId,
+          processStopped: stoppedProcesses.has(trial.experimentId ?? ''),
+          label: trial.label, scope: `${trial.settings.region} D${trial.settings.delay} · ${trial.settings.universe}`, updatedAt: trial.updatedAt, processPaused: Boolean(trial.processPaused), waiting: 0, running: 0, done: 0, failed: 0, cancelled: 0,
+        };
+        if (trial.state === 'running') process.running += 1;
+        else if (trial.state === 'done') process.done += 1;
+        else if (trial.state === 'failed') process.failed += 1;
+        else if (trial.state === 'cancelled') process.cancelled += 1;
+        else process.waiting += 1;
+        processes.set(id, process);
+      }
       return {
         counts,
         jobs,
-        trials,
+        trials: compact ? [] : trials,
         quota: { limit: 5000, remaining: quotaRemaining, reserved: counts.simsQueued, resetsInSecs: 6 * 3600, reserveFloor: 500 },
         runner: { running, message: running ? `${counts.simsQueued} queued · ${counts.simsRunning} running` : 'idle', updatedAt: Date.now() },
         api: [
@@ -353,7 +375,8 @@ export function previewRace(gate: () => void, check: (source: string) => FxRepor
           { method: 'GET', pathTemplate: '/users/self/alphas', calls: 3, errors: 0, rateLimited: 0, meanLatencyMs: 540 },
         ].filter((e) => e.calls > 0),
         concurrency: concurrencyNow(),
-        active: trials.filter((t) => t.state === 'queued' || t.state === 'running' || t.state === 'planned'),
+        active: compact ? [] : active,
+        processes: [...processes.values()],
         sources: (['workbench', 'invent', 'templates', 'superalpha', 'checks'] as SimSource[])
           .map((source) => {
             const of = trials.filter((t) => (t.source ?? 'workbench') === source);
@@ -362,6 +385,13 @@ export function previewRace(gate: () => void, check: (source: string) => FxRepor
           .filter((x) => x.active + x.done + x.failed > 0),
         sendsHeldUntil: sendHoldUntil > Date.now() ? sendHoldUntil : null,
       };
+    },
+    async queueProcessResults(id, offset, limit) {
+      gate();
+      if (dismissedProcesses.has(id)) return [];
+      return trials.filter((t) => (t.experimentId ?? t.source ?? 'workbench') === id)
+        .sort((a, b) => Number(b.state === 'done') - Number(a.state === 'done') || b.createdAt - a.createdAt || a.id.localeCompare(b.id))
+        .slice(offset, offset + limit);
     },
     async queueTrials(source, limit) {
       gate();
@@ -430,6 +460,43 @@ export function previewRace(gate: () => void, check: (source: string) => FxRepor
     async queueReleaseSends() {
       gate();
       sendHoldUntil = 0;
+    },
+    async queuePauseProcess(experimentId, paused) {
+      gate();
+      if (!paused) stoppedProcesses.delete(experimentId);
+      for (const trial of trials) {
+        if (trial.experimentId === experimentId) trial.processPaused = paused;
+      }
+    },
+    async queueStopProcess(experimentId) {
+      gate();
+      stoppedProcesses.add(experimentId);
+      const running = new Set<string>();
+      for (const trial of trials) {
+        if (trial.experimentId !== experimentId) continue;
+        trial.processPaused = true;
+        if (trial.state === 'running' && trial.jobId) {
+          trial.state = 'cancelled';
+          running.add(trial.jobId);
+        }
+      }
+      for (const job of jobs) {
+        if (running.has(job.id)) job.state = 'cancelled';
+      }
+    },
+    async queueDismissProcess(id) { gate(); dismissedProcesses.add(id); },
+    async queueCancelProcessWaiting(experimentId) {
+      gate();
+      const pending = new Set(trials.filter((t) => t.experimentId === experimentId && t.state === 'queued').map((t) => t.jobId));
+      for (const job of jobs) if (pending.has(job.id) && job.state === 'queued') job.state = 'cancelled';
+      let count = 0;
+      for (const t of trials) {
+        if (t.experimentId === experimentId && t.state === 'queued') {
+          t.state = 'cancelled';
+          count += 1;
+        }
+      }
+      return count;
     },
     async queueCancelMany(source, trialIds) {
       gate();

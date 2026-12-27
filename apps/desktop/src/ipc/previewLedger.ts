@@ -9,13 +9,20 @@ import { EMPTY_DRAFT, missingForSeal } from '../lib/hypothesis';
 
 type LedgerApi = Pick<
   Api,
-  'ledgerOverview' | 'ledgerHypothesis' | 'ledgerCreate' | 'ledgerScratch' | 'ledgerUpdate' | 'ledgerSeal' | 'ledgerUnseal' | 'ledgerDecide' | 'ledgerDelete' | 'ledgerNote' | 'ledgerUnfiled' | 'ledgerFile' | 'ledgerHypothesize'
+  'ledgerOverview' | 'ledgerHypothesis' | 'ledgerCreate' | 'ledgerScratch' | 'ledgerUpdate' | 'ledgerSeal' | 'ledgerUnseal' | 'ledgerDecide' | 'ledgerDelete' | 'ledgerNote' | 'ledgerUnfiled' | 'ledgerFile' | 'ledgerHypothesize' | 'experiments' | 'experiment' | 'experimentFeedback'
 >;
 
 /** A Workbench trial as the preview race keeps it. */
 export type RaceTrial = ManualTrial & { jobId?: string; hypothesisId?: string | null };
 
 const DAY = 86_400_000;
+function previewSummary(id: string, group: LedgerTrial[]) {
+  const known = group.flatMap((t) => t.sharpe == null ? [] : [t.sharpe]);
+  return { id, title: group[0].label ?? group[0].expression, attempts: group.length,
+    done: group.filter((t) => t.state === 'done').length, failed: group.filter((t) => t.state === 'failed').length,
+    uniqueRequests: new Set(group.map((t) => JSON.stringify([t.expression, t.settings]))).size,
+    families: 1, bestIsSharpe: known.length ? Math.max(...known) : null, updatedAt: Math.max(...group.map((t) => t.createdAt)) };
+}
 let seq = 0;
 const id = (p: string) => `${p}${Date.now().toString(36)}${(seq++).toString(36)}`.toUpperCase();
 
@@ -327,6 +334,37 @@ export function previewLedger(gate: () => void, raceTrials: () => RaceTrial[]) {
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, limit)
         .map(({ hypothesisId: _, ...t }) => t);
+    },
+    async experiments() {
+      gate();
+      const families = new Map<string, LedgerTrial[]>();
+      for (const t of all().filter((trial) => !trial.hypothesisId)) {
+        const key = `family:${t.familyHash}`;
+        const group = families.get(key) ?? [];
+        group.push(t);
+        families.set(key, group);
+      }
+      return [...families].map(([key, group]) => previewSummary(key, group)).sort((a, b) => b.attempts - a.attempts).slice(0, 60);
+    },
+    async experimentFeedback(id, feedback) {
+      gate();
+      globalThis.localStorage?.setItem(`pw.preview.experimentFeedback.${id}`, feedback);
+    },
+    async experiment(reference) {
+      gate();
+      const trials = all();
+      const lead = trials.find((t) => t.id === reference || t.alphaId === reference || `family:${t.familyHash}` === reference);
+      if (!lead) return null;
+      const settings = new Map(raceTrials().map((t) => [t.id, t.settings]));
+      const seededSettings = { region: 'USA', delay: 1, universe: 'TOP3000', neutralization: 'SUBINDUSTRY', decay: 4 };
+      const group = trials.filter((t) => t.familyHash === lead.familyHash)
+        .sort((a, b) => Number(b.id === lead.id) - Number(a.id === lead.id) || b.createdAt - a.createdAt);
+      const summary = previewSummary(`family:${lead.familyHash}`, group);
+      return { summary, feedback: globalThis.localStorage?.getItem(`pw.preview.experimentFeedback.${summary.id}`) ?? null, trials: group.map((t) => ({
+        id: t.id, alphaId: t.alphaId, expression: t.expression, settings: settings.get(t.id) ?? seededSettings, fields: [],
+        state: t.state, origin: t.origin, hypothesis: t.hypothesisId ? hypotheses.get(t.hypothesisId)?.title ?? null : null,
+        isSharpe: t.sharpe, osSharpe: null, fitness: t.fitness, error: null, updatedAt: t.createdAt,
+      })) };
     },
     async ledgerFile(trialIds, hid, reason) {
       gate();

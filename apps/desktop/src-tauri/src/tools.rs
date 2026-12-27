@@ -58,6 +58,23 @@ impl Core {
         blocking(store, pw_auto::ladder::standing).await
     }
 
+    pub async fn operator_quarter(&self, quarter: String) -> CmdResult<pw_auto::audit::OperatorAudit> {
+        let (_, store) = self.gate().await?;
+        blocking(store, move |s| pw_auto::audit::quarter_history(s, &quarter)).await
+    }
+
+    pub async fn operator_submissions(&self, quarter: String, operator: String) -> CmdResult<Vec<pw_auto::audit::OperatorSubmission>> {
+        let (_, store) = self.gate().await?;
+        blocking(store, move |s| pw_auto::audit::operator_submissions(s, &quarter, &operator)).await
+    }
+
+    pub async fn refresh_quarter_operators(&self) -> CmdResult<()> {
+        let (_, store) = self.gate().await?;
+        let result = pw_sync::account::sync_quarter_operators(self.session(), &store, Some(self.governor())).await;
+        self.flush_calls().await;
+        Ok(result?)
+    }
+
     /// What did best for you in each market.
     pub async fn your_record(&self, req: RecordRequest) -> CmdResult<Record> {
         let (_, store) = self.gate().await?;

@@ -15,7 +15,6 @@ pub mod intel;
 pub mod ledger;
 pub mod license;
 pub mod methods;
-mod music;
 pub mod onboarding;
 pub mod owner;
 pub mod profiles;
@@ -199,82 +198,6 @@ fn license_issue(
     core.license_issue(&user, &name, days)
 }
 
-#[tauri::command]
-fn music_status(core: State<'_, Arc<Core>>) -> pw_music::Status {
-    core.music_status()
-}
-
-#[tauri::command]
-fn music_set_client_id(core: State<'_, Arc<Core>>, client_id: Option<String>) -> CmdResult<pw_music::Status> {
-    core.music_set_client_id(client_id)
-}
-
-/// Signs in to Spotify: its consent page opens in the browser, and Spotify returns to Pitwall.
-#[tauri::command]
-async fn music_connect(app: tauri::AppHandle, core: State<'_, Arc<Core>>) -> CmdResult<pw_music::Status> {
-    core.music_connect(|url| {
-        app.opener()
-            .open_url(url, None::<&str>)
-            .map_err(|e| format!("could not open the browser: {e}"))
-    })
-    .await
-}
-
-#[tauri::command]
-fn music_disconnect(core: State<'_, Arc<Core>>) -> CmdResult<pw_music::Status> {
-    core.music_disconnect()
-}
-
-#[tauri::command]
-async fn music_player(core: State<'_, Arc<Core>>) -> CmdResult<Option<pw_music::Player>> {
-    core.music_player().await
-}
-
-#[tauri::command]
-async fn music_devices(core: State<'_, Arc<Core>>) -> CmdResult<Vec<pw_music::Device>> {
-    core.music_devices().await
-}
-
-#[tauri::command]
-async fn music_playlists(core: State<'_, Arc<Core>>) -> CmdResult<Vec<pw_music::Playlist>> {
-    core.music_playlists().await
-}
-
-#[tauri::command]
-async fn music_search(core: State<'_, Arc<Core>>, query: String) -> CmdResult<pw_music::SearchResults> {
-    core.music_search(&query).await
-}
-
-#[tauri::command]
-async fn music_stations(
-    core: State<'_, Arc<Core>>,
-    query: pw_music::free::StationQuery,
-) -> CmdResult<Vec<pw_music::free::Station>> {
-    core.music_stations(query).await
-}
-
-#[tauri::command]
-async fn music_station_played(core: State<'_, Arc<Core>>, id: String) -> CmdResult<()> {
-    core.music_station_played(&id).await;
-    Ok(())
-}
-
-#[tauri::command]
-async fn music_tracks(
-    core: State<'_, Arc<Core>>,
-    query: pw_music::free::TrackQuery,
-) -> CmdResult<Vec<pw_music::free::FreeTrack>> {
-    core.music_tracks(query).await
-}
-
-#[tauri::command]
-async fn music_control(
-    core: State<'_, Arc<Core>>,
-    control: pw_music::Control,
-) -> CmdResult<Option<pw_music::Player>> {
-    core.music_control(control).await
-}
-
 /// After a session ended in use: starts BRAIN's biometric check (you clicked) and opens it.
 #[tauri::command]
 async fn request_biometric(app: tauri::AppHandle, core: State<'_, Arc<Core>>) -> CmdResult<SessionState> {
@@ -433,8 +356,9 @@ async fn catalog_search(
     query: String,
     scope: Option<ScopeArg>,
     limit: u32,
+    kind: Option<String>,
 ) -> CmdResult<Vec<pw_store::catalog::FieldHit>> {
-    core.catalog_search(&query, scope.as_ref(), limit).await
+    core.catalog_search(&query, scope.as_ref(), kind.as_deref(), limit).await
 }
 
 #[tauri::command]
@@ -609,6 +533,27 @@ async fn ledger_unfiled(
     limit: u32,
 ) -> CmdResult<Vec<pw_store::research::LedgerTrial>> {
     core.ledger_unfiled(limit).await
+}
+
+#[tauri::command]
+async fn experiments(core: State<'_, Arc<Core>>) -> CmdResult<Vec<pw_store::experiments::ExperimentSummary>> {
+    let (_, store) = core.gate().await?;
+    tokio::task::spawn_blocking(move || store.unfiled_experiments(60))
+        .await.map_err(|e| CommandError::new("internal", e.to_string()))?.map_err(CommandError::from)
+}
+
+#[tauri::command]
+async fn experiment(core: State<'_, Arc<Core>>, reference: String) -> CmdResult<Option<pw_store::experiments::ExperimentView>> {
+    let (_, store) = core.gate().await?;
+    tokio::task::spawn_blocking(move || store.experiment(&reference))
+        .await.map_err(|e| CommandError::new("internal", e.to_string()))?.map_err(CommandError::from)
+}
+
+#[tauri::command]
+async fn experiment_feedback(core: State<'_, Arc<Core>>, id: String, feedback: String) -> CmdResult<()> {
+    let (_, store) = core.gate().await?;
+    tokio::task::spawn_blocking(move || store.set_experiment_feedback(&id, &feedback))
+        .await.map_err(|e| CommandError::new("internal", e.to_string()))?.map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -787,6 +732,26 @@ async fn transfer_study(
     core.transfer_study(&from, &to).await
 }
 
+#[tauri::command]
+async fn field_matrix(
+    core: State<'_, Arc<Core>>,
+    scopes: Vec<pw_store::catalog::ScopeKey>,
+    minimum: usize,
+    query: String,
+    coverage: f64,
+    offset: usize,
+) -> CmdResult<pw_store::catalog::FieldMatrix> {
+    core.field_matrix(scopes, minimum, query, coverage, offset).await
+}
+
+#[tauri::command]
+async fn field_sets(
+    core: State<'_, Arc<Core>>,
+    edit: Option<(String, Option<pw_store::catalog::FieldSet>)>,
+) -> CmdResult<Vec<pw_store::catalog::FieldSet>> {
+    core.field_sets(edit).await
+}
+
 /// Your winners worth carrying to other regions where all their fields exist, best first.
 #[tauri::command]
 async fn transfer_plan(
@@ -883,6 +848,21 @@ async fn spc_generate(
 }
 
 #[tauri::command]
+async fn spc_design(core: State<'_, Arc<Core>>, thesis: String, region: Option<String>, sector: Option<String>) -> CmdResult<crate::spc::SpcView> {
+    core.spc_design(thesis, region, sector).await
+}
+
+#[tauri::command]
+async fn spc_set_sector(core: State<'_, Arc<Core>>, id: String, isin: String, sector: String) -> CmdResult<crate::spc::SpcView> {
+    core.spc_set_sector(id, isin, sector).await
+}
+
+#[tauri::command]
+async fn spc_remote_coverage(core: State<'_, Arc<Core>>) -> CmdResult<pw_auto::spc_prompts::RemoteCoverage> {
+    core.spc_remote_coverage().await
+}
+
+#[tauri::command]
 async fn spc_save(
     core: State<'_, Arc<Core>>,
     draft: pw_store::spc_prompts::SpcPromptDraft,
@@ -891,8 +871,54 @@ async fn spc_save(
 }
 
 #[tauri::command]
-async fn spc_run(core: State<'_, Arc<Core>>, id: String, search: bool) -> CmdResult<crate::spc::SpcView> {
-    core.spc_run(id, search).await
+async fn spc_run(core: State<'_, Arc<Core>>, id: String, search: bool, selected: Option<(String, String)>) -> CmdResult<crate::spc::SpcView> {
+    core.spc_run(id, search, selected).await
+}
+
+#[tauri::command]
+async fn spc_run_history(core: State<'_, Arc<Core>>, id: String) -> CmdResult<Vec<pw_store::spc_prompts::SpcRunRecord>> {
+    core.spc_run_history(id).await
+}
+
+#[tauri::command]
+async fn public_research(core: State<'_, Arc<Core>>, question: String, selected: (String, String), urls: Vec<String>, search: bool) -> CmdResult<pw_auto::crew::PublicResearch> {
+    core.public_research(question, selected, urls, search).await
+}
+
+#[tauri::command]
+async fn read_public_page(core: State<'_, Arc<Core>>, url: String) -> CmdResult<pw_auto::web::Page> {
+    core.read_public_page(url).await
+}
+
+#[tauri::command]
+async fn research_models(core: State<'_, Arc<Core>>) -> CmdResult<Vec<pw_auto::crew::SpcModel>> {
+    core.research_models().await
+}
+
+#[tauri::command]
+async fn community_drafts(core: State<'_, Arc<Core>>, edit: Option<pw_store::community::CommunityEdit>) -> CmdResult<Vec<pw_store::community::CommunityDraft>> {
+    let (_, store) = core.gate().await?;
+    crate::care::blocking(move || store.community_drafts(edit)).await
+}
+
+#[tauri::command]
+fn open_spc_chat(app: tauri::AppHandle, service: &str) -> CmdResult<()> {
+    let url = match service {
+        "chatgpt" => "https://chatgpt.com/",
+        "claude" => "https://claude.ai/new",
+        "gemini" => "https://gemini.google.com/app",
+        _ => return Err(CommandError::new("invalid", "Unknown SPC chat service")),
+    };
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| CommandError::new("internal", format!("could not open the browser: {e}")))
+}
+
+#[tauri::command]
+fn open_community(app: tauri::AppHandle) -> CmdResult<()> {
+    app.opener()
+        .open_url("https://support.worldquantbrain.com/hc/en-us/community/topics", None::<&str>)
+        .map_err(|error| CommandError::new("internal", format!("could not open Community: {error}")))
 }
 
 #[tauri::command]
@@ -958,6 +984,16 @@ async fn research_overview(core: State<'_, Arc<Core>>) -> CmdResult<ResearchOver
 #[tauri::command]
 async fn mission_plan(core: State<'_, Arc<Core>>, intent: String) -> CmdResult<MissionDetail> {
     core.mission_plan(&intent).await
+}
+
+#[tauri::command]
+async fn quota_experiment(core: State<'_, Arc<Core>>, goal: String, scope: pw_store::catalog::ScopeKey, budget: u32) -> CmdResult<MissionDetail> {
+    core.quota_experiment(goal, scope, budget).await
+}
+
+#[tauri::command]
+async fn research_mode(core: State<'_, Arc<Core>>, mode: Option<String>) -> CmdResult<String> {
+    core.research_mode(mode.as_deref()).await
 }
 
 #[tauri::command]
@@ -1462,6 +1498,15 @@ async fn decorrelate_genetic(
         .await
 }
 
+#[tauri::command]
+async fn decorrelate_field_swaps(
+    core: State<'_, Arc<Core>>,
+    alpha_id: String,
+    fields: Vec<String>,
+) -> CmdResult<Vec<pw_auto::decorrelate::Variant>> {
+    core.decorrelate_field_swaps(alpha_id, fields).await
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DecorrelateView {
@@ -1610,6 +1655,21 @@ async fn operator_standing(core: State<'_, Arc<Core>>) -> CmdResult<pw_auto::lad
 }
 
 #[tauri::command]
+async fn operator_quarter(core: State<'_, Arc<Core>>, quarter: String) -> CmdResult<pw_auto::audit::OperatorAudit> {
+    core.operator_quarter(quarter).await
+}
+
+#[tauri::command]
+async fn operator_submissions(core: State<'_, Arc<Core>>, quarter: String, operator: String) -> CmdResult<Vec<pw_auto::audit::OperatorSubmission>> {
+    core.operator_submissions(quarter, operator).await
+}
+
+#[tauri::command]
+async fn refresh_quarter_operators(core: State<'_, Arc<Core>>) -> CmdResult<()> {
+    core.refresh_quarter_operators().await
+}
+
+#[tauri::command]
 async fn your_record(
     core: State<'_, Arc<Core>>,
     req: Option<pw_auto::record::RecordRequest>,
@@ -1722,8 +1782,8 @@ async fn sim_queue(
 }
 
 #[tauri::command]
-async fn queue_overview(core: State<'_, Arc<Core>>) -> CmdResult<crate::race::QueueOverview> {
-    core.queue_overview().await
+async fn queue_overview(core: State<'_, Arc<Core>>, compact: Option<bool>) -> CmdResult<crate::race::QueueOverview> {
+    core.queue_overview(compact.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -1744,6 +1804,30 @@ async fn queue_cancel_many(
     trial_ids: Vec<String>,
 ) -> CmdResult<usize> {
     core.queue_cancel_many(source, trial_ids).await
+}
+
+#[tauri::command]
+async fn queue_pause_process(
+    core: State<'_, Arc<Core>>,
+    experiment_id: String,
+    paused: bool,
+) -> CmdResult<()> {
+    core.queue_pause_process(&experiment_id, paused).await
+}
+
+#[tauri::command]
+async fn queue_stop_process(core: State<'_, Arc<Core>>, experiment_id: String) -> CmdResult<()> {
+    core.queue_stop_process(&experiment_id).await
+}
+
+#[tauri::command]
+async fn queue_dismiss_process(core: State<'_, Arc<Core>>, id: String) -> CmdResult<()> {
+    core.queue_dismiss_process(&id).await
+}
+
+#[tauri::command]
+async fn queue_cancel_process_waiting(core: State<'_, Arc<Core>>, experiment_id: String) -> CmdResult<usize> {
+    core.queue_cancel_process_waiting(&experiment_id).await
 }
 
 #[tauri::command]
@@ -1855,6 +1939,11 @@ async fn cleanup_set(
 #[tauri::command]
 async fn cleanup_now(core: State<'_, Arc<Core>>) -> CmdResult<pw_store::cleanup::CleanupReport> {
     core.cleanup_now().await
+}
+
+#[tauri::command]
+async fn delete_local_simulations(core: State<'_, Arc<Core>>) -> CmdResult<u64> {
+    core.delete_local_simulations().await
 }
 
 #[tauri::command]
@@ -1986,8 +2075,10 @@ async fn super_suggest(
     settings: pw_brain::Settings,
     own: bool,
     count: usize,
+    pool: Option<String>,
+    combos_only: Option<bool>,
 ) -> CmdResult<crate::superlab::Suggested> {
-    core.super_suggest(settings, own, count).await
+    core.super_suggest(settings, own, count, pool, combos_only.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -2009,6 +2100,12 @@ async fn super_queue(
 ) -> CmdResult<Vec<pw_auto::race::Queued>> {
     core.super_queue(selections, combos, sweep.unwrap_or_default(), settings, label)
         .await
+}
+
+#[tauri::command]
+async fn queue_process_results(core: State<'_, Arc<Core>>, id: String, offset: u32, limit: u32) -> CmdResult<Vec<pw_store::race::ManualTrial>> {
+    let (_, store) = core.gate().await?;
+    Ok(store.queue_process_results(&id, offset, limit.clamp(1, 100))?)
 }
 
 #[tauri::command]
@@ -2136,6 +2233,60 @@ async fn robustness_run(
     instruments: Vec<pw_auto::robust::Instrument>,
 ) -> CmdResult<pw_auto::robust::Robustness> {
     core.robustness_run(&alpha_id, instruments).await
+}
+
+#[tauri::command]
+async fn aqp_plan(core: State<'_, Arc<Core>>, event_id: String) -> CmdResult<pw_auto::aqp::Plan> {
+    core.aqp_plan(event_id).await
+}
+
+#[tauri::command]
+async fn aqp_allocate(
+    core: State<'_, Arc<Core>>,
+    event_id: String,
+    alpha_id: String,
+    confirm: bool,
+) -> CmdResult<()> {
+    core.aqp_allocate(event_id, alpha_id, confirm).await
+}
+
+#[tauri::command]
+async fn spc_remote(core: State<'_, Arc<Core>>, offset: u32) -> CmdResult<serde_json::Value> {
+    core.spc_remote(offset).await
+}
+
+#[tauri::command]
+async fn spc_submit_live(
+    core: State<'_, Arc<Core>>,
+    id: String,
+    confirm: bool,
+) -> CmdResult<serde_json::Value> {
+    core.spc_submit_live(id, confirm).await
+}
+
+#[tauri::command]
+async fn spc_weight_live(
+    core: State<'_, Arc<Core>>,
+    id: String,
+    weight: f64,
+    confirm: bool,
+) -> CmdResult<()> {
+    core.spc_weight_live(id, weight, confirm).await
+}
+
+#[tauri::command]
+async fn active_competitions(core: State<'_, Arc<Core>>) -> CmdResult<Vec<pw_brain::Competition>> {
+    core.active_competitions().await
+}
+
+#[tauri::command]
+async fn competition_submit(
+    core: State<'_, Arc<Core>>,
+    competition_id: String,
+    alpha_id: String,
+    confirm: bool,
+) -> CmdResult<crate::race::SubmitResult> {
+    core.competition_submit(&competition_id, &alpha_id, confirm).await
 }
 
 #[tauri::command]
@@ -2387,6 +2538,9 @@ pub fn run() {
             ladder_rung,
             ladder_judge,
             operator_standing,
+            operator_quarter,
+            operator_submissions,
+            refresh_quarter_operators,
             your_record,
             untapped_fields,
             harvest,
@@ -2411,6 +2565,9 @@ pub fn run() {
             ledger_delete,
             ledger_note,
             ledger_unfiled,
+            experiments,
+            experiment,
+            experiment_feedback,
             ledger_file,
             ledger_hypothesize,
             writeup_view,
@@ -2433,6 +2590,8 @@ pub fn run() {
             advisor_run,
             advisor_report,
             transfer_study,
+            field_matrix,
+            field_sets,
             transfer_plan,
             template_library,
             template_fill,
@@ -2446,8 +2605,18 @@ pub fn run() {
             template_delete,
             spc_overview,
             spc_generate,
+            spc_design,
+            spc_set_sector,
+            spc_remote_coverage,
             spc_save,
             spc_run,
+            spc_run_history,
+            public_research,
+            read_public_page,
+            research_models,
+            community_drafts,
+            open_community,
+            open_spc_chat,
             spc_verify,
             spc_drop_unlisted,
             spc_set_openfigi_key,
@@ -2470,6 +2639,8 @@ pub fn run() {
             alpha_correlations,
             research_overview,
             mission_plan,
+            quota_experiment,
+            research_mode,
             mission_detail,
             mission_save_plan,
             mission_start,
@@ -2538,18 +2709,7 @@ pub fn run() {
             decorrelate_compare,
             decorrelate_checks,
             decorrelate_genetic,
-            music_status,
-            music_set_client_id,
-            music_connect,
-            music_disconnect,
-            music_player,
-            music_devices,
-            music_playlists,
-            music_control,
-            music_search,
-            music_stations,
-            music_station_played,
-            music_tracks,
+            decorrelate_field_swaps,
             field_kinds,
             set_field_kind,
             settings_allocate,
@@ -2557,6 +2717,10 @@ pub fn run() {
             queue_overview,
             queue_cancel,
             queue_cancel_many,
+            queue_pause_process,
+            queue_stop_process,
+            queue_cancel_process_waiting,
+            queue_dismiss_process,
             queue_retry,
             queue_set_concurrency,
             concurrency_get,
@@ -2564,6 +2728,7 @@ pub fn run() {
             refresh_dataset,
             scope_fields,
             queue_trials,
+            queue_process_results,
             queue_dismiss_no_potential,
             queue_no_potential_count,
             queue_restore_dismissed,
@@ -2588,6 +2753,7 @@ pub fn run() {
             keep_awake_set,
             cleanup_set,
             cleanup_now,
+            delete_local_simulations,
             backup_restore,
             data_move,
             account_wipe,
@@ -2606,6 +2772,13 @@ pub fn run() {
             submission_checked_at,
             open_in_brain,
             submission_submit,
+            active_competitions,
+            aqp_plan,
+            aqp_allocate,
+            spc_remote,
+            spc_submit_live,
+            spc_weight_live,
+            competition_submit,
             submission_waive,
             robustness,
             robustness_run,

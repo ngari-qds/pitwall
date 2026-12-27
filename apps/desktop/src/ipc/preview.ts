@@ -24,7 +24,6 @@ import { previewTemplates } from './previewTemplates';
 import { previewSpc } from './previewSpc';
 import { previewDecorrelate } from './previewDecorrelate';
 import { previewTools } from './previewTools';
-import { previewMusic } from './previewMusic';
 import { previewLicense } from './previewLicense';
 import { pearson } from '../lib/series';
 import { maskEmail } from '../lib/mask';
@@ -325,6 +324,25 @@ const previewMethodsOff = new Set<string>();
 let previewBudget: number | null = null;
 
 export const previewApi: Api = {
+  async aqpPlan(eventId) { gate(); return { eventId, allocated: 0, candidates: [] }; },
+  async aqpAllocate() { throw { kind: 'invalid', message: 'AQP tagging requires BRAIN' }; },
+  async spcRemote() { gate(); return { count: 0, results: [], form: { modelFamily: { choices: [] } } }; },
+  async spcSubmitLive() { throw { kind: 'invalid', message: 'SPC submission requires BRAIN' }; },
+  async spcWeightLive() { throw { kind: 'invalid', message: 'SPC weighting requires BRAIN' }; },
+  async activeCompetitions() {
+    gate();
+    const day = 86_400_000;
+    return [{
+      id: 'PREVIEW-COMPETITION', name: 'Alpha Research Competition',
+      startDate: new Date(Date.now() - day).toISOString(), endDate: new Date(Date.now() + 14 * day).toISOString(),
+      status: 'ACCEPTED', scoring: 'PERFORMANCE', submissions: false, teamBased: false,
+    }];
+  },
+  async competitionSubmit(competitionId, alphaId, confirm) {
+    gate();
+    if (competitionId !== 'PREVIEW-COMPETITION') throw { kind: 'invalid', message: 'Unknown competition' };
+    return race.submissionSubmit(alphaId, confirm);
+  },
   async appInfo() {
     return { version: '0.1.0', home: '(browser preview: nothing is stored)', preview: true };
   },
@@ -479,6 +497,11 @@ export const previewApi: Api = {
       (a) =>
         (!filter.kind || (a.kind ?? 'REGULAR') === filter.kind) &&
         (!filter.region || a.region === filter.region) &&
+        (filter.delay == null || a.delay === filter.delay) &&
+        (!filter.universe || a.universe === filter.universe) &&
+        (filter.minFitness == null || (a.is?.fitness ?? -Infinity) >= filter.minFitness) &&
+        (!filter.submittedFrom || !!a.dateSubmitted && a.dateSubmitted.slice(0, 10) >= filter.submittedFrom) &&
+        (!filter.submittedThrough || !!a.dateSubmitted && a.dateSubmitted.slice(0, 10) <= filter.submittedThrough) &&
         (!filter.status || a.status === filter.status) &&
         (filter.minSharpe == null || (a.is?.sharpe ?? -Infinity) >= filter.minSharpe) &&
         (!filter.codeContains || [a.code, a.selection, a.combo].some((c) => (c ?? '').includes(filter.codeContains ?? ''))) &&
@@ -714,10 +737,10 @@ export const previewApi: Api = {
     }
     return rows.sort((x, y) => Math.abs(y.rho) - Math.abs(x.rho)).slice(0, Math.max(1, Math.min(top, 100)));
   },
-  async catalogSearch(query, _scope, limit) {
+  async catalogSearch(query, _scope, limit, kind) {
     gate();
     const terms = query.toLowerCase().split(/\W+/).filter(Boolean);
-    return FIELDS.filter((f) => terms.every((t) => `${f.id} ${f.description}`.toLowerCase().includes(t))).slice(0, limit);
+    return FIELDS.filter((f) => (!kind || f.kind === kind) && terms.every((t) => `${f.id} ${f.description}`.toLowerCase().includes(t))).slice(0, limit);
   },
   async catalogOperators(scope) {
     gate();
@@ -792,13 +815,27 @@ export const previewApi: Api = {
   ...ledger.api,
   ...robust.api,
   ...previewAdvisor(gate),
+  async researchModels() { return []; },
+  async publicResearch() { throw { kind: 'ai', message: 'Public research needs a configured provider in the desktop app.' }; },
+  async readPublicPage() { throw { kind: 'web', message: 'Public page retrieval is available in the desktop app.' }; },
+  async communityDrafts(edit) {
+    gate();
+    const key = 'pw.preview.communityDrafts';
+    const drafts = JSON.parse(localStorage.getItem(key) ?? '[]') as Awaited<ReturnType<Api['communityDrafts']>>;
+    if (!edit) return drafts;
+    const next = drafts.filter((draft) => draft.id !== edit.id);
+    if (edit.type === 'save') next.unshift({ id: edit.id ?? crypto.randomUUID(), kind: edit.kind, title: edit.title, body: edit.body, updatedAt: Date.now() });
+    localStorage.setItem(key, JSON.stringify(next));
+    return next;
+  },
+  async openCommunity() { window.open('https://support.worldquantbrain.com/hc/en-us/community/topics', '_blank', 'noopener,noreferrer'); },
   ...previewAgentRuns(gate),
   ...previewIntel(gate, () => PREVIEW_ALPHAS.filter((a) => a.code).map((a) => ({ code: a.code ?? '', status: a.status ?? null, region: a.region ?? 'USA', delay: a.delay ?? 1 }))),
   ...previewTemplates(gate, race),
   ...previewSpc(gate),
+  async spcRunHistory() { gate(); return []; },
   ...previewDecorrelate(gate, () => PREVIEW_ALPHAS, race),
   ...previewTools(gate, () => PREVIEW_ALPHAS, previewTrials),
-  ...previewMusic(gate),
   ...previewWriteup(gate, () => PREVIEW_ALPHAS),
   ...previewLicense(),
 };
