@@ -3,9 +3,25 @@ import { Check, ChevronDown, Search, X } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { Button } from './Button';
 
-export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement> & { invalid?: boolean }>(({ className, invalid, ...props }, ref) => (
-  <input ref={ref} className={cn('ah ah-field', invalid && 'border-danger focus:border-danger focus:ring-danger/30', className)} aria-invalid={invalid || undefined} {...props} />
-));
+export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement> & { invalid?: boolean; preserveDraft?: boolean }>(
+  ({ className, invalid, preserveDraft, type, value, onChange, onBlur, ...props }, ref) => {
+    const [draft, setDraft] = useState<string>();
+    const keepDraft = value !== undefined && (type === 'number' || preserveDraft);
+    return (
+      <input ref={ref} className={cn('ah ah-field', invalid && 'border-danger focus:border-danger focus:ring-danger/30', className)}
+        aria-invalid={invalid || undefined} {...props} type={type} value={keepDraft ? draft ?? value : value}
+        onChange={(event) => {
+          if (keepDraft) setDraft(event.currentTarget.value);
+          if (!event.currentTarget.validity.badInput) onChange?.(event);
+        }}
+        onBlur={(event) => {
+          setDraft(undefined);
+          onBlur?.(event);
+        }}
+      />
+    );
+  },
+);
 Input.displayName = 'Input';
 
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement> & { invalid?: boolean }>(({ className, invalid, ...props }, ref) => (

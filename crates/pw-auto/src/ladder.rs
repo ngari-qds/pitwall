@@ -1682,6 +1682,8 @@ mod tests {
     fn the_field_rule_is_yours() {
         use pw_store::catalog::PoolField;
         let f = |users: Option<i64>, alphas: Option<i64>, value: Option<f64>| PoolField {
+            underutilized: None,
+            dataset_underutilized: None,
             id: "x".into(),
             kind: "MATRIX".into(),
             description: None,
@@ -1743,6 +1745,8 @@ mod tests {
         let mut fields = Vec::new();
         for (id, kind) in [("close", "MATRIX"), ("nws_vec", "VECTOR")] {
             fields.push(PoolField {
+                underutilized: None,
+                dataset_underutilized: None,
                 id: id.into(),
                 kind: kind.into(),
                 description: None,
@@ -1947,6 +1951,8 @@ mod tests {
             ("vwap", "MATRIX", "pv1", "pv", 4_000),
         ] {
             fields.push(PoolField {
+                underutilized: None,
+                dataset_underutilized: None,
                 id: id.into(),
                 kind: kind.into(),
                 description: None,

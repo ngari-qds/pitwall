@@ -240,7 +240,7 @@ export function Settings({ session }: { session: ActiveSession }) {
           ) : null}
           {section === 'updates' ? (
             <>
-              {heading('Updates', 'Check for a new Pitwall and install it in one click, on any operating system')}
+              {heading('Updates', 'Signed release channel')}
               <div className="grid items-start gap-2 xl:grid-cols-2"><Card flat className="p-3"><UpdatePanel version={info?.version} /></Card><Card flat className="p-3"><h3 className="text-sm font-semibold text-hi">Installed build</h3><p className="mt-1 font-data text-xs text-lo">{info?.version ?? 'Loading…'}</p></Card></div>
             </>
           ) : null}

@@ -23,7 +23,7 @@ export function LadderCampaignFields({
   return (
     <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
       <Field label="Fields" className="md:col-span-2" hint="Rung 0 runs each through every chosen operator">
-        <Input value={(c.spec.fields ?? []).join(', ')} onChange={(e) => onChange((x) => ((x.spec.fields = e.target.value.split(/[\s,]+/).map((f) => f.trim()).filter(Boolean)), x))} placeholder="close, fnd6_sales" />
+        <Input preserveDraft value={(c.spec.fields ?? []).join(', ')} onChange={(e) => onChange((x) => ((x.spec.fields = e.target.value.split(/[\s,]+/).map((f) => f.trim()).filter(Boolean)), x))} placeholder="close, fnd6_sales" />
       </Field>
       <Field label="Operators">
         <NativeSelect value={lad.operators} onChange={(e) => setLadder({ operators: e.target.value as OperatorChoice })}>
@@ -39,7 +39,7 @@ export function LadderCampaignFields({
         </NativeSelect>
       </Field>
       <Field label="Windows (days)" hint="Empty: one that suits each input's cadence">
-        <Input value={lad.windows.join(', ')} onChange={(e) => setLadder({ windows: e.target.value.split(/[\s,]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n <= 512) })} placeholder="by cadence" />
+        <Input preserveDraft value={lad.windows.join(', ')} onChange={(e) => setLadder({ windows: e.target.value.split(/[\s,]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n <= 512) })} placeholder="by cadence" />
       </Field>
       <Field label="Wrap the best" hint="Of each rung, into the next">
         <Input type="number" min={1} max={10} value={lad.topK} onChange={(e) => setLadder({ topK: Math.max(1, Math.min(10, Math.round(num(e.target.value, 3)))) })} />

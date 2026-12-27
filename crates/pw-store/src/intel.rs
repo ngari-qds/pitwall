@@ -205,6 +205,7 @@ pub struct DatasetCard {
     pub subcategory: Option<String>,
     pub scopes: u32,
     pub regions: Vec<String>,
+    pub underutilized_regions: Vec<String>,
     pub fields: u32,
     pub best_coverage: Option<f64>,
     pub value_score: Option<f64>,
@@ -225,6 +226,7 @@ pub struct DatasetField {
     pub description: Option<String>,
     /// Coverage per scope label, where it was fetched.
     pub coverage: BTreeMap<String, f64>,
+    pub underutilized_scopes: Vec<String>,
     pub user_count: Option<i64>,
     pub alpha_count: Option<i64>,
     pub usage: Usage,
@@ -800,7 +802,8 @@ impl Store {
                     MAX(a.pyramid_multiplier),
                     (SELECT COUNT(*) FROM datafield f WHERE f.dataset_id = d.id),
                     (SELECT COUNT(*) FROM datafield f WHERE f.dataset_id = d.id AND f.first_seen >= ?1
-                        AND EXISTS (SELECT 1 FROM catalog_change c WHERE c.kind = 'field_added' AND c.item_id = f.id))
+                        AND EXISTS (SELECT 1 FROM catalog_change c WHERE c.kind = 'field_added' AND c.item_id = f.id)),
+                    GROUP_CONCAT(DISTINCT CASE WHEN a.underutilized = 1 THEN a.region END)
              FROM dataset d LEFT JOIN dataset_availability a ON a.dataset_id = d.id
              GROUP BY d.id ORDER BY d.category, d.id",
         )?;
@@ -828,6 +831,9 @@ impl Store {
                     pyramid_multiplier: r.get(10)?,
                     fields: r.get(11)?,
                     new_fields: r.get(12)?,
+                    underutilized_regions: r.get::<_, Option<String>>(13)?
+                        .map(|regions| regions.split(',').map(str::to_owned).collect())
+                        .unwrap_or_default(),
                     used_by_me: 0,
                 })
             })?
@@ -910,31 +916,38 @@ impl Store {
                     user_count: r.get(4)?,
                     alpha_count: r.get(5)?,
                     coverage: BTreeMap::new(),
+                    underutilized_scopes: Vec::new(),
                 })
             })?
             .collect::<rusqlite::Result<_>>()?
         };
         {
             let mut stmt = conn.prepare(
-                "SELECT a.field_id, a.instrument_type, a.region, a.delay, a.universe, a.coverage
+                "SELECT a.field_id, a.instrument_type, a.region, a.delay, a.universe, a.coverage, a.underutilized
                  FROM datafield_availability a JOIN datafield f ON f.id = a.field_id
-                 WHERE f.dataset_id = ?1 AND a.coverage IS NOT NULL",
+                 WHERE f.dataset_id = ?1 AND (a.coverage IS NOT NULL OR a.underutilized = 1)",
             )?;
-            let rows: Vec<(String, String, String, u8, String, f64)> = stmt
+            let rows = stmt
                 .query_map([id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+                        r.get::<_, u8>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<f64>>(5)?,
+                        r.get::<_, Option<bool>>(6)?))
                 })?
-                .collect::<rusqlite::Result<_>>()?;
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             let index: HashMap<String, usize> = fields
                 .iter()
                 .enumerate()
                 .map(|(i, f)| (f.id.clone(), i))
                 .collect();
-            for (fid, it, region, delay, universe, cov) in rows {
+            for (fid, it, region, delay, universe, cov, underutilized) in rows {
                 if let Some(&i) = index.get(&fid) {
-                    fields[i]
-                        .coverage
-                        .insert(ScopeKey::new(&it, &region, delay, &universe).label(), cov);
+                    let label = ScopeKey::new(&it, &region, delay, &universe).label();
+                    if underutilized == Some(true) {
+                        fields[i].underutilized_scopes.push(label.clone());
+                    }
+                    if let Some(cov) = cov {
+                        fields[i].coverage.insert(label, cov);
+                    }
                 }
             }
         }

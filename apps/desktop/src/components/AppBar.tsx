@@ -74,7 +74,7 @@ export function SessionPill({ session }: { session: ActiveSession }) {
  */
 export function AppBar({ screen, onNavigate, onSearch, session, quota, preview, collapsed }: { screen: Screen; onNavigate: (s: Screen) => void; onSearch: () => void; session: ActiveSession; quota: HomeSummary['quota'] | undefined; preview: boolean; collapsed: boolean }) {
   return (
-    <aside className={cn('ah flex h-full shrink-0 flex-col border-r border-white/10 bg-chrome text-white', collapsed ? 'w-12' : 'w-48 lg:w-52')} aria-label="Pitwall">
+    <aside className={cn('ah flex h-full shrink-0 flex-col border-r border-white/10 bg-chrome text-white', collapsed ? 'w-12' : 'w-52 lg:w-56')} aria-label="Pitwall">
       <div className={cn('flex h-12 shrink-0 items-center gap-2 border-b border-white/10', collapsed ? 'justify-center px-2' : 'px-3')}>
         <Logo className="h-6 w-6 shrink-0" />
         {!collapsed ? <span className="font-display text-lg font-extrabold uppercase tracking-wider">Pitwall</span> : null}
@@ -98,7 +98,7 @@ export function AppBar({ screen, onNavigate, onSearch, session, quota, preview, 
           const divider = index > 0 && ['missions', 'workbench', 'portfolio', 'settings'].includes(id);
           return <div key={id} className={cn('grid', divider && 'mt-1 border-t border-white/10 pt-1')}><button type="button" onClick={() => onNavigate(id)} aria-label={label}
             aria-current={active ? 'page' : undefined} title={label}
-            className={cn('ah-focus-ring flex items-center gap-2.5 rounded-sm border-l-2 py-1.5 text-left text-[13px] font-semibold transition-colors',
+            className={cn('ah-focus-ring flex items-center gap-2.5 rounded-sm border-l-2 py-2 text-left text-[13px] font-semibold transition-colors [@media(min-height:850px)]:py-2.5',
               collapsed ? 'justify-center' : 'px-2.5', active ? 'border-accent bg-white/10 text-white' : 'border-transparent text-white/70 hover:bg-white/5 hover:text-white')}>
             <Icon className={cn('h-4 w-4 shrink-0', active ? 'text-accent' : 'text-white/60')} aria-hidden="true" />
             {!collapsed ? <span className="truncate">{label}</span> : null}

@@ -1,4 +1,3 @@
-import { underusedDatasetIds } from '../../components/DataPicker';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { Badge, Button, Callout, Card, Checkbox, Field, Input, StepNav, Stepper, Textarea, cn, useStep, type Step } from '@pitwall/ui';
@@ -122,7 +121,9 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
   const [maxUsers, setMaxUsers] = useRemembered<string>(`${remember}.maxUsers`, '');
   const [maxAlphas, setMaxAlphas] = useRemembered<string>(`${remember}.maxAlphas`, '');
   const [sampledIds, setSampledIds] = useRemembered<string[]>(`${remember}.sampledIds`, []);
-  const [underused, setUnderused] = useState(false);
+  const [underutilizedDatasets, setUnderutilizedDatasets] = useState(false);
+  const [underutilizedFields, setUnderutilizedFields] = useState(false);
+  const [category, setCategory] = useState('');
   const [kindFilter, setKindFilter] = useState('');
   const [fieldPage, setFieldPage] = useState(0);
   const [sampleN, setSampleN] = useRemembered<string>(`${remember}.sampleN`, '20');
@@ -133,8 +134,10 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
   const [typed, setTyped] = useState('');
   const key = scope ? `${scope.instrumentType}|${scope.region}|${scope.delay}|${scope.universe}` : '';
   const datasets = catalog?.key === key ? catalog.datasets : null;
-  const eligibleDatasets = useMemo(() => underused && datasets ? underusedDatasetIds(datasets) : [], [underused, datasets]);
-  const selectedDataset = dataset && datasets?.some((row) => row.id === dataset) && (!underused || eligibleDatasets.includes(dataset)) ? dataset : '';
+  const eligibleDatasets = useMemo(() => (datasets ?? []).filter((row) =>
+    (!underutilizedDatasets || row.underutilized === true) &&
+    (!category || (row.category ?? 'other') === category)), [underutilizedDatasets, datasets, category]);
+  const selectedDataset = eligibleDatasets.some((row) => row.id === dataset) ? dataset : '';
   // Matrix and vector both offered (the Ladder): each field's type can be corrected here, and a
   // whole dataset's, when BRAIN's listing has it wrong.
   const typed2 = kinds.includes('MATRIX') && kinds.includes('VECTOR');
@@ -145,7 +148,7 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
   // no users or alphas yet surface with fresh counts, then reload the list.
   async function refresh() {
     if (!scope || !datasets?.length) return;
-    const ids = selectedDataset ? [selectedDataset] : underused ? eligibleDatasets : datasets.map((d) => d.id);
+    const ids = selectedDataset ? [selectedDataset] : eligibleDatasets.map((d) => d.id);
     if (!ids.length) return;
     setRefreshing(true);
     try {
@@ -169,13 +172,13 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
   useEffect(() => {
     if (!scope || !datasets?.length) return setFields(datasets ? [] : null);
     let active = true;
-    const ids = selectedDataset ? [selectedDataset] : eligibleDatasets;
-    if (underused && !ids.length) return setFields([]);
+    const ids = selectedDataset ? [selectedDataset] : underutilizedDatasets || category ? eligibleDatasets.map((d) => d.id) : [];
+    if ((underutilizedDatasets || category) && !ids.length) return setFields([]);
     setFields(null);
     api.scopeFields(scope, ids).then((rows) => { if (active) setFields(rows); })
       .catch(() => { if (active) setFields([]); });
     return () => { active = false; };
-  }, [key, selectedDataset, datasets, corrected, eligibleDatasets, underused]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, selectedDataset, datasets, corrected, eligibleDatasets, underutilizedDatasets, category]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (typed2) api.fieldKinds().then(setCorrections).catch(() => setCorrections([]));
   }, [typed2, corrected]);
@@ -199,11 +202,12 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
   const uncrowded = (f: ScopeField) =>
     (capUsers == null || !Number.isFinite(capUsers) || (f.userCount ?? 0) <= capUsers) &&
     (capAlphas == null || !Number.isFinite(capAlphas) || (f.alphaCount ?? 0) <= capAlphas);
-  const ofKind = (fields ?? []).filter((f) => kinds.includes(f.kind.toUpperCase()));
+  const availableFields = (fields ?? []).filter((f) => !underutilizedFields || f.underutilized === true);
+  const ofKind = availableFields.filter((f) => kinds.includes(f.kind.toUpperCase()));
   const passing = only ? ofKind.filter(only.test) : ofKind;
   const valuedList = passing.filter(valued);
   const matrix = valuedList.filter(uncrowded);
-  const others = (fields ?? []).length - ofKind.length;
+  const others = availableFields.length - ofKind.length;
   const excluded = ofKind.length - passing.length;
   const belowValue = passing.length - valuedList.length;
   const tooCrowded = valuedList.length - matrix.length;
@@ -212,8 +216,9 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
   const sampled = new Set(allowSample ? sampledIds : []);
   const manualFields = value.filter((id) => !sampled.has(id));
   const sampleCount = value.length - manualFields.length;
+  const displayedSelection = sampleCount < 3 ? value : manualFields;
   const typedMatches = kindFilter && kinds.includes(kindFilter) ? matches.filter((field) => field.kind.toUpperCase() === kindFilter) : matches;
-  const visible = typedMatches.filter((field) => !sampled.has(field.id) || !value.includes(field.id));
+  const visible = typedMatches.filter((field) => sampleCount < 3 || !sampled.has(field.id) || !value.includes(field.id));
   const pageSize = 18;
   const page = Math.min(fieldPage, Math.max(0, Math.ceil(visible.length / pageSize) - 1));
   const shown = visible.slice(page * pageSize, (page + 1) * pageSize);
@@ -230,22 +235,31 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
   return (
     <div className={cn('flex min-w-0 flex-col gap-2', natural ? 'shrink-0' : 'min-h-0 flex-1')}>
       <div className="flex flex-wrap items-center gap-1.5">
-        {manualFields.length ? manualFields.slice(0, 12).map((f) => (
+        {displayedSelection.length ? displayedSelection.slice(0, 12).map((f) => (
           <button key={f} type="button" className="ah-focus-ring inline-flex items-center gap-1 border border-border bg-s2 px-2 py-0.5 font-data text-[11px] text-hi" onClick={() => toggle(f)} title="Remove">
             {f} <X className="h-3 w-3" aria-hidden="true" />
           </button>
         )) : value.length ? <Button size="sm" variant="ghost" onClick={() => onChange([])}>Clear selection</Button> : <span className="text-xs text-lo">No fields chosen yet.</span>}
-        {manualFields.length > 12 ? <span className="text-xs text-lo">+{manualFields.length - 12} selected</span> : null}
+        {displayedSelection.length > 12 ? <span className="text-xs text-lo">+{displayedSelection.length - 12} selected</span> : null}
         {sampleCount ? <span className="text-xs text-lo">{sampleCount} sampled <button type="button" className="underline" onClick={() => { setSampledIds([]); onChange(manualFields); }}>Clear sample</button></span> : null}
         <span className="ml-auto font-data text-[11px] text-lo">{value.length}{unbounded ? ' chosen' : `/${MAX_FIELDS}`}</span>
       </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <select aria-label="Dataset category" className="h-8 border border-border bg-s1 px-2 text-xs text-hi" value={category} onChange={(event) => { setCategory(event.target.value); setFieldPage(0); }}>
+          <option value="">All categories</option>
+          {[...new Set((datasets ?? []).map((row) => row.category ?? 'other'))].sort().map((value) => <option key={value}>{value}</option>)}
+        </select>
+        <Checkbox className="min-h-0 gap-1.5 text-xs" label="Underutilized datasets" checked={underutilizedDatasets} onChange={(event) => { setUnderutilizedDatasets(event.target.checked); setFieldPage(0); }} />
+        <Checkbox className="min-h-0 gap-1.5 text-xs" label="Underutilized fields" checked={underutilizedFields} onChange={(event) => { setUnderutilizedFields(event.target.checked); setFieldPage(0); }} />
+      </div>
+      {underutilizedDatasets && datasets && !datasets.some((row) => row.underutilized != null) ? <p className="text-xs text-gold-ink">Sync this scope’s datasets in Data to load BRAIN’s Underutilized labels.</p> : null}
+      {underutilizedFields && fields?.length && !fields.some((row) => row.underutilized != null) ? <p className="text-xs text-gold-ink">Refresh the dataset’s fields to load labels for this exact scope.</p> : null}
       <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div className="flex min-w-0 gap-1">
           <select aria-label="Dataset" className="ah-focus-ring h-8 min-w-0 flex-1 border border-border bg-s1 px-2 text-xs text-hi" value={selectedDataset} onChange={(e) => { setDataset(e.target.value); setFieldPage(0); }} disabled={!datasets?.length}>
-            <option value="">{underused ? `Underused datasets (${eligibleDatasets.length})` : datasets?.length ? `Every dataset (${datasets.length})` : 'No synced datasets'}</option>
-            {(datasets ?? []).filter((d) => !underused || eligibleDatasets.includes(d.id)).map((d) => <option key={d.id} value={d.id}>{d.id}{d.name ? ` · ${d.name}` : ''}{d.category ? ` · ${d.category}` : ''}{d.valueScore != null ? ` · value ${d.valueScore.toFixed(1)}` : ''}</option>)}
+            <option value="">{eligibleDatasets.length ? `Matching datasets (${eligibleDatasets.length})` : 'No matching datasets'}</option>
+            {eligibleDatasets.map((d) => <option key={d.id} value={d.id}>{d.id}{d.name ? ` · ${d.name}` : ''}{d.category ? ` · ${d.category}` : ''}{d.valueScore != null ? ` · value ${d.valueScore.toFixed(1)}` : ''}</option>)}
           </select>
-          <Button size="sm" variant={underused ? 'accent' : 'outline'} aria-pressed={underused} title="Browse and sample datasets in the top quarter by BRAIN Value Score. When scores are sparse, use the lowest quarter by reported users. Existing selections are kept." onClick={() => { setUnderused(!underused); setFieldPage(0); }}>Underused</Button>
           <Button size="sm" variant="ghost" className="h-8 shrink-0 px-2" disabled={!scope || !datasets?.length || refreshing} loading={refreshing} onClick={refresh} title="Re-sync this dataset's fields from BRAIN (every dataset when none is chosen), so fields with no users or alphas yet appear with fresh counts" aria-label="Refresh dataset fields from BRAIN">
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>

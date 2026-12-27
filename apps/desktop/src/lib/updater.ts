@@ -6,6 +6,7 @@
  * instead of throwing. The Tauri plugins are imported lazily so the preview bundle never loads them.
  */
 import { inTauri } from '../ipc';
+import { isEnabled } from './features';
 
 export type UpdateCheck =
   | { available: true; version: string; notes: string; date: string | null }
@@ -13,6 +14,8 @@ export type UpdateCheck =
 
 /** The update found by the last successful check, kept so Install uses the very build Check found. */
 let pending: import('@tauri-apps/plugin-updater').Update | null = null;
+let checking: Promise<UpdateCheck> | null = null;
+let lastCheck: { result: UpdateCheck; at: number } | null = null;
 
 /** This system's name, for messages. */
 function platformName(): string {
@@ -25,8 +28,22 @@ export function updatesSupported(): boolean {
   return inTauri;
 }
 
+export function updateInstallSupported(): boolean {
+  return inTauri && !isEnabled('owner');
+}
+
 /** Looks for a newer release. Returns what was found, or why nothing could be checked. */
-export async function checkForUpdate(): Promise<UpdateCheck> {
+export function checkForUpdate(force = false): Promise<UpdateCheck> {
+  if (checking) return checking;
+  if (!force && lastCheck && Date.now() - lastCheck.at < 60_000) return Promise.resolve(lastCheck.result);
+  checking = checkRelease().then((result) => {
+    lastCheck = { result, at: Date.now() };
+    return result;
+  }).finally(() => { checking = null; });
+  return checking;
+}
+
+async function checkRelease(): Promise<UpdateCheck> {
   if (!inTauri) return { available: false, reason: 'Updates run in the installed app, not the browser preview.' };
   const { check } = await import('@tauri-apps/plugin-updater');
   let found: Awaited<ReturnType<typeof check>>;
@@ -42,7 +59,7 @@ export async function checkForUpdate(): Promise<UpdateCheck> {
     // An unsigned build (no public key yet) or an endpoint that has no release reads as a config
     // gap, not a failure the user caused.
     if (/pubkey|public key|signature|no such|not found|404/i.test(msg)) {
-      throw new Error('This build has no update channel configured yet.');
+      return { available: false, reason: 'The signed release feed is temporarily unavailable.' };
     }
     throw new Error(msg);
   }
@@ -57,7 +74,7 @@ export async function checkForUpdate(): Promise<UpdateCheck> {
  * success — the app restarts.
  */
 export async function installPending(onProgress?: (fraction: number | null) => void): Promise<void> {
-  if (!inTauri) throw new Error('Updates run in the installed app only.');
+  if (!updateInstallSupported()) throw new Error('This build uses manual installation.');
   if (!pending) throw new Error('Check for an update first.');
   let total = 0;
   let got = 0;

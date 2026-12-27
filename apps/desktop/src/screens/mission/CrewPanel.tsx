@@ -156,7 +156,7 @@ function Providers({ ai, draft, busy, run, save }: { ai: AiOverview; draft: AiSe
   return (
     <div className="grid min-w-0 gap-2">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border border-border bg-s1 p-2">
-        <p className="text-xs text-md">Provider keys are stored in the OS credential store.</p>
+        <p className="text-xs text-md">Add a provider, store its key, then list its text models. Choose models with web search in Research or SPC.</p>
         <Button size="sm" variant="outline" onClick={() => setAdding(true)}><Plus className="h-3.5 w-3.5" /> Add provider</Button>
       </div>
       <div className={cn('grid min-w-0 items-start gap-2', ai.providers.length > 1 && 'lg:grid-cols-2')}>
@@ -287,7 +287,7 @@ function ProviderCard({ p, fresh, draft, busy, run, save, aggregator }: { p: Pro
         )}
         <div className="flex flex-wrap items-center gap-2">
           {!p.default ? <Button size="sm" variant="outline" disabled={busy} onClick={() => save({ ...draft, provider: id, deepModel: p.config.deepModel ?? null, fastModel: p.config.fastModel ?? null }, `${id} is the default: the roles without a provider of their own use it`)}>Make default</Button> : null}
-          <Button size="sm" variant="ghost" disabled={busy || !ready} onClick={() => api.aiModels(id).then(setModels).catch((e) => toast.error(errorMessage(e)))}>List models</Button>
+          <Button size="sm" variant="ghost" disabled={busy || !ready} onClick={() => api.aiModels(id).then((list) => { setModels(list); if (!list.length) toast.error('This provider listed no text models for the stored key.'); }).catch((e) => toast.error(errorMessage(e)))}>List text models</Button>
           {models?.length ? (
             <NativeSelect className="min-h-8 min-w-0 max-w-full flex-1 py-0 text-xs" value={testModel} onChange={(e) => setTestModel(e.target.value)} aria-label={`Model to test on ${id}`}>
               <option value="">{p.default ? 'the deep model' : 'the one Pitwall would pick'}</option>
@@ -480,7 +480,7 @@ function Charters({ ai, busy, run }: { ai: AiOverview; busy: boolean; run: Run }
               <Input value={edit.stopWhen} onChange={(e) => setEdit({ ...edit, stopWhen: e.target.value })} />
             </Field>
             <Field label="Hands work to" hint="Comma-separated roles">
-              <Input value={edit.handsOffTo.join(', ')} onChange={(e) => setEdit({ ...edit, handsOffTo: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })} />
+              <Input preserveDraft value={edit.handsOffTo.join(', ')} onChange={(e) => setEdit({ ...edit, handsOffTo: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })} />
             </Field>
             <Field label="Tokens per run">
               <Input type="number" min={1000} step={1000} value={edit.budgetTokens} onChange={(e) => setEdit({ ...edit, budgetTokens: Math.max(1000, Number(e.target.value) || 1000) })} />

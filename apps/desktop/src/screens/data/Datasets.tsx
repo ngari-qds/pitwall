@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
-import { Badge, Button, Card, EmptyState, Input, NativeSelect, Skeleton, Tabs, cn } from '@pitwall/ui';
+import { Badge, Button, Card, Checkbox, EmptyState, Input, NativeSelect, Skeleton, Tabs, cn } from '@pitwall/ui';
 import { FlaskConical, GitBranch, History, ListTree, RefreshCw, Search, Wand2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api, errorMessage, type CatalogChange, type CatalogScope, type DatasetCard, type DatasetPage, type DatasetProbePlan, type FieldCadence, type FieldKindOfData, type FieldProfileView, type FreeFieldReport } from '../../ipc';
@@ -38,6 +38,7 @@ export const CHANGE_TONE: Record<CatalogChange['kind'], 'success' | 'danger' | '
 
 function DatasetList({ cards, selected, onSelect }: { cards: DatasetCard[]; selected: string | null; onSelect: (id: string) => void }) {
   const [query, setQuery] = useState('');
+  const [underutilized, setUnderutilized] = useState(false);
   const [datasetPage, setDatasetPage] = useState(0);
   const [category, setCategory] = useRemembered<string>('data.datasets.category', '');
   const [sort, setSort] = useRemembered<Sort>('data.datasets.sort', 'crowding');
@@ -46,6 +47,7 @@ function DatasetList({ cards, selected, onSelect }: { cards: DatasetCard[]; sele
   const categories = useMemo(() => [...new Set(cards.map((c) => c.category ?? 'other'))].sort(), [cards]);
   const q = query.trim().toLowerCase();
   const shown = cards
+    .filter((c) => !underutilized || Boolean(c.underutilizedRegions?.length))
     .filter((c) => (!category || (c.category ?? 'other') === category) && (!q || `${c.id} ${c.name ?? ''} ${c.subcategory ?? ''}`.toLowerCase().includes(q)))
     .filter((c) => least == null || !Number.isFinite(least) || (c.valueScore != null && c.valueScore >= least))
     .sort((a, b) => {
@@ -69,6 +71,7 @@ function DatasetList({ cards, selected, onSelect }: { cards: DatasetCard[]; sele
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-lo" aria-hidden="true" />
         <Input className="pl-9" value={query} onChange={(e) => { setQuery(e.target.value); setDatasetPage(0); }} placeholder="Search datasets" aria-label="Search datasets" />
       </div>
+      <Checkbox className="min-h-0 text-xs" label="Underutilized datasets" checked={underutilized} onChange={(event) => { setUnderutilized(event.target.checked); setDatasetPage(0); }} />
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_5rem] gap-2">
         <NativeSelect value={category} onChange={(e) => { setCategory(e.target.value); setDatasetPage(0); }} aria-label="Category">
           <option value="">Every category</option>
@@ -98,6 +101,7 @@ function DatasetList({ cards, selected, onSelect }: { cards: DatasetCard[]; sele
                 </span>
                 <span className="flex shrink-0 flex-wrap justify-end gap-1">
                   <Badge variant="neutral">{c.category ?? 'other'}</Badge>
+                  {c.underutilizedRegions?.length ? <Badge variant="accent">Underutilized</Badge> : null}
                   {c.newFields ? <Badge variant="gold">{c.newFields} new</Badge> : null}
                 </span>
               </span>
@@ -168,6 +172,7 @@ function ReadsAs({ p, onSet }: { p: FieldProfileView | undefined; onSet: (kind: 
 
 function FieldsTable({ page, scope }: { page: DatasetPage; scope: string }) {
   const [query, setQuery] = useState('');
+  const [underutilized, setUnderutilized] = useState(false);
   const [fieldPage, setFieldPage] = useState(0);
   const [fieldType, setFieldType] = useState('');
   const [mine, setMine] = useState<'all' | 'mine' | 'unused'>('all');
@@ -200,7 +205,7 @@ function FieldsTable({ page, scope }: { page: DatasetPage; scope: string }) {
     }
   };
   const q = query.trim().toLowerCase();
-  const rows = page.fields.filter((f) => (!fieldType || f.kind.toUpperCase() === fieldType) && (!q || `${f.id} ${f.description ?? ''}`.toLowerCase().includes(q)) && (mine === 'all' || (mine === 'mine' ? f.usage.alphas > 0 : f.usage.alphas === 0)));
+  const rows = page.fields.filter((f) => (!underutilized || f.underutilizedScopes?.includes(scope)) && (!fieldType || f.kind.toUpperCase() === fieldType) && (!q || `${f.id} ${f.description ?? ''}`.toLowerCase().includes(q)) && (mine === 'all' || (mine === 'mine' ? f.usage.alphas > 0 : f.usage.alphas === 0)));
   const shownPage = Math.min(fieldPage, Math.max(0, Math.ceil(rows.length / 12) - 1));
   return (
     <div className="grid gap-2">
@@ -209,6 +214,7 @@ function FieldsTable({ page, scope }: { page: DatasetPage; scope: string }) {
         <NativeSelect className="w-auto" aria-label="Field type" value={fieldType} onChange={(e) => { setFieldType(e.target.value); setFieldPage(0); }}>
           <option value="">All types</option><option value="MATRIX">Matrix</option><option value="VECTOR">Vector</option><option value="GROUP">Group</option>
         </NativeSelect>
+        <Checkbox className="min-h-0 text-xs" label="Underutilized fields" checked={underutilized} onChange={(event) => { setUnderutilized(event.target.checked); setFieldPage(0); }} />
         <div className="flex gap-1" role="radiogroup" aria-label="Your use">
           {(['all', 'mine', 'unused'] as const).map((m) => (
             <button key={m} type="button" role="radio" aria-checked={mine === m} onClick={() => { setMine(m); setFieldPage(0); }} className={cn('ah-focus-ring border px-2 py-1 font-body text-[10px] font-semibold uppercase tracking-widest', mine === m ? 'border-accent bg-accent/10 text-accent-ink' : 'border-border text-lo hover:border-border-hi')}>
@@ -245,6 +251,7 @@ function FieldsTable({ page, scope }: { page: DatasetPage; scope: string }) {
                       <span className="block break-all font-data text-xs text-hi">{f.id}</span>
                       {f.description ? <span className="block break-words text-[11px] text-lo">{f.description}</span> : null}
                       <span className="font-data text-[10px] text-lo">{f.kind}</span>
+                      {f.underutilizedScopes?.includes(scope) ? <Badge className="ml-1" variant="accent">Underutilized</Badge> : null}
                     </td>
                     <td className="px-2 py-2">
                       <ReadsAs p={profiles.get(f.id)} onSet={(k, c) => setProfile(f.id, k, c)} />

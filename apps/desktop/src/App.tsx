@@ -16,7 +16,7 @@ import { Queue } from './screens/Queue';
 import { useSession } from './lib/useSession';
 import { useRemembered } from './lib/useRemembered';
 import { ScreenActive } from './lib/screenActive';
-import { checkForUpdate, updatesSupported } from './lib/updater';
+import { checkForUpdate, updateInstallSupported, updatesSupported } from './lib/updater';
 import { setResearchMode } from './lib/researchMode';
 import { FloatingView } from './components/FloatingView';
 import { floatingWindowId } from './lib/floatingWindow';
@@ -28,6 +28,7 @@ const Settings = lazy(() => import('./screens/Settings').then((module) => ({ def
 const MissionControl = lazy(() => import('./screens/MissionControl').then((module) => ({ default: module.MissionControl })));
 const Portfolio = lazy(() => import('./screens/Portfolio').then((module) => ({ default: module.Portfolio })));
 const Research = lazy(() => import('./screens/Research').then((module) => ({ default: module.Research })));
+const ResearchRoadmap = lazy(() => import('./components/ResearchRoadmap').then((module) => ({ default: module.ResearchRoadmap })));
 
 export function App() {
   const session = useSession();
@@ -127,6 +128,18 @@ function Shell({ session, preview, collapsed }: { session: Extract<SessionState,
     setVisited((v) => (v.has(screen) ? v : new Set(v).add(screen)));
   }, [screen]);
   const [palette, setPalette] = useState(false);
+  const [roadmapSeen, setRoadmapSeen] = useRemembered('roadmap.seen', false);
+  const [roadmapRequested, setRoadmapRequested] = useState(false);
+  useEffect(() => {
+    const search = () => setPalette(true);
+    const guide = () => setRoadmapRequested(true);
+    window.addEventListener('pw:command-palette', search);
+    window.addEventListener('pw:roadmap', guide);
+    return () => {
+      window.removeEventListener('pw:command-palette', search);
+      window.removeEventListener('pw:roadmap', guide);
+    };
+  }, []);
   const [summary, setSummary] = useState<HomeSummary>();
   const [error, setError] = useState<string | null>(null);
 
@@ -174,7 +187,7 @@ function Shell({ session, preview, collapsed }: { session: Extract<SessionState,
                   window.dispatchEvent(new CustomEvent('pw:settings-section', { detail: 'updates' }));
                 }}
               >
-                Update
+                {updateInstallSupported() ? 'Update' : 'Details'}
               </button>
             </span>
           ),
@@ -222,6 +235,9 @@ function Shell({ session, preview, collapsed }: { session: Extract<SessionState,
     <div className="flex h-full">
       <AppBar screen={screen} onNavigate={setScreen} onSearch={() => setPalette(true)} session={session} quota={summary?.quota} preview={preview} collapsed={collapsed} />
       <CommandPalette open={palette} onClose={() => setPalette(false)} onNavigate={setScreen} />
+      {(!roadmapSeen || roadmapRequested) && !palette ? <Suspense fallback={null}>
+        <ResearchRoadmap onNavigate={setScreen} onClose={() => { setRoadmapSeen(true); setRoadmapRequested(false); }} />
+      </Suspense> : null}
       <div className="relative min-w-0 flex-1 bg-base">
       <Backdrop />
       <main className="pw-terminal relative h-full overflow-y-auto overflow-x-hidden">

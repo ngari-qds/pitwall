@@ -110,6 +110,8 @@ pub struct DatasetRow {
     pub field_count: Option<i64>,
     pub themes: Vec<Value>,
     pub pyramid_multiplier: Option<f64>,
+    #[serde(default)]
+    pub underutilized: Option<bool>,
 }
 
 impl DatasetRow {
@@ -132,6 +134,7 @@ impl DatasetRow {
                 .cloned()
                 .unwrap_or_default(),
             pyramid_multiplier: num(v, "pyramidMultiplier"),
+            underutilized: v.get("underutilized").and_then(Value::as_bool),
         })
     }
 }
@@ -148,6 +151,8 @@ pub struct FieldRow {
     pub date_coverage: Option<f64>,
     pub user_count: Option<i64>,
     pub alpha_count: Option<i64>,
+    #[serde(default)]
+    pub underutilized: Option<bool>,
 }
 
 /// A field's type in a query over `datafield f` joined to its scope's `datafield_availability a`:
@@ -304,6 +309,7 @@ impl FieldRow {
             date_coverage: num(v, "dateCoverage"),
             user_count: int(v, "userCount"),
             alpha_count: int(v, "alphaCount"),
+            underutilized: v.get("underutilized").and_then(Value::as_bool),
         })
     }
 }
@@ -361,6 +367,8 @@ pub struct PoolField {
     /// BRAIN's value score of the field's dataset in this scope (BRAIN scores datasets, not fields).
     #[serde(default)]
     pub value_score: Option<f64>,
+    pub underutilized: Option<bool>,
+    pub dataset_underutilized: Option<bool>,
 }
 
 /// A field in a scope, as the field finder weighs it.
@@ -427,6 +435,7 @@ pub struct PoolDataset {
     pub alpha_count: Option<i64>,
     pub field_count: Option<i64>,
     pub pyramid_multiplier: Option<f64>,
+    pub underutilized: Option<bool>,
 }
 
 fn text(v: &Value, k: &str) -> Option<String> {
@@ -732,13 +741,14 @@ impl Store {
                 tx.execute(
                     "INSERT INTO dataset_availability (dataset_id, instrument_type, region, delay, universe,
                         coverage, value_score, user_count, alpha_count, field_count, themes_json,
-                        pyramid_multiplier, fetched_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                        pyramid_multiplier, fetched_at, underutilized)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                      ON CONFLICT (dataset_id, instrument_type, region, delay, universe) DO UPDATE SET
                         coverage = excluded.coverage, value_score = excluded.value_score,
                         user_count = excluded.user_count, alpha_count = excluded.alpha_count,
                         field_count = excluded.field_count, themes_json = excluded.themes_json,
-                        pyramid_multiplier = excluded.pyramid_multiplier, fetched_at = excluded.fetched_at",
+                        pyramid_multiplier = excluded.pyramid_multiplier, fetched_at = excluded.fetched_at,
+                        underutilized = excluded.underutilized",
                     params![
                         d.id,
                         scope.instrument_type,
@@ -752,7 +762,8 @@ impl Store {
                         d.field_count,
                         to_json(&d.themes)?,
                         d.pyramid_multiplier,
-                        now
+                        now,
+                        d.underutilized
                     ],
                 )?;
             }
@@ -777,12 +788,13 @@ impl Store {
                 )?;
                 let mut available = tx.prepare_cached(
                     "INSERT INTO datafield_availability (field_id, instrument_type, region, delay, universe,
-                        coverage, date_coverage, user_count, alpha_count, fetched_at, type)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                        coverage, date_coverage, user_count, alpha_count, fetched_at, type, underutilized)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                      ON CONFLICT (field_id, instrument_type, region, delay, universe) DO UPDATE SET
                         coverage = excluded.coverage, date_coverage = excluded.date_coverage,
                         user_count = excluded.user_count, alpha_count = excluded.alpha_count,
-                        fetched_at = excluded.fetched_at, inferred_from = NULL, type = excluded.type",
+                        fetched_at = excluded.fetched_at, inferred_from = NULL, type = excluded.type,
+                        underutilized = excluded.underutilized",
                 )?;
                 for f in chunk.iter() {
                     field.execute(params![f.id, f.dataset_id, f.kind, f.description, now])?;
@@ -797,7 +809,8 @@ impl Store {
                         f.user_count,
                         f.alpha_count,
                         now,
-                        f.kind
+                        f.kind,
+                        f.underutilized
                     ])?;
                 }
                 if i == last {
@@ -997,7 +1010,7 @@ impl Store {
         let datasets_json = to_json(datasets)?;
         let mut stmt = conn.prepare(&format!(
             "SELECT f.id, {KIND_IN_SCOPE}, f.dataset_id, d.category, a.coverage, a.user_count, a.alpha_count, f.description,
-                    da.value_score
+                    da.value_score, a.underutilized, da.underutilized
              FROM datafield f
              JOIN datafield_availability a ON a.field_id = f.id
              LEFT JOIN dataset d ON d.id = f.dataset_id
@@ -1022,6 +1035,8 @@ impl Store {
                         user_count: r.get(5)?,
                         alpha_count: r.get(6)?,
                         value_score: r.get(8)?,
+                        underutilized: r.get(9)?,
+                        dataset_underutilized: r.get(10)?,
                     })
                 },
             )?
@@ -1174,7 +1189,7 @@ impl Store {
         let conn = self.read();
         let mut stmt = conn.prepare(
             "SELECT d.id, d.name, d.category, a.coverage, a.value_score, a.user_count, a.alpha_count, a.field_count,
-                    a.pyramid_multiplier
+                    a.pyramid_multiplier, a.underutilized
              FROM dataset d
              JOIN dataset_availability a ON a.dataset_id = d.id
              WHERE a.instrument_type = ?1 AND a.region = ?2 AND a.delay = ?3 AND a.universe = ?4
@@ -1194,6 +1209,7 @@ impl Store {
                         alpha_count: r.get(6)?,
                         field_count: r.get(7)?,
                         pyramid_multiplier: r.get(8)?,
+                        underutilized: r.get(9)?,
                     })
                 },
             )?

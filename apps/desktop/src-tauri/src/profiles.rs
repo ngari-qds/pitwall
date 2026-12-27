@@ -43,6 +43,8 @@ fn dataset_fields(page: &pw_store::intel::DatasetPage) -> Vec<PoolField> {
     page.fields
         .iter()
         .map(|f| PoolField {
+            underutilized: None,
+            dataset_underutilized: None,
             id: f.id.clone(),
             kind: f.kind.clone(),
             description: f.description.clone(),

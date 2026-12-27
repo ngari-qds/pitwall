@@ -33,6 +33,31 @@ type Workspace = 'api' | 'ai' | 'requests';
 const destination = (name: string | null): Workspace | null => name === 'api' || name === 'ai' ? name : name === 'jobs' || name === 'requests' ? 'requests' : null;
 const LIVE = new Set(['queued', 'running', 'paused', 'waiting']);
 
+type JobScope = { instrumentType?: string; region?: string; delay?: number; universe?: string; status?: string };
+function scopeLabel(scope?: JobScope) {
+  return scope ? [
+    scope.instrumentType && scope.instrumentType !== 'EQUITY' ? scope.instrumentType : null,
+    scope.region, scope.delay == null ? null : `D${scope.delay}`, scope.universe, scope.status,
+  ].filter(Boolean).join(' · ') : '';
+}
+
+function taskLocation(task: Task): { workspace: string; scope: string } {
+  const params = task.params as { job?: string; scopes?: JobScope[]; scope?: JobScope; alphaIds?: string[] } | null;
+  switch (params?.job) {
+    case 'catalog': {
+      const scopes = params.scopes ?? [];
+      const labels = [...new Set(scopes.map(scopeLabel).filter(Boolean))].sort();
+      return { workspace: 'Data', scope: labels.length ? labels.join(' / ') : 'All catalog scopes' };
+    }
+    case 'access': return { workspace: 'Data', scope: 'Account access' };
+    case 'alphas': return { workspace: 'Alphas', scope: scopeLabel(params.scope) || 'All alpha scopes' };
+    case 'pnl': return { workspace: 'Alphas', scope: params.alphaIds?.length ? 'Selected alphas' : scopeLabel(params.scope) || 'All alpha scopes' };
+    case 'keeperCorrelations': return { workspace: 'Alphas', scope: 'Production correlation' };
+    case 'account': return { workspace: 'Portfolio', scope: 'Account record' };
+    default: return { workspace: task.kind === 'campaign' ? 'Mission Control' : 'Background jobs', scope: titleCaseJob(task.kind.replace(/[_-]/g, ' ')) };
+  }
+}
+
 export function Queue() {
   const active = useScreenActive();
   const [data, setData] = useState<QueueOverview | null>(null);
@@ -47,7 +72,7 @@ export function Queue() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('');
   const [limit, setLimit] = useState(60);
-  const [ladderGroup, setLadderGroup] = useState<string | null>(null);
+  const [openGroup, setOpenGroup] = useState<{ workspace: string; scope: string } | null>(null);
   const [selectedCards, setSelectedCards] = useState<string[]>([]);
   const refreshing = useRef(false);
   const load = useCallback(async () => {
@@ -103,25 +128,27 @@ export function Queue() {
   const q = search.trim().toLowerCase();
   const cards = [
     ...data.processes.map((process) => ({
-      key: process.id, title: processTitle(process), group: 'simulation', process, task: null,
+      key: process.id, title: processTitle(process), process, task: null,
+      workspace: /^(ladder|decorrelate|drawdown|turnover)\b/i.test(process.label ?? '')
+        ? titleCaseJob(process.label!.split(/\s/)[0]) : SOURCE_LABEL[process.source],
+      scope: process.scope ?? 'Scope unavailable',
       active: !!(process.waiting || process.running), failed: process.failed > 0,
     })),
     ...tasks.filter((task) => task.kind !== 'campaign' || !data.processes.some((p) => p.campaignId && p.campaignId === task.subjectId && (p.running || p.waiting))).map((task) => ({
-      key: task.id, title: titleCaseJob(task.title), group: 'task', process: null, task,
+      key: task.id, title: titleCaseJob(task.title), process: null, task, ...taskLocation(task),
       active: LIVE.has(task.state), failed: task.state === 'failed',
     })),
-  ].filter((card) => (!q || [card.title, card.key, card.process?.scope, card.process?.label].some((value) => value?.toLowerCase().includes(q))) &&
+  ].filter((card) => (!q || [card.title, card.key, card.workspace, card.scope, card.process?.label].some((value) => value?.toLowerCase().includes(q))) &&
     (!filter || (filter === 'active' && card.active) || (filter === 'finished' && !card.active) || (filter === 'failed' && card.failed)))
     .sort((a, b) => Number(b.active) - Number(a.active) ||
       (b.process?.updatedAt ?? b.task?.updatedAt ?? 0) - (a.process?.updatedAt ?? a.task?.updatedAt ?? 0));
-  const groupOf = (card: typeof cards[number]) => card.process && /^ladder rung \d+/i.test(card.process.label ?? '') ? `Ladder · ${card.process.scope ?? 'Scope unavailable'}` : null;
-  const ladderGroups = new Map<string, typeof cards>();
+  const groups = new Map<string, Map<string, typeof cards>>();
   for (const card of cards) {
-    const group = groupOf(card);
-    if (!group) continue;
-    const members = ladderGroups.get(group) ?? [];
+    const scopes = groups.get(card.workspace) ?? new Map<string, typeof cards>();
+    const members = scopes.get(card.scope) ?? [];
     members.push(card);
-    ladderGroups.set(group, members);
+    scopes.set(card.scope, members);
+    groups.set(card.workspace, scopes);
   }
   const selected = cards.filter((card) => !card.active && selectedCards.includes(card.key));
   const selectable = (key: string, title: string) => <input type="checkbox" className="h-3.5 w-3.5 shrink-0 accent-accent" aria-label={`Select ${title} for deletion`} checked={selectedCards.includes(key)} onChange={() => setSelectedCards((keys) => keys.includes(key) ? keys.filter((id) => id !== key) : [...keys, key])} />;
@@ -163,7 +190,8 @@ export function Queue() {
         </Card> : null;
   }
 
-  const visibleCount = cards.length - [...ladderGroups.values()].reduce((n, members) => n + members.length - 1, 0);
+  const visibleCount = [...groups.values()].reduce((n, scopes) => n + scopes.size, 0);
+  let scopesShown = 0;
   return <div className="flex h-full min-h-0 flex-col gap-2">
     <PageHeader title="Queue" subtitle={data.runner.message || 'Idle'} actions={<>
       <ConcurrencyChip /><BudgetChip /><PopOutButton id="queue" title="Queue" />
@@ -197,30 +225,34 @@ export function Queue() {
     {notice || error ? <Callout className="shrink-0 p-2" tone={error ? 'danger' : 'accent'}>{error ?? notice} <button type="button" className="underline" onClick={() => { setNotice(''); setError(null); }}>Dismiss</button></Callout> : null}
     <div className="min-h-0 flex-1 overflow-auto p-0.5">
       {!cards.length ? <Card className="p-3 text-sm text-lo">No jobs match.</Card> : null}
-      <div className="grid auto-rows-min gap-2 lg:grid-cols-2 2xl:grid-cols-3">
-        {cards.filter((card) => {
-          const group = groupOf(card);
-          return !group || ladderGroups.get(group)?.[0].key === card.key;
-        }).slice(0, limit).map((card) => {
-          const group = groupOf(card);
-          if (!group) return renderCard(card);
-          const members = ladderGroups.get(group) ?? [];
-          const settled = members.filter((member) => !member.active).map((member) => member.key);
-          return <Card flat key={group} className="grid gap-1 p-2">
-            <div className="flex items-center gap-2">
-              <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-hi">{group}</h3>
-              {settled.length ? <Button size="icon" className="h-7 w-7" variant="ghost" title="Select finished runs in this group" aria-label={`Select finished runs in ${group}`} onClick={() => setSelectedCards((keys) => [...new Set([...keys, ...settled])])}><ListOrdered className="h-3.5 w-3.5" /></Button> : null}
-              <Button size="sm" variant="outline" onClick={() => setLadderGroup(group)}>Runs</Button>
+      <div className="grid gap-2">
+        {[...groups].map(([workspace, scopes]) => {
+          const shown = [...scopes].slice(0, Math.max(0, limit - scopesShown));
+          scopesShown += shown.length;
+          if (!shown.length) return null;
+          return <Card key={workspace} flat className="grid gap-2 p-2">
+            <h3 className="px-1 text-sm font-semibold text-hi">{workspace}</h3>
+            <div className="grid auto-rows-min gap-2 lg:grid-cols-2 2xl:grid-cols-3">
+              {shown.map(([scope, members]) => {
+                const settled = members.filter((member) => !member.active).map((member) => member.key);
+                return <Card flat key={scope} className="grid gap-1 p-2">
+                  <div className="flex items-center gap-2">
+                    <h4 className="min-w-0 flex-1 truncate text-xs font-semibold text-hi" title={scope}>{scope}</h4>
+                    {settled.length ? <Button size="icon" className="h-7 w-7" variant="ghost" title="Select finished jobs in this scope" aria-label={`Select finished jobs for ${workspace} · ${scope}`} onClick={() => setSelectedCards((keys) => [...new Set([...keys, ...settled])])}><ListOrdered className="h-3.5 w-3.5" /></Button> : null}
+                    <Button size="sm" variant="outline" onClick={() => setOpenGroup({ workspace, scope })}>Jobs</Button>
+                  </div>
+                  <p className="text-xs text-lo">{members.length} jobs · {members.length - settled.length} active or paused · {settled.length} settled</p>
+                  <p className="truncate text-xs text-md" title={members[0].title}>{members[0].title}</p>
+                </Card>;
+              })}
             </div>
-            <p className="text-xs text-lo">{members.length} runs · {members.filter((member) => member.active).length} active · {members.reduce((n, member) => n + (member.process?.done ?? 0), 0)} complete results</p>
           </Card>;
         })}
-
       </div>
       {visibleCount > limit ? <Button className="mt-2" size="sm" variant="outline" onClick={() => setLimit((n) => n + 60)}>Show more jobs ({visibleCount - limit})</Button> : null}
     </div>
-    {ladderGroup && !result ? <Drawer open wide title={ladderGroup} subtitle="Runs and their results" onClose={() => setLadderGroup(null)}>
-      <div className="grid gap-2 sm:grid-cols-2">{(ladderGroups.get(ladderGroup) ?? []).map(renderCard)}</div>
+    {openGroup && !result ? <Drawer open wide title={`${openGroup.workspace} · ${openGroup.scope}`} onClose={() => setOpenGroup(null)}>
+      <div className="grid gap-2 sm:grid-cols-2">{(groups.get(openGroup.workspace)?.get(openGroup.scope) ?? []).map(renderCard)}</div>
     </Drawer> : null}
     {result ? <Drawer open title={result.title} subtitle="Job results" wide onClose={() => setResult(null)}>
       <QueueJobResults key={result.id} target={result} process={data.processes.find((p) => p.id === result.id)}

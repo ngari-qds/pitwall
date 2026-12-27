@@ -1,6 +1,30 @@
 use pw_store::Store;
-use pw_store::catalog::{FieldRow, FieldSet, ScopeKey};
+use pw_store::catalog::{DatasetRow, FieldRow, FieldSet, ScopeKey};
 use pw_store::spc_prompts::{SpcPromptDraft, SpcRunOrigin};
+use serde_json::json;
+
+#[test]
+fn brain_underutilized_labels_are_kept_only_for_the_exact_catalog_scope() {
+    let store = Store::open_in_memory().unwrap();
+    let exact = ScopeKey::new("EQUITY", "AMR", 1, "TOP600");
+    let shared = ScopeKey::new("EQUITY", "AMR", 1, "TOP300");
+    let tagged = DatasetRow::from_brain(&json!({"id": "news", "underutilized": true})).unwrap();
+    let untagged = DatasetRow::from_brain(&json!({"id": "news", "underutilized": false})).unwrap();
+    let field = FieldRow::from_brain(&json!({
+        "id": "headlines", "dataset": {"id": "news"}, "type": "VECTOR", "underutilized": true
+    })).unwrap();
+    store.upsert_datasets(&exact, &[tagged]).unwrap();
+    store.upsert_datasets(&shared, &[untagged]).unwrap();
+    store.upsert_fields(&exact, &[field]).unwrap();
+    store.share_fields("news", &exact, std::slice::from_ref(&shared)).unwrap();
+
+    let original = &store.field_pool(&exact).unwrap()[0];
+    assert_eq!((original.underutilized, original.dataset_underutilized), (Some(true), Some(true)));
+    let inferred = &store.field_pool(&shared).unwrap()[0];
+    assert_eq!((inferred.underutilized, inferred.dataset_underutilized), (None, Some(false)));
+    assert_eq!(store.datasets_overview().unwrap()[0].underutilized_regions, ["AMR"]);
+    assert_eq!(store.dataset_page("news").unwrap().fields[0].underutilized_scopes, [exact.label()]);
+}
 
 #[test]
 fn field_matrix_applies_coverage_to_each_exact_scope_and_keeps_named_sets() {
@@ -8,6 +32,7 @@ fn field_matrix_applies_coverage_to_each_exact_scope_and_keeps_named_sets() {
     let large = ScopeKey::new("EQUITY", "USA", 1, "TOP3000");
     let small = ScopeKey::new("EQUITY", "USA", 1, "TOP500");
     let field = |id: &str, coverage| FieldRow {
+        underutilized: None,
         id: id.into(),
         dataset_id: None,
         kind: "MATRIX".into(),

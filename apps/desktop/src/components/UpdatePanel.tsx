@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Badge, Button, Callout } from '@pitwall/ui';
 import { DownloadCloud, RefreshCw, RotateCw } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { errorMessage } from '../ipc';
-import { checkForUpdate, installPending, updatesSupported, type UpdateCheck } from '../lib/updater';
+import { checkForUpdate, installPending, updateInstallSupported, updatesSupported, type UpdateCheck } from '../lib/updater';
 
 /**
  * Updates, in Settings: the version you run, a button that checks the release channel, and — when a
@@ -12,15 +12,27 @@ import { checkForUpdate, installPending, updatesSupported, type UpdateCheck } fr
  */
 export function UpdatePanel({ version }: { version?: string | null }) {
   const supported = updatesSupported();
+  const installable = updateInstallSupported();
   const [result, setResult] = useState<UpdateCheck | null>(null);
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
 
+  useEffect(() => {
+    if (!supported) return;
+    let live = true;
+    setChecking(true);
+    checkForUpdate().then(
+      (next) => { if (live) setResult(next); },
+      () => { if (live) setResult({ available: false, reason: 'Could not reach the release feed. Try checking again.' }); },
+    ).finally(() => { if (live) setChecking(false); });
+    return () => { live = false; };
+  }, [supported]);
+
   async function check() {
     setChecking(true);
     try {
-      const r = await checkForUpdate();
+      const r = await checkForUpdate(true);
       setResult(r);
       if (!r.available && r.reason == null) toast.success('You are on the latest version');
     } catch (e) {
@@ -57,7 +69,7 @@ export function UpdatePanel({ version }: { version?: string | null }) {
           <Button variant="outline" loading={checking} disabled={installing} onClick={check}>
             <RefreshCw className="h-4 w-4" aria-hidden="true" /> Check for updates
           </Button>
-          {result?.available ? (
+          {result?.available && installable ? (
             <Button variant="accent" loading={installing} onClick={install}>
               <DownloadCloud className="h-4 w-4" aria-hidden="true" />
               {installing ? (progress == null ? 'Downloading…' : `Installing ${Math.round(progress * 100)}%`) : `Update to ${result.version} and restart`}
@@ -82,7 +94,9 @@ export function UpdatePanel({ version }: { version?: string | null }) {
               {result.date ? <span className="font-data text-[11px] font-normal text-lo">{result.date.slice(0, 10)}</span> : null}
             </span>
             {result.notes ? <p className="whitespace-pre-wrap text-xs text-md">{result.notes}</p> : null}
-            <p className="text-[11px] text-lo">Pitwall will download it, verify its signature, install it and restart. Your records on this machine are untouched.</p>
+            <p className="text-[11px] text-lo">{installable
+              ? 'Pitwall verifies the release signature before installing and restarting.'
+              : 'Owner builds use this feed for version notices. Build and install your owner copy from source.'}</p>
           </div>
         </Callout>
       ) : result && !result.available ? (

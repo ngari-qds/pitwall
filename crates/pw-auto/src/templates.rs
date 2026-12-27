@@ -657,6 +657,7 @@ pub struct SlotData {
     pub categories: Vec<String>,
     pub datasets: Vec<String>,
     pub fields: Vec<String>,
+    pub rules: crate::fieldrules::FieldRules,
 }
 
 impl SlotData {
@@ -668,6 +669,7 @@ impl SlotData {
             && matches(&self.datasets, field.dataset_id.as_deref())
             && matches(&self.fields, Some(&field.id))
             && matches(&self.kinds, Some(&field.kind))
+            && self.rules.allows(field)
     }
 }
 

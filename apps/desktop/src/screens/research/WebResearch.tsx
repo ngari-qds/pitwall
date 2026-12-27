@@ -23,16 +23,22 @@ export function WebResearch() {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let mounted = true;
-    api.researchModels().then((list) => {
-      if (!mounted) return;
-      setModels(list);
-      const initial = list.findIndex((entry) => entry.canSearch && entry.isDefault);
-      const web = list.findIndex((entry) => entry.canSearch);
-      const index = initial >= 0 ? initial : web >= 0 ? web : 0;
-      setSelection(list.length ? String(index) : '');
-      setSearch(list[index]?.canSearch ?? false);
-    }).catch((error) => { if (mounted) setProblem(errorMessage(error)); });
-    return () => { mounted = false; };
+    let generation = 0;
+    const refresh = () => {
+      const request = ++generation;
+      api.researchModels().then((list) => {
+        if (!mounted || request !== generation) return;
+        setModels(list);
+        const initial = list.findIndex((entry) => entry.canSearch && entry.isDefault);
+        const web = list.findIndex((entry) => entry.canSearch);
+        const index = initial >= 0 ? initial : web >= 0 ? web : 0;
+        setSelection(list.length ? String(index) : '');
+        setSearch(list[index]?.canSearch ?? false);
+      }).catch((error) => { if (mounted && request === generation) setProblem(errorMessage(error)); });
+    };
+    refresh();
+    window.addEventListener('pw:ai-changed', refresh);
+    return () => { mounted = false; window.removeEventListener('pw:ai-changed', refresh); };
   }, []);
   const model = selection ? models?.[Number(selection)] : undefined;
   const urls = [...new Set(links.split(/\s+/).filter(Boolean))];
@@ -76,17 +82,23 @@ export function WebResearch() {
       <summary className="cursor-pointer break-words text-sm text-hi">{page.title || page.url}</summary>
       <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs text-md">{page.text}</pre>
     </details>)}
-    <Field label="Research model">
-      <NativeSelect value={selection} onChange={(event) => {
-        const value = event.target.value;
-        setSelection(value);
-        setSearch(models?.[Number(value)]?.canSearch ?? false);
-      }} disabled={busy || !models?.length}>
+    <Checkbox label="Use live web search" checked={search} disabled={busy || !models?.some((entry) => entry.canSearch)} onChange={(event) => {
+      const enabled = event.target.checked;
+      setSearch(enabled);
+      if (enabled && !model?.canSearch) {
+        const defaultWeb = models?.findIndex((entry) => entry.canSearch && entry.isDefault) ?? -1;
+        const firstWeb = models?.findIndex((entry) => entry.canSearch) ?? -1;
+        setSelection(String(defaultWeb >= 0 ? defaultWeb : firstWeb));
+      }
+    }} />
+    <Field label={search ? 'Model with live web search' : 'Text model for these sources'}>
+      <NativeSelect value={selection} onChange={(event) => setSelection(event.target.value)} disabled={busy || !models?.length}>
         {!models?.length ? <option value="">{models ? 'No AI model connected' : 'Loading connected models…'}</option> : null}
-        {models?.map((entry, i) => <option key={`${entry.provider}/${entry.model}`} value={i}>{entry.provider} · {entry.model}{entry.canSearch ? ' · web' : ''}</option>)}
+        {models?.map((entry, i) => !search || entry.canSearch
+          ? <option key={`${entry.provider}/${entry.model}`} value={i}>{entry.provider} · {entry.model}</option>
+          : null)}
       </NativeSelect>
     </Field>
-    <Checkbox label="Let the model search for additional public sources" checked={search} disabled={busy || !model?.canSearch} onChange={(event) => setSearch(event.target.checked)} />
     <Field label="Public research question" hint="The selected provider receives this text and may charge for search. Add public URLs when particular pages matter.">
       <Textarea rows={5} maxLength={6000} value={question} disabled={busy} onChange={(event) => setQuestion(event.target.value)} />
     </Field>

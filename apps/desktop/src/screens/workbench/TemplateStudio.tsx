@@ -3,7 +3,7 @@ import { Badge, Button, Callout, Card, Checkbox, Field, Input, NativeSelect, Pan
 import { ListOrdered, PenLine, Play, Plus, Rocket, Sparkles, Trash2, Wand2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api, errorMessage, type CatalogScope, type DataChoice, type DataStrategy, type SimSettings, type TemplateInstance, type TemplateView } from '../../ipc';
-import { ANY_DATA, DataPicker, dataSummary } from '../../components/DataPicker';
+import { ANY_DATA, DataPicker, dataSummary, rulesEmpty } from '../../components/DataPicker';
 import { Drawer } from '../../components/Drawer';
 import { FieldSetPicker } from '../../components/FieldSetPicker';
 import { useRemembered } from '../../lib/useRemembered';
@@ -93,8 +93,8 @@ export function TemplateStudio({ onEdit, onOpenMissions, focus }: { onOpenQueue?
         // Pitwall fills every slot from the data you chose (any of it when you chose none).
         fill: { mode: 'auto', strategy, categories: data.categories, datasets: data.datasets, fields: data.fields, datasetGroups: data.datasetGroups, rules: data.rules,
           slotData: Object.fromEntries(Object.entries(separateSlots ? slotData : {}).filter(([, choice]) =>
-            choice.categories.length || choice.datasets.length || choice.fields?.length || choice.rules?.kinds.length)
-            .map(([name, choice]) => [name, { categories: choice.categories, datasets: choice.datasets, fields: choice.fields, kinds: choice.rules?.kinds }])),
+            choice.categories.length || choice.datasets.length || choice.fields?.length || !rulesEmpty(choice.rules))
+            .map(([name, choice]) => [name, { categories: choice.categories, datasets: choice.datasets, fields: choice.fields, rules: choice.rules }])),
         },
         count,
         seed: Date.now() % 1_000_000,

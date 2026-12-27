@@ -8,7 +8,7 @@ import { useScreenActive } from '../lib/screenActive';
 /** Tells every open concurrency view that the settings changed. */
 const CHANGED = 'pw:concurrency';
 
-function useConcurrency() {
+export function useConcurrency() {
   const screenActive = useScreenActive();
   const [c, setC] = useState<Concurrency | null>(null);
   const load = useCallback(() => {

@@ -35,8 +35,8 @@ same for the mock server).
 | POST | `/alphas/{id}/submit` | Submit; then poll with `GET` while `Retry-After` is present. | A |
 | GET | `/users/self/alphas/{id}/before-and-after-performance` | Merged-performance impact. Also `/teams/{id}/…` and `/competitions/{id}/…`. | A |
 | GET | `/users/{id}/activities/diversity?grouping=region,delay,dataCategory` | Alpha counts per region × delay × data category (pyramids). | D |
-| GET | `/data-sets?instrumentType&region&delay&universe[&theme]` | Datasets with coverage, value score, user and alpha counts, field count, category. | A |
-| GET | `/data-fields?instrumentType&region&delay&universe[&dataset.id&search&limit&offset]` | Data fields: type (MATRIX / VECTOR / GROUP), coverage, date coverage, description, counts. `dataset.id` filter observed (O); occasionally a body lacks `results` and must be retried. | A, O |
+| GET | `/data-sets?instrumentType&region&delay&universe[&theme&underutilized=true]` | Datasets with coverage, value score, user and alpha counts, field count, category, and BRAIN's `underutilized` flag. | A, O |
+| GET | `/data-fields?instrumentType&region&delay&universe[&dataset.id&search&limit&offset&underutilized=true]` | Field type (MATRIX / VECTOR / GROUP), coverage, description, counts, and BRAIN's `underutilized` flag. Use the exact scope when filtering by the flag. | A, O |
 | GET | `/operators` | Operator catalog: name, category, `scope[]` (REGULAR / SELECTION / COMBO), definition, description. | A |
 | GET | `/users/self/alphas?limit=50&offset&order=-dateCreated&hidden&status&type&dateCreated>=…&dateCreated<…` | List your own alphas. Send `Accept: application/json;version=4.0`. Practical ~1,000-offset ceiling: bisect the date window when `count > 900`. | O |
 | GET | `/users/self/alphas/summary` | Counts of your alphas by status. | O |

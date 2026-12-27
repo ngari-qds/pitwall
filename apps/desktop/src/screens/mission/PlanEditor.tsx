@@ -445,7 +445,7 @@ export function CampaignEditor({ index, campaign: c, onChange, onRemove, issues,
               <Input type="number" min={1} value={gen.maxPerFamily} onChange={(e) => onChange((x) => ((x.spec.generator.maxPerFamily = Math.max(1, Math.round(num(e.target.value, 12)))), x))} />
             </Field>
             <Field label="Never use operators" hint="Comma-separated">
-              <Input value={gen.excludeOperators.join(', ')} onChange={(e) => onChange((x) => ((x.spec.generator.excludeOperators = list(e.target.value)), x))} />
+              <Input preserveDraft value={gen.excludeOperators.join(', ')} onChange={(e) => onChange((x) => ((x.spec.generator.excludeOperators = list(e.target.value)), x))} />
             </Field>
             <Field label="Candidates per wave" hint="BRAIN batches up to ten">
               <Input type="number" min={1} max={500} value={c.spec.waveSize} onChange={(e) => onChange((x) => ((x.spec.waveSize = Math.max(1, Math.round(num(e.target.value, 10)))), x))} />

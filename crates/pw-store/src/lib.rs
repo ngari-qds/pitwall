@@ -86,6 +86,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0024_alpha_writeup.sql"),
     include_str!("../migrations/0025_osmosis_review.sql"),
     include_str!("../migrations/0026_spc_runs.sql"),
+    include_str!("../migrations/0027_catalog_underutilized.sql"),
 ];
 
 /// A migration starting with this line runs with foreign-key enforcement off (needed to rebuild a

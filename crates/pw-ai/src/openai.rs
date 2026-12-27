@@ -61,7 +61,11 @@ const NOT_CHAT: &[&str] = &[
     "moderation",
     "audio",
     "realtime",
+    "-live",
     "transcribe",
+    "lyria",
+    "veo-",
+    "imagen",
     "rerank",
     "guard",
     // Catalogs of many vendors (NVIDIA's build.nvidia.com among them) also list reward, safety,
@@ -636,7 +640,12 @@ impl OpenAiProvider {
                 let raw = m.get("id").or_else(|| m.get("name"))?.as_str()?;
                 let id = raw.strip_prefix("models/").unwrap_or(raw).to_string();
                 let lower = id.to_ascii_lowercase();
-                if NOT_CHAT.iter().any(|w| lower.contains(w)) {
+                let text_output = m
+                    .pointer("/architecture/output_modalities")
+                    .or_else(|| m.get("output_modalities"))
+                    .and_then(Value::as_array)
+                    .is_none_or(|modes| modes.is_empty() || modes.iter().any(|mode| mode == "text"));
+                if !text_output || NOT_CHAT.iter().any(|w| lower.contains(w)) {
                     return None;
                 }
                 Some(ModelInfo {

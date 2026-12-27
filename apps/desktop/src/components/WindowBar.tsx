@@ -1,9 +1,20 @@
-import { Coffee, Minus, Palette, PanelLeftClose, PanelLeftOpen, Square, X } from 'lucide-react';
+import { CircleHelp, Coffee, Gauge, Minus, Palette, PanelLeftClose, PanelLeftOpen, Search, Square, X } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, errorMessage, inTauri } from '../ipc';
 import toast from 'react-hot-toast';
 import { THEMES, applyTheme, loadTheme, type ThemeChoice } from '../lib/theme';
 import { useEffect, useState } from 'react';
+import { useConcurrency } from './Concurrency';
+import { openSettings } from '../lib/intent';
+
+function SlotCounter() {
+  const { c } = useConcurrency();
+  return <button type="button" className="ah-focus-ring flex h-full shrink-0 items-center gap-1.5 border-l border-white/10 px-2 text-xs text-white/80 hover:bg-white/10"
+    title="BRAIN simulation slots in use. Open simulation limits." onClick={() => openSettings('simulation')}>
+    <Gauge className={`h-3.5 w-3.5 ${c && c.effective < c.limit ? 'text-gold' : 'text-accent'}`} aria-hidden="true" />
+    <span>BRAIN slots</span><span className="font-data">{c ? `${c.inFlight}/${c.effective}` : '—'}</span>
+  </button>;
+}
 
 export function WindowBar({ collapsed, onToggle }: { collapsed: boolean; onToggle?: () => void }) {
   const [theme, setTheme] = useState(loadTheme);
@@ -38,6 +49,8 @@ export function WindowBar({ collapsed, onToggle }: { collapsed: boolean; onToggl
   const button = 'ah-focus-ring grid h-8 w-10 shrink-0 place-items-center text-white/75 hover:bg-white/10 hover:text-white';
   return <header className="flex h-8 shrink-0 items-center border-b border-white/10 bg-chrome">
     {onToggle ? <button type="button" className={button} onClick={onToggle} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}><Icon className="h-4 w-4" /></button> : null}
+    {onToggle ? <button type="button" className={button} title="Search commands (Ctrl+K)" aria-label="Search commands" onClick={() => window.dispatchEvent(new Event('pw:command-palette'))}><Search className="h-4 w-4" /></button> : null}
+    {onToggle ? <button type="button" className={button} title="Open Pitwall roadmap" aria-label="Open Pitwall roadmap" onClick={() => window.dispatchEvent(new Event('pw:roadmap'))}><CircleHelp className="h-4 w-4" /></button> : null}
     {onToggle ? <div className="relative" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setAppearance(false); }}>
       <button type="button" title="Change theme" aria-label="Change theme" aria-expanded={appearance} className={button}
         onClick={() => setAppearance((open) => !open)}><Palette className="h-4 w-4" /></button>
@@ -52,6 +65,7 @@ export function WindowBar({ collapsed, onToggle }: { collapsed: boolean; onToggl
     {onToggle && awake !== null ? <button type="button" title="Keep this computer awake" aria-label="Keep this computer awake" aria-pressed={awake}
       disabled={savingAwake} className={`${button} ${awake ? 'bg-white/10 text-accent' : ''}`} onClick={() => void toggleAwake()}><Coffee className="h-4 w-4" /></button> : null}
     <div className="h-full flex-1" data-tauri-drag-region />
+    {onToggle ? <SlotCounter /> : null}
     {native ? <>
       <button type="button" className={button} aria-label="Minimize window" onClick={() => run(() => native.minimize())}><Minus className="h-4 w-4" /></button>
       <button type="button" className={button} aria-label="Maximize or restore window" onClick={() => run(() => native.toggleMaximize())}><Square className="h-3.5 w-3.5" /></button>

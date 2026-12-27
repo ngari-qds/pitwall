@@ -33,6 +33,9 @@ pub struct FieldRules {
     /// At least this value score for the field's dataset (BRAIN scores datasets, not fields); a
     /// field whose dataset has none does not pass.
     pub min_value_score: Option<f64>,
+    /// Require BRAIN's explicit flag in this exact scope.
+    pub underutilized_fields: bool,
+    pub underutilized_datasets: bool,
 }
 
 fn lower(v: &[String]) -> Vec<String> {
@@ -47,8 +50,16 @@ impl FieldRules {
         *self == FieldRules::default()
     }
 
+    pub(crate) fn underutilization_allows(&self, f: &PoolField) -> bool {
+        (!self.underutilized_fields || f.underutilized == Some(true))
+            && (!self.underutilized_datasets || f.dataset_underutilized == Some(true))
+    }
+
     /// Whether a field passes every rule.
     pub fn allows(&self, f: &PoolField) -> bool {
+        if !self.underutilization_allows(f) {
+            return false;
+        }
         let id = f.id.to_ascii_lowercase();
         let text = format!(
             "{id} {}",
@@ -112,6 +123,12 @@ impl FieldRules {
     pub fn label(&self) -> String {
         let list = |v: &[String]| v.join("/");
         let mut parts = Vec::new();
+        if self.underutilized_datasets {
+            parts.push("BRAIN underutilized datasets".into());
+        }
+        if self.underutilized_fields {
+            parts.push("BRAIN underutilized fields".into());
+        }
         if !self.prefixes.is_empty() {
             parts.push(format!("starting {}", list(&self.prefixes)));
         }
@@ -155,6 +172,8 @@ mod tests {
 
     fn field(id: &str, kind: &str, users: i64, alphas: i64, coverage: f64) -> PoolField {
         PoolField {
+            underutilized: None,
+            dataset_underutilized: None,
             id: id.into(),
             kind: kind.into(),
             description: Some(format!("{id} description")),
@@ -171,6 +190,8 @@ mod tests {
     #[test]
     fn rules_pick_fields_by_their_datasets_value_score() {
         let valued = |v: Option<f64>| PoolField {
+            underutilized: None,
+            dataset_underutilized: None,
             value_score: v,
             ..field("fnd6_sales", "MATRIX", 3, 9, 0.9)
         };

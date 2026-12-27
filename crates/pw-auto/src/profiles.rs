@@ -929,6 +929,8 @@ mod tests {
 
     fn field(id: &str, kind: &str, category: &str, description: &str) -> PoolField {
         PoolField {
+            underutilized: None,
+            dataset_underutilized: None,
             id: id.into(),
             kind: kind.into(),
             description: Some(description.into()),

@@ -156,13 +156,15 @@ function CharterEditor({ value, onChange }: { value: AutopilotCharter; onChange:
       {tab === 'bounds' ? (
         <div className="grid gap-4 md:grid-cols-2">
           <Field label="Regions" hint="Comma-separated; empty: any the account may use">
-            <Input value={c.regions.join(', ')} onChange={(e) => set({ regions: list(e.target.value).map((r) => r.toUpperCase()) })} placeholder="EUR, ASI" />
+            <Input preserveDraft value={c.regions.join(', ')} onChange={(e) => set({ regions: [...new Set(list(e.target.value).map((r) => r.toUpperCase()))] })} placeholder="EUR, ASI" />
           </Field>
           <div className="md:col-span-2 border border-border p-3">
             <p className="mb-2 text-xs text-md">
               The data it may use. Nothing picked: the autopilot chooses from your portfolio, going for pyramids one submission from active and those untouched this quarter, never one already active.
             </p>
             <AnyScopeDataPicker
+              regions={c.regions}
+              onRegionsChange={(regions) => set({ regions })}
               value={{ categories: c.categories, datasets: c.datasets ?? [], fields: c.fields ?? [], datasetGroups: c.datasetGroups ?? false, rules: c.fieldRules }}
               onChange={(d) => set({ categories: d.categories, datasets: d.datasets, fields: d.fields, datasetGroups: d.datasetGroups, fieldRules: d.rules })}
             />
@@ -239,7 +241,7 @@ function CharterEditor({ value, onChange }: { value: AutopilotCharter; onChange:
                   </div>
                 </div>
                 <Field label="Universes" hint="Comma-separated; only those offered in a campaign's region, with a fetched catalog, are used">
-                  <Input value={c.sweep.universes.join(', ')} onChange={(e) => c.sweep && set({ sweep: { ...c.sweep, universes: list(e.target.value).map((u) => u.toUpperCase()) } })} placeholder="TOP1000, TOP500" />
+                  <Input preserveDraft value={c.sweep.universes.join(', ')} onChange={(e) => c.sweep && set({ sweep: { ...c.sweep, universes: list(e.target.value).map((u) => u.toUpperCase()) } })} placeholder="TOP1000, TOP500" />
                 </Field>
                 <ToggleRow className="md:col-span-2" label="Every expression, not only survivors (costs one simulation per setting each)" checked={c.sweep.every} onChange={(e) => c.sweep && set({ sweep: { ...c.sweep, every: e.target.checked } })} />
               </div>

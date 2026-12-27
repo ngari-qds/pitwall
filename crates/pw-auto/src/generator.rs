@@ -659,13 +659,16 @@ pub fn wave(
             continue;
         }
         // A mutation may bring in a field the campaign's field rules leave out.
-        if spec.fields.is_empty()
-            && !spec.field_rules.is_empty()
+        if !spec.field_rules.is_empty()
             && analysis.fields.iter().any(|f| {
                 pool.fields
                     .iter()
                     .find(|p| p.id.eq_ignore_ascii_case(&f.name))
-                    .is_some_and(|p| !p.kind.eq_ignore_ascii_case("GROUP") && !spec.field_rules.allows(p))
+                    .is_some_and(|p| !p.kind.eq_ignore_ascii_case("GROUP") && if spec.fields.is_empty() {
+                        !spec.field_rules.allows(p)
+                    } else {
+                        !spec.field_rules.underutilization_allows(p)
+                    })
             })
         {
             continue;
@@ -860,6 +863,7 @@ pub(crate) fn usable_fields<'a>(
         .iter()
         .filter(|f| f.kind.eq_ignore_ascii_case("MATRIX") || f.kind.eq_ignore_ascii_case("VECTOR"))
         .filter(|f| spec.fields.is_empty() || spec.fields.iter().any(|x| x.eq_ignore_ascii_case(&f.id)))
+        .filter(|f| spec.field_rules.underutilization_allows(f))
         .filter(|f| {
             !f.kind.eq_ignore_ascii_case("MATRIX")
                 || crate::semantics::meaning(&f.id, f.description.as_deref())
@@ -880,7 +884,7 @@ pub(crate) fn usable_fields<'a>(
                     .is_some_and(|d| spec.datasets.iter().any(|x| x.eq_ignore_ascii_case(d)))
         })
         .collect();
-    // Fields you picked one by one are used whatever their coverage or the rules.
+    // Explicit fields bypass the coverage floor and ranking rules.
     if !spec.fields.is_empty() {
         return base;
     }
@@ -1155,6 +1159,8 @@ mod tests {
         let mut catalog = MemoryCatalog::default();
         let mut add = |id: &str, dataset: &str, category: &str, alphas: i64| {
             fields.push(PoolField {
+                underutilized: None,
+                dataset_underutilized: None,
                 id: id.into(),
                 kind: "MATRIX".into(),
                 description: None,
@@ -1620,6 +1626,7 @@ mod tests {
             pool.datasets.insert(
                 id.into(),
                 PoolDataset {
+                    underutilized: None,
                     id: id.into(),
                     name: None,
                     category: None,

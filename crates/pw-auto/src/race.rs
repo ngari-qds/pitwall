@@ -413,6 +413,8 @@ fn meaning_of(
         .iter()
         .filter_map(|f| store.field_in_scope(&f.name, &scope).ok().flatten())
         .map(|f| pw_store::catalog::PoolField {
+            underutilized: None,
+            dataset_underutilized: None,
             category: f.dataset_id.as_ref().and_then(|d| categories.get(d).cloned()),
             id: f.id,
             kind: f.kind,

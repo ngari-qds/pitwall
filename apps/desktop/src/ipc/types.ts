@@ -914,7 +914,7 @@ export interface TemplateView {
 
 export type TemplateFill =
   | { mode: 'manual'; values: Record<string, string[]> }
-  | { mode: 'auto'; strategy: DataStrategy; categories: string[]; datasets: string[]; fields?: string[]; datasetGroups?: boolean; rules?: FieldRules; slotData?: Record<string, Pick<DataChoice, 'categories' | 'datasets' | 'fields'> & { kinds?: string[] }> };
+  | { mode: 'auto'; strategy: DataStrategy; categories: string[]; datasets: string[]; fields?: string[]; datasetGroups?: boolean; rules?: FieldRules; slotData?: Record<string, Pick<DataChoice, 'categories' | 'datasets' | 'fields' | 'rules'> & { kinds?: string[] }> };
 
 export interface TemplateFillRequest {
   templateId: string;
@@ -939,6 +939,7 @@ export type IdeaKind = 'nesting' | 'arithmetic' | 'transform' | 'logic' | 'templ
 
 /** A dataset in a scope, for choosing the data a simulation may use. */
 export interface ScopeDataset {
+  underutilized?: boolean | null;
   id: string;
   name: string | null;
   category: string | null;
@@ -952,6 +953,8 @@ export interface ScopeDataset {
 
 /** A field in a scope, with what it measures and, for a VECTOR field, the reducer Pitwall gives it. */
 export interface ScopeField {
+  underutilized?: boolean | null;
+  datasetUnderutilized?: boolean | null;
   id: string;
   kind: string;
   description: string | null;
@@ -970,6 +973,8 @@ export interface ScopeField {
 
 /** Fields picked by what they are, in any scope (each empty or null: no limit). */
 export interface FieldRules {
+  underutilizedDatasets?: boolean;
+  underutilizedFields?: boolean;
   /** Only ids starting with one of these. */
   prefixes: string[];
   /** No id starting with one of these. */
@@ -3151,6 +3156,7 @@ export interface DatasetScope {
 }
 
 export interface DatasetCard {
+  underutilizedRegions?: string[];
   id: string;
   name: string | null;
   category: string | null;
@@ -3168,6 +3174,7 @@ export interface DatasetCard {
 }
 
 export interface DatasetField {
+  underutilizedScopes?: string[];
   id: string;
   kind: string;
   description: string | null;

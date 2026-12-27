@@ -1,36 +1,23 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Badge, Button, Checkbox, Input, NativeSelect, cn } from '@pitwall/ui';
-import { api, type CatalogScope, type DataChoice, type DatasetCard, type FieldRules, type ScopeDataset, type ScopeField } from '../ipc';
+import { api, errorMessage, type CatalogScope, type DataChoice, type DatasetCard, type FieldRules, type ScopeDataset, type ScopeField, type ScopeStatus } from '../ipc';
 import { useRemembered } from '../lib/useRemembered';
 
 export const ANY_DATA: DataChoice = { categories: [], datasets: [], fields: [], datasetGroups: false };
 
-export const NO_RULES: FieldRules = { prefixes: [], excludePrefixes: [], contains: [], excludes: [], kinds: [], meanings: [], maxUsers: null, minAlphas: null, maxAlphas: null, minCoverage: null, minValueScore: null };
-
-/** Use BRAIN's underutilization score where it has a usable cross-section. */
-export function underusedDatasetIds(rows: ScopeDataset[]): string[] {
-  const scored = rows.filter((row) => row.valueScore != null && Number.isFinite(row.valueScore))
-    .sort((a, b) => b.valueScore! - a.valueScore! || a.id.localeCompare(b.id));
-  if (scored.length >= 4) {
-    const cutoff = scored[Math.ceil(scored.length / 4) - 1].valueScore!;
-    return scored.filter((row) => row.valueScore! >= cutoff).map((row) => row.id);
-  }
-  const observed = rows.filter((row) => row.userCount != null && row.userCount >= 0)
-    .sort((a, b) => a.userCount! - b.userCount! || a.id.localeCompare(b.id));
-  if (observed.length < 4) return [];
-  const cutoff = observed[Math.ceil(observed.length / 4) - 1].userCount!;
-  return observed.filter((row) => row.userCount! <= cutoff).map((row) => row.id);
-}
+export const NO_RULES: FieldRules = { prefixes: [], excludePrefixes: [], contains: [], excludes: [], kinds: [], meanings: [], maxUsers: null, minAlphas: null, maxAlphas: null, minCoverage: null, minValueScore: null, underutilizedDatasets: false, underutilizedFields: false };
 
 /** Pitwall's readings of what a field is (the same words the compiler's semantics use). */
 export const MEANINGS = ['price', 'size or amount', 'ratio', 'score', 'count', 'change or return', 'yes/no flag', 'date or time', 'level'];
 
-export const rulesEmpty = (r?: FieldRules | null) => !r || (Object.keys(NO_RULES) as (keyof FieldRules)[]).every((k) => (Array.isArray(r[k]) ? !(r[k] as string[]).length : r[k] == null));
+export const rulesEmpty = (r?: FieldRules | null) => !r || (Object.keys(NO_RULES) as (keyof FieldRules)[]).every((k) => (Array.isArray(r[k]) ? !(r[k] as string[]).length : r[k] == null || r[k] === false));
 
 /** The rules in a few words. */
 export function rulesSummary(r?: FieldRules | null): string {
   if (!r || rulesEmpty(r)) return '';
   const parts = [
+    r.underutilizedDatasets ? 'BRAIN underutilized datasets' : null,
+    r.underutilizedFields ? 'BRAIN underutilized fields' : null,
     r.prefixes.length ? `starting ${r.prefixes.join('/')}` : null,
     r.excludePrefixes.length ? `not starting ${r.excludePrefixes.join('/')}` : null,
     r.contains.length ? `with ${r.contains.join('/')}` : null,
@@ -48,6 +35,7 @@ export function rulesSummary(r?: FieldRules | null): string {
 
 /** Whether a field passes the rules (the same test the generator runs). */
 export function rulesAllow(r: FieldRules, f: ScopeField): boolean {
+  if ((r.underutilizedDatasets && f.datasetUnderutilized !== true) || (r.underutilizedFields && f.underutilized !== true)) return false;
   const low = (v: string[]) => v.map((x) => x.trim().toLowerCase()).filter(Boolean);
   const id = f.id.toLowerCase();
   const text = `${id} ${(f.description ?? '').toLowerCase()}`;
@@ -69,7 +57,7 @@ export function rulesAllow(r: FieldRules, f: ScopeField): boolean {
 
 /** One line describing a data choice. */
 export function dataSummary(c: DataChoice): string {
-  const rules = c.fields.length ? '' : rulesSummary(c.rules);
+  const rules = rulesSummary(c.rules);
   if (!c.categories.length && !c.datasets.length && !c.fields.length) return `${rules ? `fields ${rules}` : 'any data in the scope'}${c.datasetGroups ? ' · datasets’ own groups too' : ''}`;
   const parts = [
     c.categories.length ? c.categories.join(', ') : null,
@@ -211,13 +199,17 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
   const [datasets, setDatasets] = useState<ScopeDataset[] | null>(null);
   const [fields, setFields] = useState<ScopeField[] | null>(null);
   const [query, setQuery] = useState('');
+  const [datasetQuery, setDatasetQuery] = useState('');
   const [datasetPage, setDatasetPage] = useState(0);
   const [fieldPage, setFieldPage] = useState(0);
   const selectedKinds = value.rules?.kinds ?? [];
-  const kindAllowed = (field: ScopeField) => !selectedKinds.length || selectedKinds.includes(field.kind.toUpperCase());
   // Choosing a dataset ticks a sample of its fields (0: all of them, none ticked).
   const [perDataset, setPerDataset] = useRemembered('data.fieldsPerDataset', 20);
   const key = scope ? `${scope.instrumentType}|${scope.region}|${scope.delay}|${scope.universe}` : '';
+  const latest = useRef({ key, value, onChange });
+  const pendingSamples = useRef(new Map<string, symbol>());
+  const sampledByDataset = useRef(new Map<string, string[]>());
+  latest.current = { key, value, onChange };
 
   useEffect(() => {
     let current = true;
@@ -227,11 +219,13 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
     setFieldPage(0);
     if (!scope) return;
     api.scopeDatasets(scope).then((rows) => { if (current) setDatasets(rows); }, () => { if (current) setDatasets([]); });
-    return () => { current = false; };
+    return () => { current = false; pendingSamples.current.clear(); sampledByDataset.current.clear(); };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const shownDatasets = useMemo(() => (datasets ?? []).filter((d) => !value.categories.length || (d.category && value.categories.includes(d.category))), [datasets, value.categories]);
-  const fieldSource = value.datasets.length ? value.datasets : shownDatasets.map((d) => d.id);
+  const shownDatasets = useMemo(() => (datasets ?? []).filter((d) =>
+    (!value.rules?.underutilizedDatasets || d.underutilized === true) &&
+    (!value.categories.length || value.categories.includes(d.category ?? 'other'))), [datasets, value.categories, value.rules?.underutilizedDatasets]);
+  const fieldSource = shownDatasets.filter((d) => !value.datasets.length || value.datasets.includes(d.id)).map((d) => d.id);
   const fieldKey = fieldSource.join(',');
   useEffect(() => {
     if (!scope || !datasets) return;
@@ -241,30 +235,44 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
     }
     let current = true;
     setFieldPage(0);
-    setFields(null);
     api.scopeFields(scope, fieldSource).then((rows) => { if (current) setFields(rows); }, () => { if (current) setFields([]); });
     return () => { current = false; };
   }, [key, fieldKey, datasets]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** A dataset in or out; in, a sample of its fields is ticked with it; out, its fields go too. */
   async function toggleDataset(id: string) {
-    if (value.datasets.includes(id)) {
-      const mine = new Set((fields ?? []).filter((f) => f.datasetId === id).map((f) => f.id));
-      onChange({ ...value, datasets: value.datasets.filter((x) => x !== id), fields: value.fields.filter((f) => !mine.has(f)) });
-      return;
-    }
-    const datasetsNow = [...value.datasets, id];
-    if (!scope || perDataset <= 0) {
-      onChange({ ...value, datasets: datasetsNow });
+    const previous = latest.current.value;
+    const commit = (next: DataChoice) => {
+      latest.current.value = next;
+      latest.current.onChange(next);
+    };
+    if (previous.datasets.includes(id)) {
+      pendingSamples.current.delete(id);
+      const mine = new Set([...(sampledByDataset.current.get(id) ?? []), ...(fields ?? []).filter((f) => f.datasetId === id).map((f) => f.id)]);
+      sampledByDataset.current.delete(id);
+      const keep = previous.datasets.filter((x) => x !== id);
+      commit({ ...previous, datasets: keep, fields: keep.length ? previous.fields.filter((f) => !mine.has(f)) : [] });
       return;
     }
     // The first dataset picked: fields picked so far belonged to "any dataset" and are dropped.
-    const kept = value.datasets.length ? value.fields : [];
+    const kept = previous.datasets.length ? previous.fields : [];
+    commit({ ...previous, datasets: [...previous.datasets, id], fields: kept });
+    if (!scope || perDataset <= 0) return;
+    const request = Symbol(id);
+    pendingSamples.current.set(id, request);
     try {
-      const own = await api.scopeFields(scope, [id]);
-      onChange({ ...value, datasets: datasetsNow, fields: [...new Set([...kept, ...sampleFields(own.filter(kindAllowed), perDataset)])] });
+      const loaded = (fields ?? []).filter((field) => field.datasetId === id);
+      const own = loaded.length ? loaded : await api.scopeFields(scope, [id]);
+      const next = latest.current;
+      if (pendingSamples.current.get(id) !== request || next.key !== key || !next.value.datasets.includes(id)) return;
+      const eligible = own.filter((field) => rulesAllow(next.value.rules ?? NO_RULES, field));
+      const sample = sampleFields(eligible, perDataset);
+      sampledByDataset.current.set(id, sample);
+      commit({ ...next.value, fields: [...new Set([...next.value.fields, ...sample])] });
     } catch {
-      onChange({ ...value, datasets: datasetsNow, fields: kept });
+      // The dataset choice already succeeded. A field refresh or manual sample can be retried.
+    } finally {
+      if (pendingSamples.current.get(id) === request) pendingSamples.current.delete(id);
     }
   }
 
@@ -274,12 +282,15 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
 
   const categories = [...new Set(datasets.map((d) => d.category ?? 'other'))].sort();
   const toggle = (list: string[], x: string) => (list.includes(x) ? list.filter((y) => y !== x) : [...list, x]);
-  const underused = underusedDatasetIds(datasets).filter((id) => shownDatasets.some((dataset) => dataset.id === id));
-  const dataFields = (fields ?? []).filter((f) => f.kind.toUpperCase() !== 'GROUP');
-  const groupFields = (fields ?? []).filter((f) => f.kind.toUpperCase() === 'GROUP');
+  const allowedDatasets = new Set(fieldSource);
+  const loadedFields = (fields ?? []).filter((field) => field.datasetId != null && allowedDatasets.has(field.datasetId));
+  const dataFields = loadedFields.filter((f) => f.kind.toUpperCase() !== 'GROUP');
+  const groupFields = loadedFields.filter((f) => f.kind.toUpperCase() === 'GROUP');
   const q = query.trim().toLowerCase();
-  const shownFields = dataFields.filter((f) => kindAllowed(f) && (!q || f.id.toLowerCase().includes(q) || f.meaning.includes(q) || (f.description ?? '').toLowerCase().includes(q)));
-  const datasetsPage = Math.min(datasetPage, Math.max(0, Math.ceil(shownDatasets.length / 6) - 1));
+  const shownFields = dataFields.filter((f) => rulesAllow(value.rules ?? NO_RULES, f) && (!q || f.id.toLowerCase().includes(q) || f.meaning.includes(q) || (f.description ?? '').toLowerCase().includes(q)));
+  const ds = datasetQuery.trim().toLowerCase();
+  const matchingDatasets = shownDatasets.filter((d) => !ds || `${d.id} ${d.name ?? ''}`.toLowerCase().includes(ds));
+  const datasetsPage = Math.min(datasetPage, Math.max(0, Math.ceil(matchingDatasets.length / 6) - 1));
   const fieldsPage = Math.min(fieldPage, Math.max(0, Math.ceil(shownFields.length / 8) - 1));
   const meanings = dataFields.reduce<Record<string, number>>((m, f) => ({ ...m, [f.meaning]: (m[f.meaning] ?? 0) + 1 }), {});
   const passing = dataFields.filter((f) => rulesAllow(value.rules ?? NO_RULES, f)).length;
@@ -305,12 +316,20 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
             );
           })}
         </div>
+        <Input value={datasetQuery} onChange={(event) => { setDatasetQuery(event.target.value); setDatasetPage(0); }}
+          placeholder="Search datasets in this scope" aria-label="Search datasets in this scope" />
       </section>
 
       <section className="grid gap-2">
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           <h3 className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">2 · Datasets {value.datasets.length ? `(${value.datasets.length} picked)` : '(none picked: all shown)'}</h3>
-          <Button size="sm" variant="outline" disabled={!underused.length} title="Use the highest quarter of BRAIN Dataset Value Scores in this scope. If scores are sparse, use the lowest quarter by BRAIN researchers. Ties are included." onClick={() => onChange({ ...value, datasets: underused, fields: [] })}>Use underused ({underused.length})</Button>
+          <Checkbox className="min-h-0 gap-1.5 text-xs" label="Underutilized datasets" checked={value.rules?.underutilizedDatasets ?? false}
+            onChange={(event) => {
+              const checked = event.target.checked;
+              onChange({ ...value, datasets: checked ? value.datasets.filter((id) => datasets.some((d) => d.id === id && d.underutilized === true)) : value.datasets,
+                fields: checked ? value.fields.filter((id) => fields?.some((f) => f.id === id && f.datasetUnderutilized === true)) : value.fields,
+                rules: { ...NO_RULES, ...value.rules, underutilizedDatasets: checked } });
+            }} />
           <label className="flex items-center gap-1.5 text-[11px] text-lo" title="Picking a dataset ticks this many of its fields: the best covered, varied by meaning. 0: tick none and use them all.">
             Fields per dataset
             <Input type="number" min={0} max={500} value={perDataset} onChange={(e) => setPerDataset(Math.max(0, Math.min(500, Math.round(Number(e.target.value) || 0))))} className="h-7 w-16 py-0 text-xs" aria-label="Fields per dataset" />
@@ -325,7 +344,7 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
           </p>
         ) : null}
         <ul className="grid gap-1">
-          {shownDatasets.slice(datasetsPage * 6, (datasetsPage + 1) * 6).map((d) => (
+          {matchingDatasets.slice(datasetsPage * 6, (datasetsPage + 1) * 6).map((d) => (
             <li key={d.id} className={cn('flex min-w-0 items-center gap-2 border px-2 py-1', value.datasets.includes(d.id) ? 'border-accent/50' : 'border-border')}>
               <Checkbox className="min-h-0" label="" aria-label={`Use ${d.id}`} checked={value.datasets.includes(d.id)} onChange={() => void toggleDataset(d.id)} />
               <span className="min-w-0 flex-1 truncate font-data text-xs text-hi" title={d.name ?? d.id}>
@@ -338,7 +357,9 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
             </li>
           ))}
         </ul>
-        <PickerPages label="Datasets" page={datasetsPage} size={6} count={shownDatasets.length} onPage={setDatasetPage} />
+        {!matchingDatasets.length ? <p className="text-xs text-lo">No datasets match this category and search.</p> : null}
+        {value.rules?.underutilizedDatasets && !datasets.some((d) => d.underutilized != null) ? <p className="text-xs text-gold-ink">Sync this scope’s datasets from BRAIN to load its Underutilized labels.</p> : null}
+        <PickerPages label="Datasets" page={datasetsPage} size={6} count={matchingDatasets.length} onPage={setDatasetPage} />
       </section>
 
       <section className="grid gap-2">
@@ -349,7 +370,7 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
               <button
                 type="button"
                 className="text-[11px] underline"
-                onClick={() => onChange({ ...value, fields: value.datasets.flatMap((d) => sampleFields((fields ?? []).filter((f) => f.datasetId === d && kindAllowed(f)), perDataset)) })}
+                onClick={() => onChange({ ...value, fields: value.datasets.flatMap((d) => sampleFields(dataFields.filter((f) => f.datasetId === d && rulesAllow(value.rules ?? NO_RULES, f)), perDataset)) })}
                 title={`Tick ${perDataset} fields of each chosen dataset again`}
               >
                 sample {perDataset} per dataset
@@ -381,6 +402,14 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
             <option value="">All types</option><option value="MATRIX">Matrix</option><option value="VECTOR">Vector</option>
           </NativeSelect>
         </div>
+        <Checkbox className="min-h-0 gap-1.5 text-xs" label="Underutilized fields" checked={value.rules?.underutilizedFields ?? false}
+          onChange={(event) => {
+            const checked = event.target.checked;
+            setFieldPage(0);
+            onChange({ ...value, fields: checked ? value.fields.filter((id) => dataFields.some((f) => f.id === id && f.underutilized === true)) : value.fields,
+              rules: { ...NO_RULES, ...value.rules, underutilizedFields: checked } });
+          }} />
+        {value.rules?.underutilizedFields && fields && !dataFields.some((f) => f.underutilized != null) ? <p className="text-xs text-gold-ink">Fetch fields for this exact scope from BRAIN to load its Underutilized labels.</p> : null}
         <ul className="grid gap-1">
           {fields === null ? <li className="text-xs text-lo">Loading fields…</li> : null}
           {shownFields.slice(fieldsPage * 8, (fieldsPage + 1) * 8).map((f) => (
@@ -443,8 +472,15 @@ function PickerPages({ label, page, size, count, onPage }: { label: string; page
  * categories, then datasets of those categories (each listed with the regions that offer it), and
  * optionally field ids. Nothing chosen at a step means everything at that step.
  */
-export function AnyScopeDataPicker({ value, onChange }: { value: DataChoice; onChange: (c: DataChoice) => void }) {
+export function AnyScopeDataPicker({ value, onChange, regions = [], onRegionsChange }: {
+  value: DataChoice;
+  onChange: (c: DataChoice) => void;
+  regions?: string[];
+  onRegionsChange?: (regions: string[]) => void;
+}) {
   const [cards, setCards] = useState<DatasetCard[] | null>(null);
+  const [query, setQuery] = useState('');
+  const [browseId, setBrowseId] = useState<string | null>(null);
   useEffect(() => {
     api
       .datasetsOverview()
@@ -454,15 +490,29 @@ export function AnyScopeDataPicker({ value, onChange }: { value: DataChoice; onC
   if (!cards) return <p className="text-sm text-lo">Loading the catalog…</p>;
   if (!cards.length) return <p className="text-sm text-md">No datasets stored yet. Sync the catalog on the Data screen first.</p>;
   const toggle = (list: string[], x: string) => (list.includes(x) ? list.filter((y) => y !== x) : [...list, x]);
-  const categories = [...new Set(cards.map((d) => d.category ?? 'other'))].sort();
-  const shown = cards.filter((d) => !value.categories.length || value.categories.includes(d.category ?? 'other'));
+  const availableRegions = [...new Set([...cards.flatMap((d) => d.regions), ...regions])].sort();
+  const scoped = cards.filter((d) => value.rules?.underutilizedDatasets
+    ? d.underutilizedRegions?.some((region) => !regions.length || regions.includes(region))
+    : !regions.length || d.regions.some((region) => regions.includes(region)));
+  const categories = [...new Set([...scoped.map((d) => d.category ?? 'other'), ...value.categories])].sort();
+  const term = query.trim().toLowerCase();
+  const shown = scoped.filter((d) =>
+    (!value.categories.length || value.categories.includes(d.category ?? 'other')) &&
+    (!term || `${d.id} ${d.name ?? ''}`.toLowerCase().includes(term)),
+  );
+  const outOfScope = value.datasets.filter((id) => !scoped.some((d) => d.id === id));
   return (
     <div className="grid min-w-0 gap-4">
+      {onRegionsChange ? <fieldset className="flex flex-wrap gap-1.5">
+        <legend className="mb-1 text-xs font-semibold text-md">Catalog regions</legend>
+        <Button size="sm" variant={!regions.length ? 'accent' : 'outline'} aria-pressed={!regions.length} onClick={() => onRegionsChange([])}>All</Button>
+        {availableRegions.map((region) => <Button key={region} size="sm" variant={regions.includes(region) ? 'accent' : 'outline'} aria-pressed={regions.includes(region)} onClick={() => onRegionsChange(toggle(regions, region))}>{region}</Button>)}
+      </fieldset> : null}
       <section className="grid gap-2">
         <h3 className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">1 · Categories {value.categories.length ? '' : '(none picked: all)'}</h3>
         <div className="flex flex-wrap gap-1.5">
           {categories.map((c) => (
-            <button key={c} type="button" aria-pressed={value.categories.includes(c)} onClick={() => onChange({ ...value, categories: toggle(value.categories, c), datasets: [] })} className={cn('ah-focus-ring border px-2 py-1 text-xs', value.categories.includes(c) ? 'border-accent bg-accent/10 text-accent-ink' : 'border-border text-md hover:border-border-hi')}>
+            <button key={c} type="button" aria-pressed={value.categories.includes(c)} onClick={() => onChange({ ...value, categories: toggle(value.categories, c), datasets: [], fields: [] })} className={cn('ah-focus-ring border px-2 py-1 text-xs', value.categories.includes(c) ? 'border-accent bg-accent/10 text-accent-ink' : 'border-border text-md hover:border-border-hi')}>
               {c}
             </button>
           ))}
@@ -470,6 +520,15 @@ export function AnyScopeDataPicker({ value, onChange }: { value: DataChoice; onC
       </section>
       <section className="grid gap-2">
         <h3 className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">2 · Datasets {value.datasets.length ? `(${value.datasets.length} picked)` : '(none picked: all shown)'}</h3>
+        <Checkbox className="min-h-0 gap-1.5 text-xs" label="Underutilized datasets" checked={value.rules?.underutilizedDatasets ?? false}
+          onChange={(event) => {
+            const checked = event.target.checked;
+            onChange({ ...value, datasets: checked ? value.datasets.filter((id) => cards.some((d) => d.id === id && d.underutilizedRegions?.some((region) => !regions.length || regions.includes(region)))) : value.datasets,
+              rules: { ...NO_RULES, ...value.rules, underutilizedDatasets: checked } });
+          }} />
+        <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search matching datasets" aria-label="Search matching datasets" />
+        {outOfScope.length ? <p className="text-xs text-gold-ink">{outOfScope.length} selected outside these regions. <button type="button" className="underline" onClick={() => onChange({ ...value, datasets: value.datasets.filter((id) => !outOfScope.includes(id)) })}>Clear those datasets</button></p> : null}
+        {!shown.length ? <p className="text-xs text-lo">No cached datasets match these regions, categories, and search.</p> : null}
         <ul className="grid max-h-64 gap-1 overflow-y-auto pr-1">
           {shown.map((d) => (
             <li key={d.id} className={cn('flex min-w-0 items-center gap-2 border px-2 py-1', value.datasets.includes(d.id) ? 'border-accent/50' : 'border-border')}>
@@ -481,14 +540,21 @@ export function AnyScopeDataPicker({ value, onChange }: { value: DataChoice; onC
               <span className="shrink-0 font-data text-[10px] text-lo">
                 {d.fields} fields · {d.regions.join(' ')}
               </span>
+              <Button size="sm" variant="ghost" aria-label={`Browse fields for ${d.id}`} aria-expanded={browseId === d.id}
+                onClick={() => setBrowseId(browseId === d.id ? null : d.id)}>Fields</Button>
             </li>
           ))}
         </ul>
       </section>
+      {browseId && shown.some((dataset) => dataset.id === browseId) ? <CatalogFieldBrowser key={browseId} dataset={browseId}
+        regions={cards.find((d) => d.id === browseId)!.regions.filter((region) => !regions.length || regions.includes(region))}
+        value={value} onChange={onChange} /> : null}
       <label className="grid gap-1">
         <span className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">3 · Only these field ids (optional)</span>
-        <Input className="font-data text-xs" value={value.fields.join(', ')} onChange={(e) => onChange({ ...value, fields: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} placeholder="empty: any field of the datasets" />
+        <Input preserveDraft className="font-data text-xs" value={value.fields.join(', ')} onChange={(e) => onChange({ ...value, fields: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} placeholder="empty: any field of the datasets" />
       </label>
+      <Checkbox className="min-h-0 gap-1.5 text-xs" label="Underutilized fields in every scope" checked={value.rules?.underutilizedFields ?? false}
+        onChange={(event) => onChange({ ...value, rules: { ...NO_RULES, ...value.rules, underutilizedFields: event.target.checked } })} />
       <section className="grid gap-2">
         <span className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">4 · Or fields by rule, in every scope</span>
         <FieldRulesEditor value={value.rules ?? NO_RULES} onChange={(r) => onChange({ ...value, rules: rulesEmpty(r) ? undefined : r })} />
@@ -496,4 +562,95 @@ export function AnyScopeDataPicker({ value, onChange }: { value: DataChoice; onC
       <Checkbox label="Also use the datasets’ own group fields" checked={value.datasetGroups} onChange={(e) => onChange({ ...value, datasetGroups: e.target.checked })} />
     </div>
   );
+}
+
+function CatalogFieldBrowser({ dataset, regions, value, onChange }: {
+  dataset: string; regions: string[]; value: DataChoice; onChange: (value: DataChoice) => void;
+}) {
+  const [scopes, setScopes] = useState<ScopeStatus[] | null>(null);
+  const [scopeLabel, setScopeLabel] = useState('');
+  const [loaded, setLoaded] = useState<{ label: string; fields: ScopeField[] } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [problem, setProblem] = useState('');
+  const [type, setType] = useState('');
+  const [query, setQuery] = useState('');
+  const [offset, setOffset] = useState(0);
+  useEffect(() => {
+    let current = true;
+    api.dataOverview().then(
+      (next) => { if (current) setScopes(next.scopes); },
+      (error) => { if (current) setProblem(errorMessage(error)); },
+    );
+    return () => { current = false; };
+  }, []);
+
+  const matching = (scopes ?? []).filter((entry) => entry.datasets > 0 && regions.includes(entry.scope.region));
+  const active = matching.find((entry) => entry.label === scopeLabel) ?? matching[0];
+  useEffect(() => {
+    if (!active) return;
+    let current = true;
+    setProblem('');
+    api.scopeFields(active.scope, [dataset]).then(
+      (fields) => { if (current) setLoaded({ label: active.label, fields }); },
+      (error) => { if (current) setProblem(errorMessage(error)); },
+    );
+    return () => { current = false; };
+  }, [active, dataset, revision]);
+
+  async function refreshFields() {
+    if (!active) return;
+    setRefreshing(true);
+    setProblem('');
+    try {
+      await api.refreshDataset(active.scope, dataset);
+      setRevision((value) => value + 1);
+    } catch (error) {
+      setProblem(errorMessage(error));
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  const fields = loaded?.label === active?.label ? loaded?.fields : null;
+  const term = query.trim().toLowerCase();
+  const rows = (fields ?? []).filter((field) =>
+    rulesAllow(value.rules ?? NO_RULES, field) &&
+    (!type || field.kind.toUpperCase() === type) &&
+    (!term || `${field.id} ${field.description ?? ''}`.toLowerCase().includes(term)),
+  );
+  const index = Math.min(offset, Math.max(0, Math.ceil(rows.length / 8) - 1));
+  return <section className="grid gap-2 border border-border bg-s1 p-2">
+    <h3 className="text-xs font-semibold text-hi">Cached fields · {dataset}</h3>
+    {problem ? <p className="text-xs text-danger-ink" role="alert">{problem}</p> : null}
+    {active ? <div className="flex gap-2">
+      <div className="min-w-0 flex-1">
+        <NativeSelect value={active.label} disabled={refreshing} onChange={(event) => { setScopeLabel(event.target.value); setOffset(0); }} aria-label="Field catalog scope">
+          {matching.map((entry) => <option key={entry.label} value={entry.label}>{entry.scope.region} · D{entry.scope.delay} · {entry.scope.universe}</option>)}
+        </NativeSelect>
+      </div>
+      <Button size="sm" variant="outline" loading={refreshing} onClick={() => void refreshFields()}>Refresh fields from BRAIN</Button>
+    </div> : null}
+    {fields ? <>
+      <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_9rem]">
+        <Input value={query} onChange={(event) => { setQuery(event.target.value); setOffset(0); }} placeholder="Find field by name or description" aria-label="Find field" />
+        <NativeSelect value={type} onChange={(event) => { setType(event.target.value); setOffset(0); }} aria-label="Field type">
+          <option value="">All types</option><option value="MATRIX">Matrix</option><option value="VECTOR">Vector</option>
+        </NativeSelect>
+      </div>
+      {!rows.length ? <p className="text-xs text-lo">No cached fields match these filters.</p> : null}
+      <div className="grid gap-1 sm:grid-cols-2">
+        {rows.slice(index * 8, index * 8 + 8).map((field) => {
+          const selected = value.fields.includes(field.id);
+          return <Checkbox key={field.id} className="min-h-0 min-w-0 px-1 py-1" label={<span className="block min-w-0 break-all font-data text-xs" title={field.description ?? field.id}>{field.id} · {field.kind}</span>}
+            checked={selected} onChange={() => onChange({
+              ...value,
+              datasets: !selected && value.datasets.length && !value.datasets.includes(dataset) ? [...value.datasets, dataset] : value.datasets,
+              fields: selected ? value.fields.filter((id) => id !== field.id) : [...value.fields, field.id],
+            })} />;
+        })}
+      </div>
+      <PickerPages label="Fields" page={index} size={8} count={rows.length} onPage={setOffset} />
+    </> : !problem ? <p className="text-xs text-lo">{scopes && !active ? 'Sync the catalog fields for one of the dataset’s regions.' : 'Loading cached fields…'}</p> : null}
+  </section>;
 }
