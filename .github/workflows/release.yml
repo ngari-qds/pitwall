@@ -41,7 +41,9 @@ jobs:
             target: ""
 
           - name: macos-arm
-            os: macos-latest
+            # Xcode can build ARM64 bundles on Intel runners even when the
+            # GitHub-hosted Apple Silicon runner pool has no capacity.
+            os: macos-15-intel
             target: aarch64-apple-darwin
 
           - name: macos-intel
@@ -109,6 +111,15 @@ jobs:
           fi
 
           pnpm --filter @pitwall/desktop exec tauri build $args
+
+      - name: Verify Apple Silicon bundle architecture
+        if: matrix.name == 'macos-arm'
+        shell: bash
+        run: |
+          contents="target/${{ matrix.target }}/release/bundle/macos/Pitwall.app/Contents"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$contents/Info.plist")
+          xcrun lipo -verify_arch arm64 "$contents/MacOS/$executable"
+          xcrun lipo -info "$contents/MacOS/$executable"
 
       - name: Collect installers and updater artifacts
         shell: bash
