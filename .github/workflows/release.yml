@@ -9,11 +9,6 @@ on:
       - main
 
   workflow_dispatch:
-    inputs:
-      lock:
-        description: "Features to lock out of the build (comma-separated; empty for a full build)"
-        type: string
-        default: ladder,owner
 
 permissions:
   contents: read
@@ -21,7 +16,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  PITWALL_LOCK: ${{ github.event_name == 'workflow_dispatch' && inputs.lock || vars.PITWALL_LOCK || 'ladder,owner' }}
+  PITWALL_LOCK: ladder,owner
   PITWALL_LICENSE_PUBKEY: ${{ vars.PITWALL_LICENSE_PUBKEY }}
 
 jobs:
@@ -41,9 +36,7 @@ jobs:
             target: ""
 
           - name: macos-arm
-            # Xcode can build ARM64 bundles on Intel runners even when the
-            # GitHub-hosted Apple Silicon runner pool has no capacity.
-            os: macos-15-intel
+            os: macos-15
             target: aarch64-apple-darwin
 
           - name: macos-intel
@@ -51,6 +44,7 @@ jobs:
             target: x86_64-apple-darwin
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
 
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -58,7 +52,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Linux system libraries
         if: runner.os == 'Linux'
@@ -81,10 +75,10 @@ jobs:
           target: ${{ matrix.target }}
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -104,22 +98,61 @@ jobs:
       - name: Build signed bundles with updater artifacts
         shell: bash
         run: |
-          args='--config {"bundle":{"createUpdaterArtifacts":true}}'
+          args=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
 
           if [ -n "${{ matrix.target }}" ]; then
-            args="$args --target ${{ matrix.target }}"
+            args+=(--target "${{ matrix.target }}")
           fi
 
-          pnpm --filter @pitwall/desktop exec tauri build $args
+          pnpm --filter @pitwall/desktop exec tauri build "${args[@]}"
 
       - name: Verify Apple Silicon bundle architecture
         if: matrix.name == 'macos-arm'
         shell: bash
         run: |
           contents="target/${{ matrix.target }}/release/bundle/macos/Pitwall.app/Contents"
-          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$contents/Info.plist")
-          xcrun lipo -verify_arch arm64 "$contents/MacOS/$executable"
-          xcrun lipo -info "$contents/MacOS/$executable"
+          info="$contents/Info.plist"
+
+          if [ ! -f "$info" ]; then
+            echo "::error::Pitwall.app Info.plist not found."
+            exit 1
+          fi
+
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info")
+          binary="$contents/MacOS/$executable"
+
+          if [ ! -f "$binary" ]; then
+            echo "::error::Application executable not found: $binary"
+            exit 1
+          fi
+
+          echo "Verifying Apple Silicon executable: $binary"
+          xcrun lipo "$binary" -verify_arch arm64
+          xcrun lipo "$binary" -info
+
+      - name: Verify Intel bundle architecture
+        if: matrix.name == 'macos-intel'
+        shell: bash
+        run: |
+          contents="target/${{ matrix.target }}/release/bundle/macos/Pitwall.app/Contents"
+          info="$contents/Info.plist"
+
+          if [ ! -f "$info" ]; then
+            echo "::error::Pitwall.app Info.plist not found."
+            exit 1
+          fi
+
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info")
+          binary="$contents/MacOS/$executable"
+
+          if [ ! -f "$binary" ]; then
+            echo "::error::Application executable not found: $binary"
+            exit 1
+          fi
+
+          echo "Verifying Intel executable: $binary"
+          xcrun lipo "$binary" -verify_arch x86_64
+          xcrun lipo "$binary" -info
 
       - name: Collect installers and updater artifacts
         shell: bash
@@ -128,6 +161,11 @@ jobs:
             base="target/${{ matrix.target }}/release/bundle"
           else
             base="target/release/bundle"
+          fi
+
+          if [ ! -d "$base" ]; then
+            echo "::error::Bundle directory not found: $base"
+            exit 1
           fi
 
           mkdir -p out
@@ -142,13 +180,18 @@ jobs:
             -o -name '*.sig' \
             -o -name '*.AppImage.tar.gz' \
             -o -name '*.app.tar.gz' \
-          \) -exec cp {} out/ \; 2>/dev/null || true
+          \) -exec cp {} out/ \;
 
           echo "Collected release files:"
           ls -lah out
 
+          if [ -z "$(find out -type f -print -quit)" ]; then
+            echo "::error::No release artifacts were collected."
+            exit 1
+          fi
+
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bundle-${{ matrix.name }}
           path: out/
@@ -159,13 +202,14 @@ jobs:
     name: Publish release
     needs: build
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download all platform artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -174,10 +218,12 @@ jobs:
         shell: bash
         run: |
           version=$(node -p 'require("./apps/desktop/src-tauri/tauri.conf.json").version')
+
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
             echo "::error::Invalid version in tauri.conf.json: $version"
             exit 1
           fi
+
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
       - name: Assemble and publish release
