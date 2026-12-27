@@ -188,7 +188,7 @@ export function NewTemplate({ onClose, onSaved }: { onClose: () => void; onSaved
             {aiOpen ? 'Hide' : 'Write with AI'}
           </Button>
         </div>
-        {aiOpen ? <AiWrite id="template" kind="alpha" settings={settings} structures={[structure]} use={fromAi} useLabel="Make a template" where="see New template → Write with AI" /> : null}
+        {aiOpen ? <AiWrite id="template" kind="alpha" settings={settings} structures={[structure]} use={fromAi} useLabel="Make a template" /> : null}
         <Textarea ref={area} rows={3} className="font-data text-sm" value={template} onChange={(e) => setTemplate(e.target.value)} placeholder={spec.fields.length === 1 ? 'rank(ts_delta({f1}, {w}))' : 'rank({f1}) - rank({f2})'} aria-label="Template text" />
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[11px] text-lo">Insert:</span>

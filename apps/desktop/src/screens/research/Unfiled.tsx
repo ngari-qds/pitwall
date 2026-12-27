@@ -53,7 +53,7 @@ export function Unfiled({ cards, onFiled }: { cards: HypothesisCard[]; onFiled: 
     setHypoBusy(true);
     try {
       const r = await api.ledgerHypothesize(lead.expression, { sharpe: lead.sharpe, fitness: lead.fitness, turnover: lead.turnover, returns: lead.returns }, ids);
-      toast.success(`Hypothesis “${r.view.hypothesis.title}” written ${r.fromAi ? 'by the Strategist' : 'as a starter'}; ${r.filed} trial${r.filed === 1 ? '' : 's'} filed${r.fromAi ? '' : ' — flesh it out in the ledger'}`);
+      if (!r.fromAi) toast.success(`Starter hypothesis saved with ${r.filed} filed trials.`);
       setPicked(new Set());
       load();
       onFiled(r.view.hypothesis.id);

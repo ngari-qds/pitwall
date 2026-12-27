@@ -15,12 +15,14 @@ import { AlphaSettingsBar, useSettingsPlan } from '../../components/SettingsPlan
 import { useThemes } from '../../components/ThemeSelect';
 import { AiNotice, useCrew } from '../../components/AiNotice';
 import { useSimContext } from '../../lib/simContext';
+import { SHARED_GRAMMAR_METHODS } from '../../lib/sharedResearchMethods';
 
-const KINDS: { value: Exclude<IdeaKind, 'template' | 'ai'>; label: string; hint: string; icon: LucideIcon }[] = [
+const KINDS: { value: string; label: string; hint: string; icon: LucideIcon }[] = [
   { value: 'nesting', label: 'Nesting', hint: 'cross-sectional of time-series, within groups, pairs', icon: Layers },
   { value: 'arithmetic', label: 'Arithmetic', hint: 'crossovers, spreads, ratios, products, blends', icon: Sigma },
   { value: 'transform', label: 'Transforms', hint: 'abs, log of positive data, hump, neutralized against another field', icon: Waves },
   { value: 'logic', label: 'Logic', hint: 'if_else, &&, trade_when on events', icon: GitBranch },
+  ...SHARED_GRAMMAR_METHODS.map(({ id, label, hint }) => ({ value: id, label, hint, icon: Sigma })),
 ];
 
 const STRUCTURES: { value: string; label: string; hint: string }[] = [
@@ -81,9 +83,8 @@ export function InventBench(_: { onOpenQueue?: () => void }) {
         const out = res.ideas;
         remember('workbench.invent.ideas', out);
         remember('workbench.invent.byCrew', ai ? `${res.aiIdeas} by the AI Engineer (${res.crew})${res.aiDropped ? `, ${res.aiDropped} of its drafts dropped by the checks` : ''}${res.aiIdeas < out.length ? `; ${out.length - res.aiIdeas} by the rules` : ''}` : null);
-        if (res.aiError) toast.error(`The AI Engineer could not draft: ${res.aiError}. The rules drafted these ideas instead.`, { duration: 9000 });
         if (!out.length) toast.error(res.notes?.length ? res.notes.join(' ') : 'Nothing new could be drafted with these choices; widen the data, the structures or the kinds of idea.', { duration: 8000 });
-        else toast.success(`${out.length} idea(s) in Workbench → Invent, the new ones chosen`, { id: 'invent' });
+        else if (!res.aiIdeas && !res.aiError) toast.success(`${out.length} idea(s) in Workbench → Invent, the new ones chosen`, { id: 'invent' });
       });
     } catch (e) {
       toast.error(errorMessage(e));

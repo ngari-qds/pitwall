@@ -421,7 +421,7 @@ impl Core {
                 .or_else(|| facts["sector"].as_str().map(str::to_string));
             let lower = body.to_ascii_lowercase();
             let sections = ["research hypothesis", "universe", "web search", "thinking", "selection",
-                "horizon", "120", "240", "verified", "return []"];
+                "horizon", "120", "240", "verified", "return []", "first complete position", "20-trading-day high"];
             if !states_format(&body) || sections.iter().any(|section| !lower.contains(section))
                 || body.encode_utf16().count() > spc::TEXT_LIMIT
             {
@@ -451,6 +451,7 @@ impl Core {
             let saved = store.save_spc_prompt(&draft)?;
             let mut v = self.spc_view(&store, &saved.id).await?;
             v.reviewed = reviewed;
+            self.notify("ai", "SPC prompt ready", "Review the draft in Workbench → SPC prompts.");
             return Ok(v);
         }
         Err(ai_error(format!(
@@ -536,6 +537,7 @@ impl Core {
         if search && run.searches == 0 && let Some(check) = v.check.as_mut() {
             check.warnings.push("The provider reported no web searches. Verify current evidence before using this sample.".into());
         }
+        self.notify("ai", "SPC research run finished", "Review the output and validation in Workbench → SPC prompts.");
         Ok(v)
     }
 

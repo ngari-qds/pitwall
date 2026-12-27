@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, NativeSelect, Textarea, cn } from '@pitwall/ui';
 import { Bot, Plus, Sparkles } from 'lucide-react';
-import { type SimSettings, type StructureClass, type Written, type WrittenDraft } from '../ipc';
+import { errorMessage, type SimSettings, type StructureClass, type Written, type WrittenDraft } from '../ipc';
 import { WRITE_DONE, lastWrite, noteOf, pendingWrite, startWrite } from '../lib/aiWrites';
 import { openSettings } from '../lib/intent';
 import { useRemembered } from '../lib/useRemembered';
@@ -10,7 +10,7 @@ import { useCrew } from './AiNotice';
 /**
  * "Write with AI": your idea in your words, and the AI Engineer writes it for the scope you are in
  * (Regular alphas, or SuperAlpha selection and combo pairs). Everything it writes is checked like a
- * simulation before you see it; you pick what to use (or, with `where`, the bench places them
+ * simulation before you see it; you pick what to use (or the bench places them
  * itself). A request keeps running when you leave and its drafts are here when you come back.
  * Without a provider it says so and where to add one; when the Engineer fails, it says why.
  */
@@ -22,7 +22,6 @@ export function AiWrite({
   use,
   useLabel = 'Use',
   id,
-  where = 'they are under Write with AI',
   land,
   className,
 }: {
@@ -35,7 +34,6 @@ export function AiWrite({
   /** Where the idea and the last drafts are remembered. */
   id: string;
   /** Where the drafts will be found once written (said when they land). */
-  where?: string;
   /** Inserts what was written where it is used, whether or not this screen is open. */
   land?: (out: Written) => void;
   className?: string;
@@ -69,11 +67,11 @@ export function AiWrite({
     setBusy(true);
     setNote(null);
     try {
-      const out = await startWrite(id, { kind, settings, idea, count, structures: structures ?? [], own: own ?? null }, where, land);
+      const out = await startWrite(id, { kind, settings, idea, count, structures: structures ?? [], own: own ?? null }, land);
       setDrafts(out.drafts);
       setNote(noteOf(out));
-    } catch {
-      // Said by the toast.
+    } catch (error) {
+      setNote(errorMessage(error));
     } finally {
       setBusy(pendingWrite(id) !== null);
     }

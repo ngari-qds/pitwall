@@ -135,11 +135,8 @@ export function SuperBench({ onOpenQueue }: { onOpenQueue?: () => void }) {
   const takeWritten = useCallback(() => {
     const w = lastWrite('superalpha');
     if (!w || w.placed || !w.drafts.length) return;
-    const n = placeWritten(w.drafts);
+    placeWritten(w.drafts);
     markPlaced('superalpha');
-    if (n) {
-      toast.success(`${n} SuperAlpha draft(s) received. Review the generated combos before running.`, { id: 'aiwrite-superalpha' });
-    }
   }, [placeWritten]);
   useEffect(() => {
     takeWritten();

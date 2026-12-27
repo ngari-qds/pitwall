@@ -53,6 +53,9 @@ impl Core {
         };
         let (crew, _label) = pw_auto::connect_crew(store.clone(), &self.keys()).await;
         let out = writeup::write(&store, cat, crew.as_ref(), alpha_id.trim()).await;
+        if out.as_ref().is_ok_and(|view| view.from_ai) {
+            self.notify("ai", "Alpha write-up ready", format!("Review the checked draft for {alpha_id} in Alphas."));
+        }
         self.flush_calls().await;
         out.map_err(invalid)
     }

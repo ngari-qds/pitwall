@@ -12,11 +12,12 @@ export function MethodCards({ results, recommended, selected, onSelect }: { resu
     <ul className="grid gap-2 md:grid-cols-2" role="radiogroup" aria-label="Methods">
       {results.map((r, i) => {
         const d = r.allocation?.diagnostics;
+        const november = r.label.startsWith('Pitwall Allocation Review');
         const stats: [string, string, string][] = [
           ['Two years', num(d?.sharpe), 'Annualised Sharpe of the weighted book over the two-year window'],
           ['Recent', num(r.recentSharpe), 'Over the last six months'],
           ['Test', num(d?.testSharpe), 'The optimised weights on the held-out test period'],
-          ['Equal risk', num(d?.baselineTestSharpe), 'Equal risk on the same test period'],
+          [november ? 'Allocation review baseline' : 'Equal risk', num(d?.baselineTestSharpe), 'Baseline Sharpe on the same test period'],
           ['Moves', pct(r.moved), 'Share of points that would move this week'],
           ['Alphas', r.allocation ? `${r.allocation.points.length}` : '—', 'Alphas holding points'],
           ['Inner ρ', num(r.innerCorrelation), 'Mean pairwise correlation of the chosen alphas — lower is a more diverse book'],

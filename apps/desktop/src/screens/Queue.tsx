@@ -43,18 +43,18 @@ function scopeLabel(scope?: JobScope) {
 
 function taskLocation(task: Task): { workspace: string; scope: string } {
   const params = task.params as { job?: string; scopes?: JobScope[]; scope?: JobScope; alphaIds?: string[] } | null;
-  switch (params?.job) {
+  switch (params?.job ?? task.kind.replace(/^sync\./, '')) {
     case 'catalog': {
-      const scopes = params.scopes ?? [];
+      const scopes = params?.scopes ?? [];
       const labels = [...new Set(scopes.map(scopeLabel).filter(Boolean))].sort();
       return { workspace: 'Data', scope: labels.length ? labels.join(' / ') : 'All catalog scopes' };
     }
     case 'access': return { workspace: 'Data', scope: 'Account access' };
-    case 'alphas': return { workspace: 'Alphas', scope: scopeLabel(params.scope) || 'All alpha scopes' };
-    case 'pnl': return { workspace: 'Alphas', scope: params.alphaIds?.length ? 'Selected alphas' : scopeLabel(params.scope) || 'All alpha scopes' };
+    case 'alphas': return { workspace: 'Alphas', scope: scopeLabel(params?.scope) || 'All alpha scopes' };
+    case 'pnl': return { workspace: 'Alphas', scope: params?.alphaIds?.length ? 'Selected alphas' : scopeLabel(params?.scope) || 'All alpha scopes' };
     case 'keeperCorrelations': return { workspace: 'Alphas', scope: 'Production correlation' };
     case 'account': return { workspace: 'Portfolio', scope: 'Account record' };
-    default: return { workspace: task.kind === 'campaign' ? 'Mission Control' : 'Background jobs', scope: titleCaseJob(task.kind.replace(/[_-]/g, ' ')) };
+    default: return { workspace: task.kind === 'campaign' ? 'Mission Control' : 'Background jobs', scope: titleCaseJob(task.kind.replace(/[._-]/g, ' ')) };
   }
 }
 
@@ -140,8 +140,14 @@ export function Queue() {
     })),
   ].filter((card) => (!q || [card.title, card.key, card.workspace, card.scope, card.process?.label].some((value) => value?.toLowerCase().includes(q))) &&
     (!filter || (filter === 'active' && card.active) || (filter === 'finished' && !card.active) || (filter === 'failed' && card.failed)))
-    .sort((a, b) => Number(b.active) - Number(a.active) ||
-      (b.process?.updatedAt ?? b.task?.updatedAt ?? 0) - (a.process?.updatedAt ?? a.task?.updatedAt ?? 0));
+    .sort((a, b) => {
+      const state = (card: typeof a) => card.task?.state === 'paused' || card.process?.processPaused && card.active ? 2
+        : !card.active ? 3
+        : (card.task?.startedAt || card.task?.state === 'running' || card.process?.running || card.process?.done || card.process?.failed) ? 0 : 1;
+      return state(a) - state(b)
+        || (b.process?.createdAt ?? b.task?.createdAt ?? 0) - (a.process?.createdAt ?? a.task?.createdAt ?? 0)
+        || a.key.localeCompare(b.key);
+    });
   const groups = new Map<string, Map<string, typeof cards>>();
   for (const card of cards) {
     const scopes = groups.get(card.workspace) ?? new Map<string, typeof cards>();
@@ -252,7 +258,7 @@ export function Queue() {
       {visibleCount > limit ? <Button className="mt-2" size="sm" variant="outline" onClick={() => setLimit((n) => n + 60)}>Show more jobs ({visibleCount - limit})</Button> : null}
     </div>
     {openGroup && !result ? <Drawer open wide title={`${openGroup.workspace} · ${openGroup.scope}`} onClose={() => setOpenGroup(null)}>
-      <div className="grid gap-2 sm:grid-cols-2">{(groups.get(openGroup.workspace)?.get(openGroup.scope) ?? []).map(renderCard)}</div>
+      <div className="grid min-w-0 gap-2">{(groups.get(openGroup.workspace)?.get(openGroup.scope) ?? []).map(renderCard)}</div>
     </Drawer> : null}
     {result ? <Drawer open title={result.title} subtitle="Job results" wide onClose={() => setResult(null)}>
       <QueueJobResults key={result.id} target={result} process={data.processes.find((p) => p.id === result.id)}

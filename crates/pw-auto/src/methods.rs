@@ -179,6 +179,14 @@ pub const METHODS: &[Method] = &[
         "Divides recent change by longer-window variation and ranks the result across instruments. An alternate pipeline backfills gaps and bounds the normalised signal when those operators are available.",
     ),
     m(
+        "gen.lagged-innovation",
+        "Surprise versus prior history",
+        kind::RULES,
+        stage::GENERATE,
+        "New information relative to an earlier baseline",
+        "Scales a field's deviation from its previous mean by prior volatility. Available to the shared Workbench and Campaign generator.",
+    ),
+    m(
         "gen.relative-acceleration",
         "Relative acceleration",
         kind::RULES,

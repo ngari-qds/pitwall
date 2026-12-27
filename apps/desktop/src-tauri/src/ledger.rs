@@ -146,8 +146,12 @@ impl Core {
                 "filed under the hypothesis written for this potential alpha",
             )?
         };
+        let view = store.hypothesis_view(&id)?;
+        if drafted.from_ai {
+            self.notify("ai", "Strategy hypothesis ready", format!("{} · {filed} trials filed in Research.", view.hypothesis.draft.title));
+        }
         Ok(Hypothesized {
-            view: store.hypothesis_view(&id)?,
+            view,
             from_ai: drafted.from_ai,
             note: drafted.note,
             filed,

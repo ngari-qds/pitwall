@@ -523,6 +523,13 @@ impl Core {
             ai,
         )
         .await;
+        if ai {
+            if let Some(error) = &out.ai_error {
+                self.notify("ai", "Python alpha research", error);
+            } else if out.drafts.iter().any(|draft| draft.by != "rules") {
+                self.notify("ai", "Python alpha drafts ready", format!("{} drafts are ready in Workbench → Python alpha.", out.drafts.len()));
+            }
+        }
         self.flush_calls().await;
         Ok(out)
     }

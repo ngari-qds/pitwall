@@ -1662,7 +1662,7 @@ export interface OsmosisMethodResult {
 }
 
 export interface OsmosisComparison {
-  novemberScreen?: { screened: number; eligible: number; eligibleMissingPnl: number; weak: number; missingMetrics: number } | null;
+  novemberScreen?: { screened: number; eligible: number; eligibleMissingPnl: number; weak: number; missingMetrics: number; provisionalSelected?: string[] } | null;
   scope: CatalogScope;
   label: string;
   alphas: OsmosisAlpha[];
@@ -1680,6 +1680,17 @@ export interface OsmosisView {
   comparison: OsmosisComparison;
   explanation: string | null;
   explainedBy: string | null;
+}
+
+export interface ShadowAllocation {
+  book: { startedAt: number; baseline: [string, number][]; challenger: [string, number][] };
+  sharedDays: number;
+  missingPnl: number;
+  baselineSharpe: number | null;
+  challengerSharpe: number | null;
+  baselineDrawdown: number;
+  challengerDrawdown: number;
+  eligibleForReview: boolean;
 }
 
 export interface OsmosisPlan {
@@ -2110,6 +2121,13 @@ export interface DecorrelateRow {
   openChecks?: string[];
   rhoOriginal: number | null;
   pnlDependence?: { observations: number; spearman: number | null; recentPearson: number | null; jointLossRate: number } | null;
+  overlap?: {
+    reference: string;
+    sharedFields: string[];
+    sharedDatasets: string[];
+    pnl: { observations: number; spearman: number | null; recentPearson: number | null; jointLossRate: number; expectedJointLossRate: number } | null;
+    directions: string[];
+  } | null;
   maxLiveRho: number | null;
   maxLiveWith: string | null;
   needsPnl: boolean;
@@ -2458,6 +2476,18 @@ export interface ExperimentSummary {
   updatedAt: number;
 }
 
+export interface AlphaFamilyScore {
+  exampleTrial: string;
+  expression: string;
+  scope: string;
+  attempts: number;
+  uniqueRequests: number;
+  completed: number;
+  osSamples: number;
+  positiveOs: number;
+  medianOsSharpe: number | null;
+}
+
 export interface ExperimentTrial {
   id: string;
   alphaId: string | null;
@@ -2546,6 +2576,7 @@ export interface QueueOverview {
 }
 
 export interface SimulationProcess {
+  createdAt?: number;
   id: string;
   source: SimSource;
   experimentId?: string | null;
@@ -4188,6 +4219,7 @@ export interface Api {
   /** Every live alpha of a scope, regular ones first, with its type, PnL and points. */
   osmosisAlphas(scope: CatalogScope): Promise<OsmosisAlpha[]>;
   osmosisCompare(scope: CatalogScope, options: OsmosisOptions | null, explain: boolean): Promise<OsmosisView>;
+  osmosisShadow(scope: CatalogScope, challenger?: [string, number][]): Promise<ShadowAllocation | null>;
   osmosisSavePlan(scope: CatalogScope, index: number, options: OsmosisOptions | null): Promise<string>;
   osmosisPlans(): Promise<OsmosisPlan[]>;
   osmosisApply(planId: string, dryRun: boolean): Promise<OsmosisApplyReport>;
@@ -4216,6 +4248,7 @@ export interface Api {
   ledgerNote(id: string, body: string): Promise<HypothesisView>;
   ledgerUnfiled(limit: number): Promise<LedgerTrial[]>;
   experiments(): Promise<ExperimentSummary[]>;
+  alphaFamilyScores(): Promise<AlphaFamilyScore[]>;
   experiment(reference: string): Promise<ExperimentView | null>;
   experimentFeedback(id: string, feedback: string): Promise<void>;
   /** Files trials that ran without a hypothesis under one; it cannot be undone. */

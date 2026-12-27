@@ -475,10 +475,12 @@ export function PythonBench(_props: { onOpenQueue?: () => void }) {
   });
   async function draft() {
     if (!settings || !fields.length) return;
+    const useAi = askAi && crew.ai;
     setDraftError(null);
     try {
-      await runJob('python.drafts', () => api.pyGenerate(fields, settings, count, Math.floor(Math.random() * 1_000_000), askAi && crew.ai), (g) => {
+      await runJob('python.drafts', () => api.pyGenerate(fields, settings, count, Math.floor(Math.random() * 1_000_000), useAi), (g) => {
         remember('workbench.python.generation', g);
+        if (useAi) return;
         if (g.drafts.length) toast.success(`${g.drafts.length} Python draft(s) in Workbench → Python alpha`, { id: 'py-drafts' });
         else toast.error(g.aiError ?? 'Nothing could be drafted from these fields.', { id: 'py-drafts' });
       });

@@ -7,7 +7,7 @@
 //! parameters. You choose which to simulate, and once their daily PnL is in, each is compared with
 //! the original and with your live alphas.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use pw_brain::Settings;
 use pw_fx::{Catalog, CheckOptions};
@@ -416,7 +416,7 @@ fn rewrites(
         ),
         (
             "scale-free change",
-            format!("({operand} - ts_delay({operand}, 21)) / (abs({operand}) + abs(ts_delay({operand}, 21)) + 0.0001)"),
+            crate::grammar::relative_gap(&operand, &format!("ts_delay({operand}, 21)")),
             "ts_delay",
         ),
         (
@@ -442,6 +442,21 @@ fn rewrites(
         (
             "historical innovation",
             format!("({operand} - ts_mean({operand}, 63)) / (ts_std_dev({operand}, 63) + 0.0001)"),
+            "ts_std_dev",
+        ),
+        (
+            "surprise versus prior history",
+            crate::grammar::lagged_innovation(&operand, "63"),
+            "ts_delay",
+        ),
+        (
+            "relative persistence",
+            crate::grammar::relative_gap(&format!("ts_mean({operand}, 10)"), &format!("ts_mean({operand}, 63)")),
+            "ts_mean",
+        ),
+        (
+            "change versus prior dispersion",
+            format!("ts_delta({operand}, 10) / (ts_delay(ts_std_dev({operand}, 63), 1) + 0.0001)"),
             "ts_std_dev",
         ),
     ] {
@@ -1146,11 +1161,22 @@ pub struct Compared {
     /// Correlation of its daily PnL with the original's.
     pub rho_original: Option<f64>,
     pub pnl_dependence: Option<pw_quant::correlation::PnlDependence>,
+    pub overlap: Option<OverlapEvidence>,
     /// Its strongest correlation with a live alpha.
     pub max_live_rho: Option<f64>,
     pub max_live_with: Option<String>,
     /// Daily PnL not stored yet (fetch it to compare).
     pub needs_pnl: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlapEvidence {
+    pub reference: String,
+    pub shared_fields: Vec<String>,
+    pub shared_datasets: Vec<String>,
+    pub pnl: Option<pw_quant::correlation::PnlDependence>,
+    pub directions: Vec<&'static str>,
 }
 
 /// What the variants of an alpha did, once simulated.
@@ -1213,6 +1239,7 @@ pub fn compare_for(store: &Store, alpha_id: &str, goal: Goal) -> pw_store::Resul
             open_checks: Vec::new(),
             rho_original: None,
             pnl_dependence: None,
+            overlap: None,
             max_live_rho: None,
             max_live_with: None,
             needs_pnl: false,
@@ -1252,6 +1279,22 @@ pub fn compare_for(store: &Store, alpha_id: &str, goal: Goal) -> pw_store::Resul
                         row.max_live_rho = Some(best.rho);
                         row.max_live_with = Some(best.alpha_id);
                     }
+                    if goal == Goal::Correlation {
+                        let reference = row.max_live_with.as_deref().filter(|reference| *reference != id);
+                        let mut evidence = None;
+                        if let Some(reference) = reference {
+                            if let (Ok(alpha), Some(series)) = (store.alpha(reference), store.series(reference, pw_sync::pnl::PNL)?) {
+                                let code = [alpha.regular.as_ref(), alpha.selection.as_ref(), alpha.combo.as_ref()]
+                                    .into_iter().flatten().filter_map(|part| part.code.as_deref()).collect::<Vec<_>>().join("\n");
+                                evidence = Some(overlap_evidence(store, reference, &t.expression, &code,
+                                    pw_quant::correlation::dated_dependence(&s.days, &s.values, &series.days, &series.values))?);
+                            }
+                        }
+                        row.overlap = match evidence {
+                            Some(known) => Some(known),
+                            None => Some(overlap_evidence(store, alpha_id, &t.expression, &original.expression, row.pnl_dependence)?),
+                        };
+                    }
                 }
                 None => {
                     row.needs_pnl = true;
@@ -1289,6 +1332,37 @@ pub fn compare_for(store: &Store, alpha_id: &str, goal: Goal) -> pw_store::Resul
         rows,
         missing_pnl: missing,
     })
+}
+
+fn overlap_evidence(
+    store: &Store, reference: &str, expression: &str, other: &str,
+    pnl: Option<pw_quant::correlation::PnlDependence>,
+) -> pw_store::Result<OverlapEvidence> {
+    let catalog_fields = |code: &str| {
+        let ids = pw_store::intel::code_identifiers(code).into_iter().collect::<Vec<_>>();
+        store.fields_described(&ids)
+    };
+    let fields = catalog_fields(expression)?;
+    let peer = catalog_fields(other)?;
+    let shared_fields = fields.iter().filter(|field| peer.iter().any(|other| other.id == field.id))
+        .map(|field| field.id.clone()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    let datasets: BTreeSet<_> = peer.iter().filter_map(|field| field.dataset_id.as_ref()).collect();
+    let shared_datasets = fields.into_iter().filter_map(|field| field.dataset_id)
+        .filter(|id| datasets.contains(id)).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    let mut directions = Vec::new();
+    if !shared_fields.is_empty() || !shared_datasets.is_empty() {
+        directions.push("Try one field swap from a different dataset, then rerun on the same scope.");
+    }
+    if pnl.is_some_and(|p| p.observations >= 60 && p.joint_loss_rate - p.expected_joint_loss_rate >= 0.05) {
+        directions.push("Losses coincide more often than the marginal loss rates imply. Compare peer-group neutralization and check tail PnL.");
+    }
+    if pnl.is_some_and(|p| p.observations >= 63 && matches!((p.recent_pearson, p.spearman), (Some(r), Some(s)) if r.abs() >= s.abs() + 0.2)) {
+        directions.push("Recent Pearson exceeds full-window rank dependence. Try a timing change and compare the same dates.");
+    }
+    if directions.is_empty() {
+        directions.push("Try one exposure adjustment and retest it on matched dates. The available evidence does not isolate a cause.");
+    }
+    Ok(OverlapEvidence { reference: reference.into(), shared_fields, shared_datasets, pnl, directions })
 }
 
 /// Runs BRAIN's checks (its submission checks, correlations included) on every variant of

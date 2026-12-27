@@ -227,7 +227,7 @@ impl Vocabulary {
         SHAPES
             .iter()
             .copied()
-            .filter(|shape| crate::features::is_enabled("advanced-alpha") || !matches!(shape, Shape::RiskAdjustedDrift | Shape::RelativeAcceleration))
+            .filter(|shape| crate::features::is_enabled("advanced-alpha") || !matches!(shape, Shape::RiskAdjustedDrift | Shape::RelativeAcceleration | Shape::LaggedInnovation))
             .filter(|s| s.needs().iter().all(|r| self.has(*r)) && s.named().iter().all(|n| self.lists(n)))
             .filter(|s| {
                 !matches!(s, Shape::Gated | Shape::Confirmed | Shape::Event | Shape::Regime)
@@ -237,6 +237,7 @@ impl Vocabulary {
                 Shape::Regime => self.has_ts("ts_std_dev"),
                 Shape::PairSpread => self.spread_normaliser().is_some(),
                 Shape::RiskAdjustedDrift => self.has_ts("ts_std_dev") && self.usable.iter().any(|op| op == "ts_delta"),
+                Shape::LaggedInnovation => self.has_ts("ts_mean") && self.has_ts("ts_std_dev") && self.lists("ts_delay"),
                 Shape::RelativeAcceleration => self.usable.iter().any(|op| op == "ts_delta"),
                 _ => true,
             })
@@ -316,6 +317,7 @@ pub enum Shape {
     PairSpread,
     RiskAdjustedDrift,
     RelativeAcceleration,
+    LaggedInnovation,
 }
 
 /// Every shape, in a stable order.
@@ -342,6 +344,7 @@ pub const SHAPES: &[Shape] = &[
     Shape::PairSpread,
     Shape::RiskAdjustedDrift,
     Shape::RelativeAcceleration,
+    Shape::LaggedInnovation,
 ];
 
 impl Shape {
@@ -369,6 +372,7 @@ impl Shape {
             Shape::PairSpread => "pair-spread",
             Shape::RiskAdjustedDrift => "risk-adjusted-drift",
             Shape::RelativeAcceleration => "relative-acceleration",
+            Shape::LaggedInnovation => "lagged-innovation",
         }
     }
 
@@ -380,6 +384,7 @@ impl Shape {
             Shape::PairSpread => "gen.pairspread",
             Shape::RiskAdjustedDrift => "gen.risk-adjusted-drift",
             Shape::RelativeAcceleration => "gen.relative-acceleration",
+            Shape::LaggedInnovation => "gen.lagged-innovation",
             s => match s.kind() {
                 "nesting" => "gen.grammar.nesting",
                 "arithmetic" => "gen.grammar.arithmetic",
@@ -402,7 +407,7 @@ impl Shape {
             | Shape::Conditioned
             | Shape::RatioTs
             | Shape::Blend
-            | Shape::PairSpread | Shape::RiskAdjustedDrift | Shape::RelativeAcceleration => "arithmetic",
+            | Shape::PairSpread | Shape::RiskAdjustedDrift | Shape::RelativeAcceleration | Shape::LaggedInnovation => "arithmetic",
             Shape::UnaryTs | Shape::LogTs | Shape::Wrapped | Shape::Neutralized | Shape::Seasonality => {
                 "transform"
             }
@@ -422,7 +427,7 @@ impl Shape {
             | Shape::LogTs
             | Shape::Wrapped
             | Shape::Regime
-            | Shape::Seasonality | Shape::RiskAdjustedDrift => 1,
+            | Shape::Seasonality | Shape::RiskAdjustedDrift | Shape::LaggedInnovation => 1,
             Shape::PairSpread | Shape::RelativeAcceleration
             | Shape::Spread
             | Shape::Conditioned
@@ -460,7 +465,7 @@ impl Shape {
             | Shape::Regime
             | Shape::Seasonality
             | Shape::PairSpread => &[Role::Cs, Role::Ts],
-            Shape::RiskAdjustedDrift | Shape::RelativeAcceleration => &[Role::Cs],
+            Shape::RiskAdjustedDrift | Shape::RelativeAcceleration | Shape::LaggedInnovation => &[Role::Cs],
             Shape::GroupTs => &[Role::Group, Role::Ts],
             Shape::GroupCsTs => &[Role::Group, Role::Cs, Role::Ts],
             Shape::Pair => &[Role::Cs, Role::TsPair],
@@ -533,6 +538,7 @@ impl Shape {
                 "What a quantity did at this point of earlier years: year-over-year growth, or the same month's average in past years, which repeats."
             }
             Shape::RiskAdjustedDrift => "Price or fundamental movement scaled by its normal variation.",
+            Shape::LaggedInnovation => "Compare a signal with the mean and dispersion observed before today.",
             Shape::RelativeAcceleration => "Compare how quickly two ranked signals are changing relative to their earlier trend.",
             Shape::PairSpread => {
                 "Relative value: the gap between two related quantities against its own history, traded back toward its norm."
@@ -922,6 +928,13 @@ pub fn compose(
                 format!("{cs}(ts_delta({a}, {short}) / (ts_std_dev({a}, {long}) + 0.0001))")
             }
         }
+        Shape::LaggedInnovation => {
+            if pa.is_some_and(|p| not_a_quantity(p.kind)) { return None; }
+            let window = win(rng, pa, 21, 126);
+            let cs = take(Role::Cs, &[], None, rng, &mut ops)?;
+            ops.extend(["ts_delay".into(), "ts_mean".into(), "ts_std_dev".into()]);
+            format!("{cs}({})", lagged_innovation(a, &window.to_string()))
+        }
         Shape::RelativeAcceleration => {
             let b = leaves.get(1)?;
             if [pa, pb].into_iter().flatten().any(|p| not_a_quantity(p.kind)) { return None; }
@@ -940,6 +953,12 @@ pub fn compose(
             }
             let norm = vocab.spread_normaliser()?;
             let cs = take(Role::Cs, &[], None, rng, &mut ops)?;
+            if vocab.usable.iter().any(|op| op == "abs") && rng.below(3) == 0 {
+                ops.push("abs".into());
+                let left = format!("{cs}({a})");
+                let right = format!("{cs}({b})");
+                return Some((relative_gap(&left, &right), ops));
+            }
             let slow = [pa, pb]
                 .into_iter()
                 .flatten()
@@ -973,8 +992,19 @@ fn conditional(vocab: &Vocabulary, condition: &str, signal: &str, ops: &mut Vec<
     }
 }
 
-/// Whether a field is positive by nature (a price, a volume, a size), judged from its id. Others
-/// (returns, changes, estimates' surprises) may be zero or negative.
+/// Normalize against the history available before the current observation.
+pub(crate) const LAGGED_INNOVATION: &str = "({f1} - ts_delay(ts_mean({f1}, {w}), 1)) / (ts_delay(ts_std_dev({f1}, {w}), 1) + 0.0001)";
+
+pub(crate) fn lagged_innovation(operand: &str, window: &str) -> String {
+    LAGGED_INNOVATION.replace("{f1}", operand).replace("{w}", window)
+}
+
+/// A bounded, symmetric spread that also works for signed inputs.
+pub(crate) fn relative_gap(left: &str, right: &str) -> String {
+    format!("(({left}) - ({right})) / (abs({left}) + abs({right}) + 0.0001)")
+}
+
+/// Whether a field is positive by nature (a price, a volume, a size), judged from its id.
 pub fn positive_by_nature(operand: &str) -> bool {
     if operand.starts_with("days_from_last_change(") || operand.starts_with("vec_count(") {
         return false;

@@ -91,7 +91,7 @@ export function Writeup({ alphaId, onOpen }: { alphaId: string; onOpen: (alphaId
       if (kind === 'write') {
         const v = await api.writeupWrite(alphaId);
         take(v);
-        toast.success(v.fromAi ? (v.problems.length ? 'Drafted; fix what is listed before it is simulated' : 'Drafted and checked against the alpha') : 'No AI connected: plain step names; write the text yourself');
+        if (!v.fromAi) toast.success('Plain step names drafted. Add your description before continuing.');
       } else if (kind === 'save') {
         if (draft) take(await api.writeupSave(alphaId, draft));
       } else {

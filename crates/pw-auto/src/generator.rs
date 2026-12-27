@@ -1511,8 +1511,8 @@ mod tests {
         let grammar: Vec<&Proposal> = out.iter().filter(|p| source_of(&p.arm) == "grammar").collect();
         assert!(!grammar.is_empty() && out.iter().any(|p| source_of(&p.arm) == "template"));
         assert!(out.iter().all(|p| p.origin == "generator"));
-        let ops: HashSet<String> = out
-            .iter()
+        let ops: HashSet<String> = (9..13)
+            .flat_map(|seed| wave(&spec, &pool, &History::default(), seed, 1, &HashMap::new(), &mut |_| false))
             .flat_map(|p| {
                 pw_fx::check(&p.expression, pool.catalog.as_ref(), &CheckOptions::default())
                     .analysis

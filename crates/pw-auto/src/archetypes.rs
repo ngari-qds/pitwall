@@ -31,7 +31,40 @@ struct Def {
 }
 
 const LIBRARY: &[Def] = &[
+    Def {
+        id: "sf-smoothed-acceleration",
+        name: "Smoothed trend change",
+        template: "rank(ts_delta(ts_mean({f1}, {w}), {w}))",
+        structure: "singleField",
+        windows: &[5, 21, 63],
+        sign: 1,
+        horizon: "medium",
+        categories: &[],
+        rationale: "Smooth noisy measurements before comparing how quickly their trend is changing across instruments.",
+    },
     // ── Single field ──
+    Def {
+        id: "sf-lagged-innovation",
+        name: "Surprise versus prior history",
+        template: crate::grammar::LAGGED_INNOVATION,
+        structure: "singleField",
+        windows: &[21, 63, 126],
+        sign: 1,
+        horizon: "medium",
+        categories: &[],
+        rationale: "Rank new information against the level and dispersion known through the preceding observation.",
+    },
+    Def {
+        id: "xd-bounded-relative-gap",
+        name: "Bounded relative gap",
+        template: "(rank({f1}) - rank({f2})) / (abs(rank({f1})) + abs(rank({f2})) + 0.0001)",
+        structure: "crossDataset",
+        windows: &[],
+        sign: 1,
+        horizon: "medium",
+        categories: &[],
+        rationale: "Compare two information sources after ranking them, using a symmetric denominator to control the scale of their disagreement.",
+    },
     Def {
         id: "sf-reversal",
         name: "Short-term reversal",

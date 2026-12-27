@@ -1,0 +1,175 @@
+name: Build release bundle
+on:
+  workflow_call:
+    inputs:
+      name:
+        type: string
+        required: true
+      os:
+        type: string
+        required: true
+      target:
+        type: string
+        default: ""
+
+jobs:
+  build:
+    name: Bundle
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 90
+
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      PITWALL_LOCK: ladder,owner
+      PITWALL_LICENSE_PUBKEY: ${{ vars.PITWALL_LICENSE_PUBKEY }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            librsvg2-dev \
+            libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev \
+            libdbus-1-dev \
+            patchelf \
+            pkg-config \
+            rpm
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: ${{ inputs.target }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify updater signing key
+        shell: bash
+        run: |
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set."
+            echo "Add the updater private key as a GitHub Actions secret."
+            exit 1
+          fi
+
+      - name: Build signed bundles with updater artifacts
+        shell: bash
+        run: |
+          args=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+
+          if [ -n "${{ inputs.target }}" ]; then
+            args+=(--target "${{ inputs.target }}")
+          fi
+
+          pnpm --filter @pitwall/desktop exec tauri build "${args[@]}"
+
+      - name: Verify Apple Silicon bundle architecture
+        if: inputs.name == 'macos-arm'
+        shell: bash
+        run: |
+          contents="target/${{ inputs.target }}/release/bundle/macos/Pitwall.app/Contents"
+          info="$contents/Info.plist"
+
+          if [ ! -f "$info" ]; then
+            echo "::error::Pitwall.app Info.plist not found."
+            exit 1
+          fi
+
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info")
+          binary="$contents/MacOS/$executable"
+
+          if [ ! -f "$binary" ]; then
+            echo "::error::Application executable not found: $binary"
+            exit 1
+          fi
+
+          echo "Verifying Apple Silicon executable: $binary"
+          xcrun lipo "$binary" -verify_arch arm64
+          xcrun lipo "$binary" -info
+
+      - name: Verify Intel bundle architecture
+        if: inputs.name == 'macos-intel'
+        shell: bash
+        run: |
+          contents="target/${{ inputs.target }}/release/bundle/macos/Pitwall.app/Contents"
+          info="$contents/Info.plist"
+
+          if [ ! -f "$info" ]; then
+            echo "::error::Pitwall.app Info.plist not found."
+            exit 1
+          fi
+
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info")
+          binary="$contents/MacOS/$executable"
+
+          if [ ! -f "$binary" ]; then
+            echo "::error::Application executable not found: $binary"
+            exit 1
+          fi
+
+          echo "Verifying Intel executable: $binary"
+          xcrun lipo "$binary" -verify_arch x86_64
+          xcrun lipo "$binary" -info
+
+      - name: Collect installers and updater artifacts
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.target }}" ]; then
+            base="target/${{ inputs.target }}/release/bundle"
+          else
+            base="target/release/bundle"
+          fi
+
+          if [ ! -d "$base" ]; then
+            echo "::error::Bundle directory not found: $base"
+            exit 1
+          fi
+
+          mkdir -p out
+
+          find "$base" -type f \( \
+            -name '*.AppImage' \
+            -o -name '*.deb' \
+            -o -name '*.rpm' \
+            -o -name '*.dmg' \
+            -o -name '*-setup.exe' \
+            -o -name '*.msi' \
+            -o -name '*.sig' \
+            -o -name '*.AppImage.tar.gz' \
+            -o -name '*.app.tar.gz' \
+          \) -exec cp {} out/ \;
+
+          echo "Collected release files:"
+          ls -lah out
+
+          if [ -z "$(find out -type f -print -quit)" ]; then
+            echo "::error::No release artifacts were collected."
+            exit 1
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: bundle-${{ inputs.name }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 7

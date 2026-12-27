@@ -1,5 +1,4 @@
-import toast from 'react-hot-toast';
-import { api, errorMessage, type WriteRequest, type Written, type WrittenDraft } from '../ipc';
+import { api, type WriteRequest, type Written, type WrittenDraft } from '../ipc';
 
 /**
  * "Write with AI" requests outlive the screen that asked: a request keeps running when you move
@@ -53,10 +52,9 @@ export function noteOf(out: Written): string | null {
 
 /**
  * Asks the AI Engineer and keeps what comes back for `id`, whether or not the screen that asked is
- * still open; `where` names where the drafts will be found, for the message when it lands, and
- * `land` inserts them where they are used (with `remember`), open or not.
+ * still open. `land` inserts drafts where they are used.
  */
-export function startWrite(id: string, req: WriteRequest, where: string, land?: (out: Written) => void): Promise<Written> {
+export function startWrite(id: string, req: WriteRequest, land?: (out: Written) => void): Promise<Written> {
   const running = inflight.get(id);
   if (running) return running;
   const p = api
@@ -65,14 +63,8 @@ export function startWrite(id: string, req: WriteRequest, where: string, land?: 
       save(id, { drafts: out.drafts, note: noteOf(out), at: Date.now(), placed: false });
       // Inserted where it is used, whether or not that screen is open.
       if (out.drafts.length) land?.(out);
-      if (out.error && !out.drafts.length) toast.error(`The AI Engineer could not write this: ${out.error}`, { duration: 9000, id: `aiwrite-${id}` });
-      else toast.success(`The AI Engineer wrote ${out.drafts.length} draft(s): ${where}`, { id: `aiwrite-${id}` });
       window.dispatchEvent(new CustomEvent(WRITE_DONE, { detail: id }));
       return out;
-    })
-    .catch((e: unknown) => {
-      toast.error(errorMessage(e), { id: `aiwrite-${id}` });
-      throw e;
     })
     .finally(() => inflight.delete(id));
   inflight.set(id, p);

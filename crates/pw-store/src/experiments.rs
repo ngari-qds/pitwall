@@ -45,6 +45,20 @@ pub struct ExperimentSummary {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AlphaFamilyScore {
+    pub example_trial: String,
+    pub expression: String,
+    pub scope: String,
+    pub attempts: u32,
+    pub unique_requests: u32,
+    pub completed: u32,
+    pub os_samples: u32,
+    pub positive_os: u32,
+    pub median_os_sharpe: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExperimentTrial {
     pub id: String,
     pub alpha_id: Option<String>,
@@ -85,6 +99,40 @@ fn summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<ExperimentSummary> {
 }
 
 impl Store {
+    pub fn alpha_family_scores(&self) -> Result<Vec<AlphaFamilyScore>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare(&format!("{TRIALS}, scoped AS (
+            SELECT *, json_array(COALESCE(json_extract(settings_json, '$.instrumentType'), 'EQUITY'),
+                json_extract(settings_json, '$.region'), json_extract(settings_json, '$.delay'),
+                json_extract(settings_json, '$.universe')) AS scope
+            FROM trials WHERE family_hash IS NOT NULL AND family_hash <> ''
+        ), rollup AS (
+            SELECT family_hash, scope, MIN(id) AS example, COUNT(*) AS attempts,
+                COUNT(DISTINCT request_hash) AS requests, SUM(state='done') AS completed
+            FROM scoped GROUP BY family_hash, scope
+        ), observed AS (
+            SELECT DISTINCT family_hash, scope, alpha_id, os_sharpe FROM scoped
+            WHERE state='done' AND alpha_id IS NOT NULL AND os_sharpe IS NOT NULL
+        ), ranked AS (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY family_hash, scope ORDER BY os_sharpe, alpha_id) AS position,
+                COUNT(*) OVER (PARTITION BY family_hash, scope) AS n FROM observed
+        ), evidence AS (
+            SELECT family_hash, scope, COUNT(*) AS samples, SUM(os_sharpe > 0) AS positive,
+                AVG(CASE WHEN position BETWEEN (n+1)/2 AND (n+2)/2 THEN os_sharpe END) AS median
+            FROM ranked GROUP BY family_hash, scope
+        )
+        SELECT r.example, sample.source_text, r.scope, r.attempts, r.requests, r.completed,
+            COALESCE(e.samples,0), COALESCE(e.positive,0), e.median
+        FROM rollup r JOIN scoped sample ON sample.id=r.example
+        LEFT JOIN evidence e ON e.family_hash=r.family_hash AND e.scope=r.scope
+        ORDER BY r.completed DESC, r.example"))?;
+        Ok(stmt.query_map([], |row| Ok(AlphaFamilyScore {
+            example_trial: row.get(0)?, expression: row.get(1)?, scope: row.get(2)?,
+            attempts: row.get(3)?, unique_requests: row.get(4)?, completed: row.get(5)?,
+            os_samples: row.get(6)?, positive_os: row.get(7)?, median_os_sharpe: row.get(8)?,
+        }))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn unfiled_experiments(&self, limit: u32) -> Result<Vec<ExperimentSummary>> {
         let conn = self.read();
         let mut stmt = conn.prepare(&format!("{TRIALS} SELECT {SUMMARY} FROM trials
@@ -178,5 +226,8 @@ mod tests {
         assert_eq!(view.summary.title, "Window sweep");
         assert_eq!(view.trials[0].id, first);
         assert!(store.experiment(&legacy).unwrap().unwrap().summary.id.starts_with("family:"));
+        let scores = store.alpha_family_scores().unwrap();
+        assert_eq!(scores.len(), 1);
+        assert_eq!((scores[0].attempts, scores[0].unique_requests, scores[0].os_samples), (3, 1, 0));
     }
 }

@@ -89,6 +89,7 @@ pub struct PnlDependence {
     pub spearman: Option<f64>,
     pub recent_pearson: Option<f64>,
     pub joint_loss_rate: f64,
+    pub expected_joint_loss_rate: f64,
 }
 
 fn midranks(values: &[f64]) -> Vec<f64> {
@@ -123,6 +124,8 @@ pub fn dated_dependence(a_days: &[i32], a: &[f64], b_days: &[i32], b: &[f64]) ->
         spearman: pearson(&midranks(a), &midranks(b)).map(|c| c.rho),
         recent_pearson: trailing_pearson(a, b, 63).map(|c| c.rho),
         joint_loss_rate: joint as f64 / observations as f64,
+        expected_joint_loss_rate: (a.iter().filter(|x| **x < 0.0).count() as f64 / observations as f64)
+            * (b.iter().filter(|x| **x < 0.0).count() as f64 / observations as f64),
     })
 }
 

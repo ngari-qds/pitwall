@@ -9,10 +9,10 @@ const REPEAT_MS = 10 * 60_000;
 
 const seen = new Map<string, { count: number; at: number }>();
 let away: Notice[] = [];
-const KIND_LABEL: Record<string, string> = { batch: 'potential alphas', failed: 'simulations failed', ai: 'AI crew could not answer', synced: 'syncs finished' };
+const KIND_LABEL: Record<string, string> = { failed: 'simulations failed', synced: 'syncs finished' };
 
 /** Kinds whose titles carry changing numbers: one toast per kind, updated as more arrive. */
-const BY_KIND = new Set(['batch', 'failed', 'ai', 'synced']);
+const BY_KIND = new Set(['failed', 'synced']);
 /** Kinds that replace each other in one toast (a pause, then its end). */
 const SHARED: Record<string, string> = { paused: 'brain-rate', resumed: 'brain-rate' };
 const keyOf = (n: Notice) => (SHARED[n.kind] ? `notice:${SHARED[n.kind]}` : BY_KIND.has(n.kind) ? `notice:${n.kind}` : `notice:${n.kind}:${n.title}`);
@@ -25,10 +25,8 @@ const hidden = () => typeof document !== 'undefined' && document.visibilityState
  * background are summed up in one toast when you come back instead of all appearing at once.
  */
 export function showNotice(n: Notice) {
-  // Alpha results (potential alphas) surface ONLY as OS notifications now — never an in-app toast or
-  // card. The backend already raises the OS notification when OS notifications are on, so there is
-  // nothing to show in-window.
-  if (n.kind === 'batch') return;
+  // The backend delivers alpha and AI notices through the OS when enabled.
+  if (n.kind === 'batch' || n.kind === 'ai') return;
   if (hidden()) {
     away.push(n);
     return;
@@ -39,7 +37,7 @@ export function showNotice(n: Notice) {
   // A pause and its end replace each other; they are not counted as repeats.
   const count = !SHARED[n.kind] && prev && now - prev.at < REPEAT_MS ? prev.count + 1 : 1;
   seen.set(key, { count, at: now });
-  toast(count > 1 ? `${textOf(n)} (×${count})` : textOf(n), { id: key, duration: n.kind === 'ai' || n.kind === 'digest' ? 12000 : 6000 });
+  toast(count > 1 ? `${textOf(n)} (×${count})` : textOf(n), { id: key, duration: n.kind === 'digest' ? 12000 : 6000 });
 }
 
 /** What came while the window was in the background, as one toast. */

@@ -9,6 +9,7 @@ import { fmtInt } from '../../lib/format';
 import { STRUCTURE_LABEL } from './shared';
 import { choicesOf, useSettingsForm } from '../../lib/useSettingsForm';
 import { STRATEGIES } from '../../lib/strategies';
+import { SHARED_GRAMMAR_METHODS, SHARED_RESEARCH_TEMPLATES } from '../../lib/sharedResearchMethods';
 import { ConcurrencyChip } from '../../components/Concurrency';
 import { ThemeSelect } from '../../components/ThemeSelect';
 import { DataPicker, dataSummary } from '../../components/DataPicker';
@@ -64,6 +65,7 @@ const IDEA_KINDS: [string, string, string][] = [
   ['arithmetic', 'Arithmetic', 'crossovers, spreads, ratios, products, blends of two ideas'],
   ['transform', 'Transforms', 'abs, log of positive data, hump, neutralized against another field'],
   ['logic', 'Logic & conditions', 'if_else, &&, trade_when entered on an event'],
+  ...SHARED_GRAMMAR_METHODS.map(({ id, label, hint }): [string, string, string] => [id, label, hint]),
 ];
 
 export function PlanEditor({ detail, busy, onSave, onStart, onDiscard }: { detail: MissionDetail; busy: boolean; onSave: (p: MissionPlan) => Promise<void>; onStart: (p: MissionPlan, dirty: boolean) => void; onDiscard: () => void }) {
@@ -470,6 +472,19 @@ export function CampaignEditor({ index, campaign: c, onChange, onRemove, issues,
                 );
               })}
             </div>
+          </fieldset>
+          <fieldset className="flex flex-wrap gap-3">
+            <legend className="text-xs font-semibold text-md">Template focus</legend>
+            {SHARED_RESEARCH_TEMPLATES.map((template) => <label key={template.id} className="flex items-center gap-1.5 text-xs text-md">
+              <input type="checkbox" checked={c.spec.archetypes.includes(template.id)} onChange={(event) => {
+                const checked = event.target.checked;
+                onChange((x) => {
+                  x.spec.archetypes = checked ? [...x.spec.archetypes, template.id] : x.spec.archetypes.filter((id) => id !== template.id);
+                  return x;
+                });
+              }} />
+              {template.label}
+            </label>)}
           </fieldset>
           <p className="text-xs leading-relaxed text-lo">
             The bandit learns which templates, grammar shapes and mutations pay in which data categories, and moves the mix toward them. A wave holds only a few candidates of one family, so it explores operators instead of repeating one.

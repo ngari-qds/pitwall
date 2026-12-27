@@ -230,6 +230,95 @@ struct WeightedBook<'a> {
     members: Vec<(&'a AlphaInput, f64)>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShadowBook {
+    pub started_at: i64,
+    pub baseline: Vec<(String, u32)>,
+    pub challenger: Vec<(String, u32)>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShadowAllocation {
+    pub book: ShadowBook,
+    pub shared_days: usize,
+    pub missing_pnl: usize,
+    pub baseline_sharpe: Option<f64>,
+    pub challenger_sharpe: Option<f64>,
+    pub baseline_drawdown: f64,
+    pub challenger_drawdown: f64,
+    pub eligible_for_review: bool,
+}
+
+/// Pins both point books locally. Only dates after the snapshot can affect promotion evidence.
+pub fn shadow_allocation(
+    store: &Store, scope: &ScopeKey, challenger: Option<Vec<(String, u32)>>,
+) -> Result<Option<ShadowAllocation>> {
+    let key = format!("osmosis.shadow.{}", scope.label());
+    let book: ShadowBook = if let Some(mut challenger) = challenger {
+        let alphas = store.osmosis_alphas(scope, pw_sync::pnl::PNL)?;
+        let baseline: Vec<_> = store.point_holders(scope)?.into_iter()
+            .filter_map(|(id, points)| u32::try_from(points).ok().map(|points| (id, points)))
+            .collect();
+        challenger.retain(|(_, points)| *points > 0);
+        let ids: BTreeSet<_> = challenger.iter().map(|(id, _)| id.as_str()).collect();
+        if baseline.is_empty() || ids.len() < 10 || ids.len() != challenger.len()
+            || challenger.iter().map(|(_, points)| u64::from(*points)).sum::<u64>() != 100_000
+            || !ids.iter().all(|id| alphas.iter().any(|row| row.alpha_id == *id))
+        {
+            return Err(OsmosisError::Invalid("A shadow needs current scope points and a 100,000-point proposal across at least ten eligible scope alphas.".into()));
+        }
+        let book = ShadowBook { started_at: now_ms(), baseline, challenger };
+        store.set_meta(&key, &serde_json::to_string(&book).map_err(|e| OsmosisError::Invalid(e.to_string()))?)?;
+        book
+    } else {
+        let Some(raw) = store.meta(&key)? else { return Ok(None) };
+        serde_json::from_str(&raw).map_err(|e| OsmosisError::Invalid(e.to_string()))?
+    };
+    let ids: BTreeSet<_> = book.baseline.iter().chain(&book.challenger).map(|(id, _)| id).collect();
+    let mut inputs = Vec::with_capacity(ids.len());
+    for id in &ids {
+        if let Some(series) = store.series(id, pw_sync::pnl::PNL)? {
+            inputs.push(AlphaInput {
+                id: (*id).clone(), days: series.days, pnl: series.values,
+                os_start: None, os_sharpe: None, is_sharpe: None, turnover: None, investability_ratio: None,
+            });
+        }
+    }
+    let missing_pnl = ids.len() - inputs.len();
+    let union: Vec<_> = ids.into_iter().map(|id| (id.clone(), 1.0)).collect();
+    let start = (book.started_at.div_euclid(86_400_000) + 1) as i32;
+    let dates = WeightedBook::new(&inputs, &union).map_or_else(Vec::new, |joined| joined.days(126, start));
+    let history = |points: &[(String, u32)]| {
+        let total = points.iter().map(|(_, n)| f64::from(*n)).sum::<f64>();
+        let weights: BTreeMap<_, _> = points.iter().map(|(id, n)| (id, f64::from(*n) / total)).collect();
+        let weights: Vec<_> = union.iter().map(|(id, _)| weights.get(id).copied().unwrap_or(0.0)).collect();
+        dates.iter().map(|row| row.iter().zip(&weights).map(|(value, weight)| value * weight).sum::<f64>()).collect::<Vec<_>>()
+    };
+    let baseline = history(&book.baseline);
+    let challenger = history(&book.challenger);
+    let sharpe = |pnl: &[f64]| {
+        if pnl.len() < 30 { return None; }
+        Moments::of(pnl).map(|m| m.annual_sharpe()).filter(|s| s.is_finite())
+    };
+    let drawdown = |pnl: &[f64]| {
+        let (mut equity, mut peak, mut worst) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for value in pnl {
+            equity += value;
+            peak = peak.max(equity);
+            worst = worst.max(peak - equity);
+        }
+        worst
+    };
+    let (baseline_sharpe, challenger_sharpe) = (sharpe(&baseline), sharpe(&challenger));
+    let (baseline_drawdown, challenger_drawdown) = (drawdown(&baseline), drawdown(&challenger));
+    let eligible_for_review = matches!((baseline_sharpe, challenger_sharpe), (Some(a), Some(b)) if b >= a + 0.05)
+        && challenger_drawdown <= baseline_drawdown;
+    Ok(Some(ShadowAllocation { book, shared_days: dates.len(), missing_pnl, baseline_sharpe, challenger_sharpe,
+        baseline_drawdown, challenger_drawdown, eligible_for_review }))
+}
+
 impl<'a> WeightedBook<'a> {
     fn new(inputs: &'a [AlphaInput], weights: &[(String, f64)]) -> Option<Self> {
         let mut members = Vec::new();
@@ -596,13 +685,23 @@ pub fn compare(store: &Store, scope: &ScopeKey, options: &Options) -> Result<Com
         (selected, notes, options.methods.clone(), options.constraints.clone(), None)
     };
     let total = constraints.total_points;
-    let results: Vec<MethodResult> = osmosis::compare(&inputs, &methods, &constraints)
+    let mut results: Vec<MethodResult> = osmosis::compare(&inputs, &methods, &constraints)
         .into_iter()
         .zip(&methods)
-        .map(|(r, m)| match r {
+        .map(|(r, m)| match r.map_err(|e| e.to_string()).and_then(|mut allocation| {
+            if let Some(screen) = &november_screen {
+                methodology::cap_provisional(&mut allocation, screen, &constraints)?;
+                allocation.diagnostics.sharpe = book_sharpe(&inputs, &allocation.weights, constraints.window).unwrap_or(0.0);
+            }
+            Ok(allocation)
+        }) {
             Ok(a) => MethodResult {
                 method: m.clone(),
-                label: if options.november_review { "November review · equal points".into() } else { m.label() },
+                label: if options.november_review {
+                    if november_screen.as_ref().is_some_and(|s| !s.provisional_selected.is_empty()) {
+                        "Pitwall Allocation Review · equal core with capped provisional points".into()
+                    } else { "Pitwall Allocation Review · equal points".into() }
+                } else { m.label() },
                 recent_sharpe: book_sharpe(&inputs, &a.points.iter().map(|(id, p)| (id.clone(), f64::from(*p))).collect::<Vec<_>>(), TEST_DAYS),
                 moved: (!current.is_empty()).then(|| moved(&current, &a.points, total)),
                 inner_correlation: inner_correlation(&inputs, &a),
@@ -627,7 +726,26 @@ pub fn compare(store: &Store, scope: &ScopeKey, options: &Options) -> Result<Com
         if let Some(allocation) = results.first().and_then(|r| r.allocation.as_ref()) {
             narrowed.extend(methodology::stress(&inputs, &allocation.points));
         }
-        (ok.then_some(0), Vec::new())
+        let candidate = results.first().and_then(|r| r.allocation.as_ref()).and_then(|a| {
+            methodology::small_reallocation(&inputs, a, &constraints, november_screen.as_ref()?)
+        });
+        if let Some(mut a) = candidate {
+            a.diagnostics.sharpe = book_sharpe(&inputs, &a.weights, constraints.window).unwrap_or(0.0);
+            results.push(MethodResult {
+                method: Method::EqualWeight,
+                label: "Pitwall Allocation Review · 500-point reallocation".into(),
+                recent_sharpe: book_sharpe(&inputs, &a.weights, TEST_DAYS),
+                moved: (!current.is_empty()).then(|| moved(&current, &a.points, total)),
+                inner_correlation: inner_correlation(&inputs, &a),
+                contribution: contribution(&inputs, &a.points),
+                allocation: Some(a),
+                error: None,
+            });
+            (Some(1), Vec::new())
+        } else {
+            if ok { narrowed.push("Kept the baseline allocation. The 500-point challenger needs shared history and must pass the held-out volatility, Sharpe and downside checks.".into()); }
+            (ok.then_some(0), Vec::new())
+        }
     } else { recommend(&results) };
     let mut why = why;
     why.extend(narrowed);
@@ -843,7 +961,7 @@ pub fn save_plan(store: &Store, comparison: &Comparison, index: usize, options: 
     } else {
         options.constraints.total_points
     };
-    // Blending prior weights could reintroduce a position the November screen excluded.
+    // Blending prior weights could reintroduce a position the Pitwall eligibility screen excluded.
     let limited = if options.november_review { a.points.clone() } else { limit_change(&current, &a.points, options.max_change, total) };
     let allocations: Vec<Value> = limited
         .iter()

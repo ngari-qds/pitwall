@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, Card, NativeSelect } from '@pitwall/ui';
-import { api, errorMessage, type ExperimentSummary, type ExperimentView } from '../ipc';
+import { api, errorMessage, type AlphaFamilyScore, type ExperimentSummary, type ExperimentView } from '../ipc';
 import { Drawer } from './Drawer';
 
 const time = (at: number) => new Date(at).toLocaleString();
@@ -95,6 +95,7 @@ function reliability(row: ExperimentSummary) {
 }
 
 export function ExperimentHistory() {
+  const [families, setFamilies] = useState(false);
   const [order, setOrder] = useState('recent');
   const [rows, setRows] = useState<ExperimentSummary[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -111,6 +112,11 @@ export function ExperimentHistory() {
     return b.updatedAt - a.updatedAt;
   });
   return <div className="grid gap-2">
+    <div className="flex gap-2">
+      <Button size="sm" variant={families ? 'outline' : 'accent'} onClick={() => setFamilies(false)}>Experiments</Button>
+      <Button size="sm" variant={families ? 'accent' : 'outline'} onClick={() => setFamilies(true)}>Alpha family scorecards</Button>
+    </div>
+    {families ? <FamilyScores onOpen={setSelected} /> : <>
     <NativeSelect className="w-auto justify-self-end" aria-label="Experiment ranking" value={order} onChange={(e) => setOrder(e.target.value)}>
       <option value="recent">Most recent</option><option value="reliable">Completion reliability</option><option value="sharpe">Best IS Sharpe</option>
     </NativeSelect>
@@ -121,6 +127,51 @@ export function ExperimentHistory() {
         <Button size="sm" variant="outline" onClick={() => setSelected(row.id)}>Review</Button>
       </div>
     ))}
+    </>}
     <ExperimentDrawer reference={selected} onClose={() => setSelected(null)} />
   </div>;
+}
+
+function FamilyScores({ onOpen }: { onOpen: (id: string) => void }) {
+  const [rows, setRows] = useState<AlphaFamilyScore[] | null>(null);
+  const [error, setError] = useState('');
+  const [scope, setScope] = useState('');
+  const [minimum, setMinimum] = useState(3);
+  const [limit, setLimit] = useState(30);
+  useEffect(() => {
+    let active = true;
+    api.alphaFamilyScores().then((result) => { if (active) setRows(result); })
+      .catch((e) => { if (active) setError(errorMessage(e)); });
+    return () => { active = false; };
+  }, []);
+  const scopeName = (value: string) => {
+    const [type, region, delay, universe] = JSON.parse(value) as [string, string | null, number | null, string | null];
+    return [type, region, delay == null ? null : `D${delay}`, universe].filter(Boolean).join(' · ');
+  };
+  const rate = (row: AlphaFamilyScore) => 100 * row.positiveOs / Math.max(1, row.attempts);
+  const scores = (rows ?? []).filter((row) => (!scope || row.scope === scope) && row.osSamples >= minimum)
+    .sort((a, b) => rate(b) - rate(a) || (b.medianOsSharpe ?? -Infinity) - (a.medianOsSharpe ?? -Infinity) || b.osSamples - a.osSamples);
+  return <Card className="grid min-w-0 gap-2 p-3">
+    <div className="flex flex-wrap gap-2">
+      <NativeSelect className="w-auto" aria-label="Family scope" value={scope} onChange={(e) => { setScope(e.target.value); setLimit(30); }}>
+        <option value="">All scopes</option>
+        {[...new Set((rows ?? []).map((row) => row.scope))].sort().map((key) => <option key={key} value={key}>{scopeName(key)}</option>)}
+      </NativeSelect>
+      <NativeSelect className="w-auto" aria-label="Minimum OS observations" value={minimum} onChange={(e) => { setMinimum(Number(e.target.value)); setLimit(30); }}>
+        <option value={0}>Include unmeasured families</option><option value={3}>At least 3 OS alphas</option><option value={10}>At least 10 OS alphas</option>
+      </NativeSelect>
+    </div>
+    <p className="text-xs text-lo">Families rank by positive out-of-sample alphas per 100 recorded attempts. A repeated alpha counts once in OS evidence. Attempts include retries and unfinished work.</p>
+    {error ? <p role="alert">{error}</p> : rows == null ? <p>Reading family evidence…</p> : !scores.length ? <p>No families match this evidence filter.</p> : <>
+      <div className="overflow-x-auto"><table className="w-full text-left text-xs">
+        <thead><tr><th className="p-2">Family example</th><th>Attempts / unique</th><th>Completed</th><th>OS positive / measured</th><th>Median OS Sharpe</th><th>Positive OS / 100 attempts</th></tr></thead>
+        <tbody>{scores.slice(0, limit).map((row) => <tr key={row.exampleTrial} className="border-t border-border">
+          <td className="max-w-72 p-2"><button type="button" onClick={() => onOpen(row.exampleTrial)} className="block max-w-full truncate text-accent-ink" title={row.expression}>{row.expression}</button><span className="text-lo">{scopeName(row.scope)}</span></td>
+          <td>{row.attempts} / {row.uniqueRequests}</td><td>{row.completed}</td><td>{row.positiveOs} / {row.osSamples}</td>
+          <td>{sharpe(row.medianOsSharpe)}</td><td>{row.osSamples ? rate(row).toFixed(1) : '—'}</td>
+        </tr>)}</tbody>
+      </table></div>
+      {scores.length > limit ? <Button size="sm" variant="outline" onClick={() => setLimit((n) => n + 30)}>Show more</Button> : null}
+    </>}
+  </Card>;
 }

@@ -42,6 +42,8 @@ pub enum Mutation {
     Group,
     /// A smoother around the whole expression, for results that trade too much.
     Smooth,
+    /// Standardize the parent's innovation against its prior history.
+    Innovation,
     /// Traded only where a related field is high (`rank(f) > t ? parent : nan`).
     Gate,
     /// Added to another good result, both ranked: two ideas in one alpha.
@@ -51,12 +53,13 @@ pub enum Mutation {
     Wrap,
 }
 
-pub const MUTATIONS: [Mutation; 8] = [
+pub const MUTATIONS: [Mutation; 9] = [
     Mutation::Flip,
     Mutation::Field,
     Mutation::Operator,
     Mutation::Group,
     Mutation::Smooth,
+    Mutation::Innovation,
     Mutation::Gate,
     Mutation::Combine,
     Mutation::Wrap,
@@ -70,6 +73,7 @@ impl Mutation {
             Mutation::Operator => "operator",
             Mutation::Group => "group",
             Mutation::Smooth => "smooth",
+            Mutation::Innovation => "lagged-innovation",
             Mutation::Gate => "gate",
             Mutation::Combine => "combine",
             Mutation::Wrap => "wrap",
@@ -87,6 +91,7 @@ impl Mutation {
             Mutation::Operator => "The same idea through another operator of the same kind.",
             Mutation::Group => "The same idea compared within another peer group.",
             Mutation::Smooth => "The same idea smoothed, so it trades less.",
+            Mutation::Innovation => "The parent's surprise against the mean and dispersion available before today.",
             Mutation::Gate => {
                 "The same idea traded only where a related quantity is high, where it should be strongest."
             }
@@ -105,6 +110,9 @@ impl Mutation {
             Mutation::Operator => p.sharpe > 0.0 && (vocab.has(Role::Ts) || vocab.has(Role::Cs)),
             Mutation::Group => p.sharpe > 0.0 && vocab.has(Role::Group),
             Mutation::Smooth => p.sharpe > 0.0 && p.turnover > 0.25 && smoother(vocab).is_some(),
+            Mutation::Innovation => p.sharpe > 0.0
+                && crate::features::is_enabled("advanced-alpha")
+                && ["ts_mean", "ts_std_dev", "ts_delay"].iter().all(|name| vocab.usable.iter().any(|op| op == name)),
             Mutation::Gate => p.sharpe > 0.0 && vocab.lists("rank"),
             Mutation::Combine => p.sharpe > 0.0 && vocab.lists("rank"),
             Mutation::Wrap => {
@@ -277,6 +285,11 @@ pub fn mutate(parent: &Parent, kind: Mutation, ctx: &mut Context<'_>, rng: &mut 
     };
     let span = root.span;
     let changed = match kind {
+        Mutation::Innovation => {
+            let body = crate::oprules::operand(&pw_fx::printer::format_expr(root));
+            let window = crate::grammar::window(rng, 21, 126);
+            replace_root(root, &crate::grammar::lagged_innovation(&body, &window.to_string()))
+        }
         Mutation::Flip => {
             let inner = std::mem::replace(&mut root.kind, ExprKind::Error);
             root.kind = match inner {

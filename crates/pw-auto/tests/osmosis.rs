@@ -13,22 +13,27 @@ use pw_store::Store;
 use pw_store::catalog::ScopeKey;
 
 #[test]
-fn november_review_uses_a_compact_roster_of_eligible_alphas() {
+fn allocation_review_expands_above_the_floor_when_the_extra_alpha_improves_both_windows() {
     let store = Store::open_in_memory().unwrap();
     let first = osmosis::parse_day("2025-01-01").unwrap();
     let mut series_by_id = Vec::new();
-    for i in 0..14 {
+    for i in 0..15 {
         let id = format!("candidate-{i}");
         let mut settings = pw_brain::Settings::usa_default();
         settings.simulation_mode = (i == 12).then(|| "FAST_D1".into());
         let alpha = serde_json::from_value(serde_json::json!({
             "id":id, "type":"REGULAR", "status":if i == 13 { "DECOMMISSIONED" } else { "ACTIVE" }, "settings":settings,
             "regular":{"code":format!("rank(field_{i})")},
-            "os":{"startDate":"2025-01-01", "sharpe":if i == 11 { 1.1 } else { 1.8 },
-                "margin":0.001 * (i + 1) as f64, "returns":0.1, "turnover":0.05}
+            "osmosisPoints": if i < 10 { 10_000 } else { 0 },
+            "is":{"sharpe":1.9},
+            "os":(i != 14).then(|| serde_json::json!({
+                "startDate":"2025-01-01", "sharpe":if i == 11 { 1.1 } else { 1.8 },
+                "margin":0.001 * (i + 1) as f64, "returns":0.1, "turnover":0.05
+            }))
         })).unwrap();
         store.upsert_alpha(&alpha, None).unwrap();
-        let pnl = (0..360).map(|t| 1.0 + (f64::from(t * (i + 1)) * std::f64::consts::TAU / 360.0).sin()).collect();
+        // Orthogonal, equal-risk components over each 63-day comparison window.
+        let pnl = (0..360).map(|t| 1.0 + (f64::from(t * (i + 1)) * std::f64::consts::TAU / 63.0).sin()).collect();
         let series = pw_store::series::Series::new((first..first + 360).collect(), pnl).unwrap();
         series_by_id.push((id, series));
     }
@@ -37,18 +42,36 @@ fn november_review_uses_a_compact_roster_of_eligible_alphas() {
     let scope = ScopeKey::new("EQUITY", "USA", 1, "");
     let preview = osmosis::compare(&store, &scope, &options).unwrap();
     let evidence = preview.november_screen.unwrap();
-    assert_eq!((evidence.screened, evidence.eligible, evidence.eligible_missing_pnl), (12, 11, 11));
-    assert_eq!(preview.missing_pnl.len(), 12);
+    assert_eq!((evidence.screened, evidence.eligible, evidence.eligible_missing_pnl), (13, 11, 11));
+    assert_eq!(preview.missing_pnl.len(), 13);
     assert!(preview.results[0].allocation.is_none());
     for (id, series) in series_by_id {
         store.put_series(&id, "pnl", &series, "test").unwrap();
     }
     let comparison = osmosis::compare(&store, &scope, &options).unwrap();
-    assert_eq!(comparison.recommended, Some(0), "{:?}", comparison.results[0].error);
+    assert!(comparison.recommended.is_some(), "{:?}", comparison.results[0].error);
     let allocation = comparison.results[0].allocation.as_ref().unwrap();
-    assert_eq!(allocation.points.len(), 10);
-    assert!(allocation.points.iter().all(|(id, p)| *p == 10_000 && !["candidate-0", "candidate-11", "candidate-12", "candidate-13"].contains(&id.as_str())));
+    assert_eq!(allocation.points.len(), 12);
+    assert!(allocation.points.contains(&("candidate-14".into(), 500)));
+    assert_eq!(allocation.points.iter().map(|(_, points)| points).sum::<u32>(), 100_000);
+    assert!(allocation.points.iter().all(|(id, _)| !["candidate-11", "candidate-12", "candidate-13"].contains(&id.as_str())));
+    if let Some(challenger) = comparison.results.get(1) {
+        let revised = challenger.allocation.as_ref().unwrap();
+        assert_eq!(revised.points.len(), allocation.points.len());
+        assert_eq!(revised.points.iter().map(|(_, points)| points).sum::<u32>(), 100_000);
+        let moved: u32 = revised.points.iter().zip(&allocation.points).map(|((id, points), (original, prior))| {
+            assert_eq!(id, original);
+            points.abs_diff(*prior)
+        }).sum();
+        assert_eq!(moved, 1_000);
+    }
     assert!(comparison.why.iter().any(|line| line.contains("Prior-day 20/126")));
+    let shadow = osmosis::shadow_allocation(&store, &scope, Some(allocation.points.clone())).unwrap().unwrap();
+    assert_eq!((shadow.book.baseline.len(), shadow.book.challenger.len(), shadow.shared_days), (10, 12, 0));
+    assert!(!shadow.eligible_for_review);
+    let reopened = osmosis::shadow_allocation(&store, &scope, None).unwrap().unwrap();
+    assert_eq!(reopened.book.started_at, shadow.book.started_at);
+    assert_eq!(store.point_holders(&scope).unwrap().len(), 10);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

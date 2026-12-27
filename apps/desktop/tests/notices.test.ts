@@ -22,24 +22,28 @@ describe('notices', () => {
     potential.length = 0;
   });
 
-  it('a potential alpha is OS-only (no banner, no toast); other notices never stack', async () => {
+  it('keeps AI and potential alpha notices OS-only and groups other notices', async () => {
     const { showNotice, summariseAway } = await import('../src/lib/notices');
     const ai = { kind: 'ai', title: 'The AI Engineer could not answer', body: 'the rate limit was reached.', os: false };
-    for (let i = 0; i < 12; i++) showNotice(ai);
+    showNotice(ai);
     // Potential-alpha (alpha result) notices: delivered only as OS notifications, never in-window —
     // no animated banner and no toast.
     showNotice({ kind: 'batch', title: 'Potential alpha · Sharpe 1.4', body: '', os: false });
     showNotice({ kind: 'batch', title: 'Potential alpha · Sharpe 1.9', body: '', os: false });
     expect(potential).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+    const sync = { kind: 'synced', title: 'Data synced', body: '', os: false };
+    for (let i = 0; i < 12; i++) showNotice(sync);
     const ids = new Set(calls.map((c) => c.id));
-    expect(ids.size).toBe(1); // only the AI toast; the two batch notices did not surface in-window
+    expect(ids.size).toBe(1);
     expect(calls.at(-1)?.text).toContain('(×12)');
 
     // In the background: nothing shows until the window is back, then one summary.
     calls.length = 0;
     const doc = { visibilityState: 'hidden' };
     (globalThis as unknown as { document: typeof doc }).document = doc;
-    for (let i = 0; i < 5; i++) showNotice(ai);
+    showNotice(ai);
+    for (let i = 0; i < 5; i++) showNotice(sync);
     expect(calls).toHaveLength(0);
     doc.visibilityState = 'visible';
     summariseAway();

@@ -1,19 +1,17 @@
-import { CircleHelp, Coffee, Gauge, Minus, Palette, PanelLeftClose, PanelLeftOpen, Search, Square, X } from 'lucide-react';
+import { CircleHelp, Coffee, Minus, Palette, PanelLeftClose, PanelLeftOpen, Search, Square, X } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, errorMessage, inTauri } from '../ipc';
 import toast from 'react-hot-toast';
 import { THEMES, applyTheme, loadTheme, type ThemeChoice } from '../lib/theme';
 import { useEffect, useState } from 'react';
 import { useConcurrency } from './Concurrency';
-import { openSettings } from '../lib/intent';
 
 function SlotCounter() {
   const { c } = useConcurrency();
-  return <button type="button" className="ah-focus-ring flex h-full shrink-0 items-center gap-1.5 border-l border-white/10 px-2 text-xs text-white/80 hover:bg-white/10"
-    title="BRAIN simulation slots in use. Open simulation limits." onClick={() => openSettings('simulation')}>
-    <Gauge className={`h-3.5 w-3.5 ${c && c.effective < c.limit ? 'text-gold' : 'text-accent'}`} aria-hidden="true" />
-    <span>BRAIN slots</span><span className="font-data">{c ? `${c.inFlight}/${c.effective}` : '—'}</span>
-  </button>;
+  const label = c ? `${c.inFlight} BRAIN slots in use, ${c.effective} available` : 'BRAIN slots loading';
+  return <div className="flex shrink-0 items-center gap-0.5 border-l border-white/10 px-3" role="img" aria-label={label} title={label}>
+    {Array.from({ length: 8 }, (_, i) => <span key={i} aria-hidden="true" className={`h-2.5 w-4 border ${i < (c?.inFlight ?? 0) ? 'border-success bg-success' : i < (c?.effective ?? 8) ? 'border-white/25' : 'border-white/10 bg-white/5'}`} />)}
+  </div>;
 }
 
 export function WindowBar({ collapsed, onToggle }: { collapsed: boolean; onToggle?: () => void }) {

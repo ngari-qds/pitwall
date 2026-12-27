@@ -6,6 +6,9 @@ import { api, errorMessage, type OsmosisAlpha, type OsmosisApplyReport, type Osm
 import { Drawer } from '../../components/Drawer';
 import { fmtInt } from '../../lib/format';
 import { useRemembered } from '../../lib/useRemembered';
+import { OsmosisBulk } from './OsmosisBulk';
+import { OsmosisReplay } from './OsmosisReplay';
+import { OsmosisShadow } from './OsmosisShadow';
 import { AllocationBars, ContributionTable, MethodCards } from './Methods';
 
 type StepId = 'count' | 'method' | 'allocate';
@@ -38,7 +41,11 @@ function AllocationComparison({ comparison, candidate }: { comparison: OsmosisCo
         ['Recent daily PnL Sharpe', format(comparison.currentRecentSharpe), format(candidate.recentSharpe)],
       ].map(([label, before, after]) => <tr key={label} className="border-t border-border"><td className="p-1.5">{label}</td><td className="p-1.5 text-right font-data">{before}</td><td className="p-1.5 text-right font-data">{after}</td></tr>)}</tbody>
     </table>
-    <p className="mt-1 text-xs text-lo">PNL measures use the shared trading days available within each book. The dry run shows the changes allowed by the weekly limit.</p>
+    {comparison.novemberScreen?.provisionalSelected?.length ? <p className="mt-2 text-xs text-gold-ink">
+      Provisional IS allocation · {fmtInt(comparison.novemberScreen.provisionalSelected.reduce((sum, id) => sum + (points.get(id) ?? 0), 0))} points
+      {' · '}{comparison.novemberScreen.provisionalSelected.join(', ')}
+    </p> : null}
+    <p className="mt-1 text-xs text-lo">PnL measures use the trading dates shared within each portfolio. The dry run shows the point changes BRAIN would receive.</p>
   </Card>;
 }
 
@@ -83,7 +90,9 @@ export function OsmosisFlow({
   const [explain, setExplain] = useState(false);
   const [rules, setRules] = useState(false);
   const [plan, setPlan] = useState<{ id: string; report: OsmosisApplyReport | null } | null>(null);
-  const [poolReview, setPoolReview] = useState<{ scope: string; count: number | null; eligible?: number; missing?: number; evidence: string }[]>([]);
+  const [bulk, setBulk] = useState(false);
+  const [replay, setReplay] = useState(false);
+  const [shadow, setShadow] = useState(false);
 
   // A new scope or a new count starts the later steps again.
   useEffect(() => {
@@ -96,30 +105,6 @@ export function OsmosisFlow({
   const c = view && scope && view.comparison.label === scope.label ? view.comparison : null;
   const main = c ? c.results.findIndex((r) => r.method.kind === 'optimised2y') : -1;
   const chosen = c && selected != null ? c.results[selected] : null;
-
-  async function reviewPool() {
-    setPoolReview([]);
-    setBusy('pool');
-    try {
-      for (const target of scopes) {
-        try {
-          const { comparison } = await api.osmosisCompare(target.scope, withCount, false);
-          const result = comparison.results[0];
-          setPoolReview((rows) => [...rows, {
-            scope: target.label,
-            count: result?.allocation?.points.length ?? null,
-            eligible: comparison.novemberScreen?.eligible,
-            missing: comparison.missingPnl.length,
-            evidence: result?.error ?? comparison.why.join(' '),
-          }]);
-        } catch (e) {
-          setPoolReview((rows) => [...rows, { scope: target.label, count: null, evidence: errorMessage(e) }]);
-        }
-      }
-    } finally {
-      setBusy(null);
-    }
-  }
 
   async function compare() {
     if (!scope) return;
@@ -181,7 +166,7 @@ export function OsmosisFlow({
       onChange={(id) => go(id as StepId)}
       steps={[
         { id: 'count', title: 'Scope & how many', summary: scope ? `${short(scope.label)} · ${options.novemberReview ? `${scope.alphas} live` : `${count} of ${usable}`}` : 'pick a scope', done: !!scope && !tooFew },
-        { id: 'method', title: 'Method', summary: chosen ? chosen.label : options.novemberReview ? 'November review' : 'two-year optimiser first', disabled: !scope || tooFew, done: chosen?.allocation != null },
+        { id: 'method', title: 'Method', summary: chosen ? chosen.label : options.novemberReview ? 'Pitwall Allocation Review' : 'two-year optimiser first', disabled: !scope || tooFew, done: chosen?.allocation != null },
         { id: 'allocate', title: 'Review & apply', summary: plan?.report?.verified ? 'verified' : plan ? 'review saved' : 'save, dry-run, apply', disabled: !chosen?.allocation },
       ]}
     >
@@ -191,13 +176,18 @@ export function OsmosisFlow({
             <div className="min-h-0 flex-1 overflow-y-auto">
               <Card className="mb-3 grid gap-2 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div><h3 className="font-semibold text-hi">November allocation review</h3><p className="text-xs text-lo">Ranks eligible OS results by margin, return and low turnover. Targets the smallest diversified roster the scope can allocate.</p></div>
-                  <Button size="sm" variant="outline" loading={busy === 'pool'} disabled={busy !== null} onClick={() => void reviewPool()}>Evaluate all {scopes.length} scopes</Button>
+                  <div><h3 className="font-semibold text-hi">Pitwall Allocation Review</h3><p className="text-xs text-lo">Ranks eligible OS results by margin, return and low turnover. Expands the roster when extra alphas improve measured portfolio performance.</p></div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="outline" onClick={() => setReplay(true)}>Historical replay</Button>
+                    <Button size="sm" variant="outline" disabled={!scope} onClick={() => setShadow(true)}>Shadow book</Button>
+                    <Button size="sm" variant="accent" disabled={busy !== null} onClick={() => setBulk(true)}>Review or allocate all scopes</Button>
+                  </div>
                 </div>
-                {poolReview.length ? <div className="max-h-[35vh] overflow-auto"><table className="w-full text-left text-xs">
-                  <thead className="sticky top-0"><tr><th className="p-1.5">Scope</th><th className="p-1.5">OS candidates</th><th className="p-1.5">Missing PnL</th><th className="p-1.5">Selected</th><th className="p-1.5">Evidence</th></tr></thead>
-                  <tbody>{poolReview.map((row) => <tr key={row.scope} className="border-t border-border"><td className="whitespace-nowrap p-1.5 font-data">{short(row.scope)}</td><td className="p-1.5 font-data">{row.eligible ?? '—'}</td><td className="p-1.5 font-data">{row.missing ?? '—'}</td><td className="p-1.5 font-data">{row.count ?? '—'}</td><td className="p-1.5 text-md">{row.evidence}</td></tr>)}</tbody>
-                </table></div> : null}
+                <OsmosisBulk open={bulk} scopes={scopes} options={options} onClose={() => setBulk(false)} onChanged={onChanged} />
+                {replay ? <OsmosisReplay onClose={() => setReplay(false)} /> : null}
+                {shadow && scope ? <Drawer open title={`Shadow allocation · ${short(scope.label)}`} onClose={() => setShadow(false)}>
+                  <OsmosisShadow key={scope.label} scope={scope.scope} />
+                </Drawer> : null}
               </Card>
               <p className="mb-2 text-xs text-md">Osmosis allocates 100,000 points per region and delay.</p>
               <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4" role="radiogroup" aria-label="Scope">
@@ -277,7 +267,7 @@ export function OsmosisFlow({
           <>
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-md">
-                {options.novemberReview ? 'Screen the scope using November OS and diversification rules, then evaluate an equal-point allocation.' : `Compare candidate allocations on the same scope and review their held-out evidence over ${testDays(options)} trading days.`}
+                {options.novemberReview ? 'Compare the review baseline and a 500-point challenger on the same roster. Provisional IS exposure is capped independently.' : `Compare candidate allocations on the same scope and review their held-out evidence over ${testDays(options)} trading days.`}
               </p>
               <div className="flex items-center gap-2">
                 {!options.novemberReview ? <Button size="sm" variant="ghost" onClick={() => setRules(true)}>
@@ -336,6 +326,7 @@ export function OsmosisFlow({
             <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
               <div className="min-h-0 overflow-y-auto">
                 {c ? <AllocationComparison comparison={c} candidate={chosen} /> : null}
+                {scope ? <OsmosisShadow key={scope.label} scope={scope.scope} points={chosen.allocation?.points} /> : null}
                 <p className="mb-2 font-body text-[11px] font-semibold uppercase tracking-widest text-lo">
                   {chosen.label} · {chosen.allocation.points.length} alphas · next lock {c?.nextLock}
                 </p>

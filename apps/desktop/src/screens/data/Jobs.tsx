@@ -33,17 +33,17 @@ export function JobRow({ task: t, busy, onAction, flash, onResults }: { task: Ta
   }, [flash]);
   return (
     <div ref={ref} className={cn('min-w-0 transition-shadow duration-700', flash && 'ring-2 ring-accent ring-offset-2 ring-offset-s1')}>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
+      <div className="grid min-w-0 gap-2">
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             {t.state === 'done' && readiness?.incomplete ? <Badge variant="gold">Partial data</Badge> : <StatusBadge status={t.state} />}
             {t.state === 'waiting' && t.waitReason ? <Badge variant="gold">{WAIT_TEXT[t.waitReason] ?? t.waitReason}</Badge> : null}
-            <span className="break-words text-sm text-hi">{titleCaseJob(t.title)}</span>
+            <span className="min-w-0 flex-1 break-words text-sm font-semibold text-hi">{titleCaseJob(t.title)}</span>
           </div>
           <p className="mt-1 break-words text-xs text-md">{t.progress.message || (t.state === 'queued' ? 'queued' : '')}</p>
           {readiness ? <p className="mt-1 text-xs text-lo">{t.kind === 'sync.alphas' ? 'Alpha records saved · ' : ''}PnL stored in latest pass {readiness.stored}{pending ? ` · ${pending} outstanding` : ''}{readiness.notReady ? ` · ${readiness.notReady} preparing` : ''}{readiness.unavailable ? ` · ${readiness.unavailable} unavailable` : ''}{readiness.failed ? ` · ${readiness.failed} failed` : ''}</p> : null}
           {t.lastError && t.state !== 'done' ? <p className={cn('mt-1 break-words text-xs', t.state === 'queued' || t.state === 'waiting' ? 'text-gold-ink' : 'text-danger-ink')}>{t.lastError}</p> : null}
-          <p className="mt-0.5 font-data text-[11px] text-lo">
+          <p className="mt-0.5 break-all font-data text-[11px] text-lo">
             {t.id} · created {fmtTime(t.createdAt)}
             {t.finishedAt ? ` · finished ${fmtTime(t.finishedAt)}` : ''}
           </p>

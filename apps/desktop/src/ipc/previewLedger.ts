@@ -9,7 +9,7 @@ import { EMPTY_DRAFT, missingForSeal } from '../lib/hypothesis';
 
 type LedgerApi = Pick<
   Api,
-  'ledgerOverview' | 'ledgerHypothesis' | 'ledgerCreate' | 'ledgerScratch' | 'ledgerUpdate' | 'ledgerSeal' | 'ledgerUnseal' | 'ledgerDecide' | 'ledgerDelete' | 'ledgerNote' | 'ledgerUnfiled' | 'ledgerFile' | 'ledgerHypothesize' | 'experiments' | 'experiment' | 'experimentFeedback'
+  'ledgerOverview' | 'ledgerHypothesis' | 'ledgerCreate' | 'ledgerScratch' | 'ledgerUpdate' | 'ledgerSeal' | 'ledgerUnseal' | 'ledgerDecide' | 'ledgerDelete' | 'ledgerNote' | 'ledgerUnfiled' | 'ledgerFile' | 'ledgerHypothesize' | 'experiments' | 'experiment' | 'experimentFeedback' | 'alphaFamilyScores'
 >;
 
 /** A Workbench trial as the preview race keeps it. */
@@ -346,6 +346,7 @@ export function previewLedger(gate: () => void, raceTrials: () => RaceTrial[]) {
       }
       return [...families].map(([key, group]) => previewSummary(key, group)).sort((a, b) => b.attempts - a.attempts).slice(0, 60);
     },
+    async alphaFamilyScores() { return []; },
     async experimentFeedback(id, feedback) {
       gate();
       globalThis.localStorage?.setItem(`pw.preview.experimentFeedback.${id}`, feedback);

@@ -1284,7 +1284,7 @@ pub struct OsmosisView {
     pub explained_by: Option<String>,
 }
 
-fn osmosis_error(e: pw_auto::osmosis::OsmosisError) -> CommandError {
+pub(crate) fn osmosis_error(e: pw_auto::osmosis::OsmosisError) -> CommandError {
     match e {
         pw_auto::osmosis::OsmosisError::Store(s) => s.into(),
         pw_auto::osmosis::OsmosisError::Session(s) => s.into(),

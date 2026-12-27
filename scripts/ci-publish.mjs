@@ -2,7 +2,7 @@
 // Assemble one cross-platform release from the per-OS build artifacts and publish to the public
 // releases repo, with the in-app updater's latest.json.
 //
-// Run by .github/workflows/release.yml after every OS has built.
+// Run after the main builds settle, then again if the optional ARM bundle arrives.
 //
 // Expects:
 //   ./artifacts/<bundle-NAME>/
@@ -33,6 +33,7 @@ if (!tag) {
 
 const version = tag.replace(/^v/, '');
 const notes = process.env.NOTES || `Pitwall ${version}`;
+const dryRun = process.env.PITWALL_RELEASE_DRY_RUN === '1';
 
 const gh = (...args) =>
   execFileSync('gh', args, { encoding: 'utf8' }).trim();
@@ -62,7 +63,7 @@ const UPDATER_NAMES = {
 };
 
 // 1. Ensure the releases repository exists and is public.
-if (!ghOk('repo', 'view', repo)) {
+if (!dryRun && !ghOk('repo', 'view', repo)) {
   gh(
     'repo',
     'create',
@@ -74,7 +75,7 @@ if (!ghOk('repo', 'view', repo)) {
 }
 
 try {
-  if (gh('api', `repos/${repo}`, '--jq', '.private') === 'true') {
+  if (!dryRun && gh('api', `repos/${repo}`, '--jq', '.private') === 'true') {
     gh(
       'repo',
       'edit',
@@ -88,7 +89,7 @@ try {
   // Best effort.
 }
 
-if (!ghOk('api', `repos/${repo}/commits`)) {
+if (!dryRun && !ghOk('api', `repos/${repo}/commits`)) {
   const readme = readFileSync('scripts/releases-README.md', 'utf8');
   const b64 = Buffer.from(readme, 'utf8').toString('base64');
 
@@ -219,11 +220,29 @@ for (const dir of dirs) {
   console.log(`Registered updater platform: ${plat}`);
 }
 
-// Require every matrix target before creating or updating the public release.
-const missing = Object.values(PLAT).filter((platform) => !platforms[platform]);
-if (missing.length) {
-  throw new Error(`Missing signed updater artifacts for ${missing.join(', ')}`);
+if (!Object.keys(platforms).length) {
+  throw new Error('No signed platform bundles are available to publish.');
 }
+
+const existing = !dryRun && ghOk('release', 'view', tag, '--repo', repo);
+if (existing) {
+  const assets = JSON.parse(gh('release', 'view', tag, '--repo', repo, '--json', 'assets')).assets;
+  if (assets.some(({ name }) => name === 'latest.json')) {
+    const previous = JSON.parse(gh('release', 'download', tag, '--repo', repo, '--pattern', 'latest.json', '--output', '-'));
+    if (previous.version !== version) throw new Error(`Existing manifest does not match ${tag}.`);
+    const prefix = `https://github.com/${repo}/releases/download/${tag}/`;
+    for (const platform of Object.values(PLAT)) {
+      const entry = previous.platforms?.[platform];
+      if (!platforms[platform] && entry?.signature && entry.url?.startsWith(prefix)
+          && assets.some(({ name }) => name === decodeURIComponent(entry.url.slice(prefix.length)))) {
+        platforms[platform] = entry;
+      }
+    }
+  }
+}
+
+const missing = Object.values(PLAT).filter((platform) => !platforms[platform]);
+if (missing.length) console.log(`Platforms still pending or unavailable: ${missing.join(', ')}`);
 
 // 6. Generate the Tauri v2 updater manifest.
 const manifest = {
@@ -239,10 +258,10 @@ writeFileSync(
 );
 
 // Keep a new release private until every installer and updater file is uploaded.
-if (!ghOk('release', 'view', tag, '--repo', repo)) {
+if (!dryRun && !existing) {
   gh('release', 'create', tag, '--repo', repo, '--title', `Pitwall ${version}`, '--notes', notes, '--draft');
 }
-gh(
+if (!dryRun) gh(
   'release',
   'upload',
   tag,
@@ -252,12 +271,12 @@ gh(
   ...uploads,
   'latest.json',
 );
-if (gh('release', 'view', tag, '--repo', repo, '--json', 'isDraft', '--jq', '.isDraft') === 'true') {
+if (!dryRun && gh('release', 'view', tag, '--repo', repo, '--json', 'isDraft', '--jq', '.isDraft') === 'true') {
   gh('release', 'edit', tag, '--repo', repo, '--draft=false', '--latest');
 }
 
 console.log('');
-console.log(`Published Pitwall ${version}`);
+console.log(`${dryRun ? 'Prepared' : 'Published'} Pitwall ${version}`);
 console.log(`Repository: ${repo}`);
 console.log(`Release: ${tag}`);
 console.log(`Platforms: ${Object.keys(platforms).join(', ')}`);

@@ -13,7 +13,6 @@ vi.stubGlobal('CustomEvent', class<T> { detail: T; constructor(_t: string, o: { 
 let answer: (w: Written) => void = () => {};
 const asked = vi.fn((_r: WriteRequest) => new Promise<Written>((res) => (answer = res)));
 vi.mock('../ipc', () => ({ api: { aiWrite: (r: WriteRequest) => asked(r) }, errorMessage: String }));
-vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
 
 const { lastWrite, markPlaced, pendingWrite, startWrite } = await import('./aiWrites');
 const req = { kind: 'superalpha', settings: {}, idea: '' } as unknown as WriteRequest;
@@ -27,8 +26,8 @@ describe('AI writes outlive the screen that asked', () => {
   });
 
   it('keeps the drafts until the bench places them, and never asks twice at once', async () => {
-    const a = startWrite('superalpha', req, 'in Selections');
-    const b = startWrite('superalpha', req, 'in Selections');
+    const a = startWrite('superalpha', req);
+    const b = startWrite('superalpha', req);
     expect(b).toBe(a);
     expect(asked).toHaveBeenCalledTimes(1);
     expect(pendingWrite('superalpha')).toBe(a);

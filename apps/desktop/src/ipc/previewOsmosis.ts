@@ -4,7 +4,7 @@
 
 import type { Api, CatalogScope, OsmosisAlpha, OsmosisAllocation, OsmosisApplyReport, OsmosisFold, OsmosisMethod, OsmosisMethodResult, OsmosisOptions, OsmosisPlan, OsmosisView } from './types';
 
-type OsmosisApi = Pick<Api, 'osmosisScopes' | 'osmosisAlphas' | 'osmosisCompare' | 'osmosisSavePlan' | 'osmosisPlans' | 'osmosisApply' | 'osmosisClear' | 'osmosisDeletePlan'>;
+type OsmosisApi = Pick<Api, 'osmosisScopes' | 'osmosisAlphas' | 'osmosisCompare' | 'osmosisShadow' | 'osmosisSavePlan' | 'osmosisPlans' | 'osmosisApply' | 'osmosisClear' | 'osmosisDeletePlan'>;
 
 // Osmosis allocates per region and delay: the scope has no universe.
 const SCOPE: CatalogScope = { instrumentType: 'EQUITY', region: 'USA', delay: 1, universe: '' };
@@ -308,6 +308,7 @@ export function previewOsmosis(gate: () => void): OsmosisApi {
       }
       return view;
     },
+    async osmosisShadow() { return null; },
     async osmosisSavePlan(_scope, index, options) {
       gate();
       const o = options ?? DEFAULT_OSMOSIS_OPTIONS;

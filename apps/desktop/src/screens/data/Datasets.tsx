@@ -195,9 +195,8 @@ function FieldsTable({ page, scope }: { page: DatasetPage; scope: string }) {
   const readWithAi = async () => {
     setReading(true);
     try {
-      const r = await api.fieldProfilesClassify(page.id);
+      await api.fieldProfilesClassify(page.id);
       loadProfiles();
-      toast.success(`The Engineer read ${r.fields} field(s); ${r.changed} read differently than the rules did`, { id: 'field-profile' });
     } catch (e) {
       toast.error(errorMessage(e), { id: 'field-profile' });
     } finally {

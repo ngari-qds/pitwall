@@ -104,6 +104,13 @@ impl Core {
                 &pw_store::now_ms().to_string(),
             );
         }
+        if let Ok(result) = &out {
+            if let Some(error) = &result.ai_error {
+                self.notify("ai", "Invent used the rules", error);
+            } else if result.ai_ideas > 0 {
+                self.notify("ai", "Invent research ready", format!("{} AI ideas are ready in Workbench → Invent.", result.ai_ideas));
+            }
+        }
         self.flush_calls().await;
         out
     }
@@ -121,12 +128,22 @@ impl Core {
         let out = pw_auto::write::write(&store, cat, crew.as_ref(), &label, req)
             .await
             .map_err(crate::race::race_err);
-        if out.as_ref().is_ok_and(|o| o.error.is_some()) {
-            // The screen shows this failure itself; the runner does not report it again.
-            let _ = store.set_meta(
-                crate::research::AI_FAILURES_SHOWN,
-                &pw_store::now_ms().to_string(),
-            );
+        if let Ok(written) = &out {
+            if let Some(error) = &written.error {
+                let _ = store.set_meta(
+                    crate::research::AI_FAILURES_SHOWN,
+                    &pw_store::now_ms().to_string(),
+                );
+                self.notify("ai", "AI Engineer could not write drafts", error);
+            } else if written.drafts.is_empty() {
+                self.notify("ai", "No AI drafts passed", "Review the checks or try another research idea.");
+            } else {
+                self.notify(
+                    "ai",
+                    "AI Engineer finished",
+                    format!("{} checked drafts are ready to review.", written.drafts.len()),
+                );
+            }
         }
         self.flush_calls().await;
         out

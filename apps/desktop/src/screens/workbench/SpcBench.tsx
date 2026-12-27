@@ -240,7 +240,7 @@ export function SpcBench({ competition = false }: { competition?: boolean } = {}
             </NativeSelect>
           </div>
           <Button size="sm" variant="accent" loading={busy === 'design'} disabled={busy !== null} onClick={() => act('design', () => api.spcDesign(guidance, region || null, sector || null), 'Research draft created').then(() => setStep('prompt'))}>Build validation-first prompt</Button>
-          {ai ? <Button size="sm" variant="outline" loading={busy === 'generate'} disabled={busy !== null} onClick={() => act('generate', () => api.spcGenerate(guidance, region || null, sector || null), 'AI draft created').then(() => setStep('prompt'))}>
+          {ai ? <Button size="sm" variant="outline" loading={busy === 'generate'} disabled={busy !== null} onClick={() => act('generate', () => api.spcGenerate(guidance, region || null, sector || null)).then(() => setStep('prompt'))}>
             <Sparkles className="h-4 w-4" aria-hidden="true" /> Write a new one with AI
           </Button> : null}
         </div>
@@ -374,6 +374,9 @@ export function SpcBench({ competition = false }: { competition?: boolean } = {}
                         </span>
                       </Callout>
                     )}
+                    {!check.positions.length ? <Button size="sm" variant="outline" disabled={busy !== null} onClick={() =>
+                      act('design', () => api.spcDesign(current.prompt.thesis, current.prompt.region, current.prompt.sector), 'Simpler draft created').then(() => setStep('prompt'))
+                    }>Rebuild this thesis with simpler evidence rules</Button> : null}
                     {check.warnings.map((w) => <p key={w} className="text-xs text-gold-ink">{w}</p>)}
                     {rows.length && !check.problems.length ? (
                       <div className="flex flex-wrap items-center gap-2">

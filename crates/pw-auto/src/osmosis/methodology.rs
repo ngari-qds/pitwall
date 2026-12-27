@@ -7,6 +7,8 @@ use super::{AlphaInput, Constraints, Result, Store, WeightedBook};
 
 const CORRELATION_LIMIT: f64 = 0.70;
 const MIN_OVERLAP: usize = 60;
+const PROVISIONAL_POINTS: u32 = 500;
+const PROVISIONAL_BUDGET: u32 = 5_000;
 
 pub(super) fn constraints(base: &Constraints) -> Constraints {
     Constraints {
@@ -25,7 +27,7 @@ fn percentile(sorted: &[f64], value: f64) -> f64 {
     (first + last) as f64 / (2.0 * sorted.len() as f64)
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenEvidence {
     pub screened: usize,
@@ -33,6 +35,11 @@ pub struct ScreenEvidence {
     pub eligible_missing_pnl: usize,
     pub weak: usize,
     pub missing_metrics: usize,
+    pub provisional_eligible: usize,
+    pub correlation_rejected: usize,
+    pub concentration_rejected: usize,
+    pub marginal_rejected: usize,
+    pub provisional_selected: Vec<String>,
 }
 
 pub(super) fn pick(
@@ -43,13 +50,32 @@ pub(super) fn pick(
 ) -> Result<(Vec<AlphaInput>, Vec<String>, ScreenEvidence)> {
     let by_id: BTreeMap<_, _> = inputs.iter().map(|input| (input.id.as_str(), input)).collect();
     let mut eligible = Vec::new();
+    let mut provisional = Vec::new();
     let mut evidence = ScreenEvidence {
         screened: alphas.len(), eligible: 0, eligible_missing_pnl: 0, weak: 0, missing_metrics: 0,
+        provisional_eligible: 0, correlation_rejected: 0, concentration_rejected: 0, marginal_rejected: 0,
+        provisional_selected: Vec::new(),
     };
     for alpha in alphas {
         let id = alpha.alpha_id.as_str();
         let input = by_id.get(id).copied();
         let metric = store.alpha_metric(id, "os")?;
+        if metric.as_ref().and_then(|m| m.sharpe).is_none() {
+            // Only an absent OS Sharpe may use the provisional path. A failing OS score cannot.
+            if let Some(input) = input
+                && let Some(is_metric) = store.alpha_metric(id, "is")?
+                && is_metric.sharpe.is_some_and(|s| s >= 1.2)
+            {
+                let end = input.os_start.map_or(input.pnl.len(), |start| input.days.partition_point(|day| *day < start));
+                let windows: Vec<_> = input.pnl[end.saturating_sub(126)..end].chunks_exact(42)
+                    .filter_map(Moments::of).map(|m| m.annual_sharpe()).collect();
+                if windows.len() == 3 && windows.iter().all(|s| s.is_finite() && *s > 0.0) {
+                    // Rank by the weakest chronological block, with conservative shrinkage.
+                    let worst = windows.into_iter().fold(f64::INFINITY, f64::min);
+                    provisional.push((0.5 * worst, id, input));
+                }
+            }
+        }
         let Some((overall, [margin, returns, low_turnover])) = metric.and_then(|m| {
             Some((m.sharpe?, [m.margin?, m.returns?, -m.turnover?]))
         }).filter(|(s, factors)| s.is_finite() && factors.iter().all(|x| x.is_finite())) else {
@@ -79,6 +105,10 @@ pub(super) fn pick(
         Some((score, id, input))
     }).collect();
     ranked.sort_by(|(score_a, id_a, _), (score_b, id_b, _)| score_b.total_cmp(score_a).then_with(|| id_a.cmp(id_b)));
+    provisional.sort_by(|(score_a, id_a, _), (score_b, id_b, _)| score_b.total_cmp(score_a).then_with(|| id_a.cmp(id_b)));
+    evidence.provisional_eligible = provisional.len();
+    let provisional_ids: BTreeSet<_> = provisional.iter().map(|(_, id, _)| *id).collect();
+    ranked.extend(provisional);
 
     let rows = if ranked.is_empty() { Vec::new() } else {
         store.alphas(&AlphaFilter {
@@ -93,28 +123,189 @@ pub(super) fn pick(
     let mut selected: Vec<AlphaInput> = Vec::new();
     let mut families = BTreeSet::new();
     let mut dataset_counts = BTreeMap::<String, usize>::new();
-    for (_, _, candidate) in ranked {
-        if selected.len() >= needed { break; }
+    let floor = PROVISIONAL_POINTS.max(base.min_points);
+    for (_, id, candidate) in ranked {
+        let provisional = provisional_ids.contains(id);
+        let provisional_count = evidence.provisional_selected.len();
+        let confirmed_count = selected.len() - provisional_count;
+        let max_confirmed = (base.max_weight.min(1.0) * f64::from(constraints(base).total_points)).floor() as usize;
+        let ready = selected.len() >= needed && confirmed_count * max_confirmed >= constraints(base).total_points as usize - provisional_count * floor as usize;
+        if selected.len() >= (constraints(base).total_points / base.min_points.max(1)) as usize { break; }
+        if provisional && (confirmed_count == 0 || (provisional_count + 1) * floor as usize > PROVISIONAL_BUDGET as usize || floor != PROVISIONAL_POINTS) { continue; }
         if selected.iter().any(|other| !dated_pearson(&candidate.days, &candidate.pnl, &other.days, &other.pnl, Some(504))
-            .is_some_and(|p| p.observations >= MIN_OVERLAP && p.rho.abs() <= CORRELATION_LIMIT)) { continue; }
+            .is_some_and(|p| p.observations >= MIN_OVERLAP && p.rho.abs() <= CORRELATION_LIMIT)) {
+            evidence.correlation_rejected += 1;
+            continue;
+        }
         let Some(row) = metadata.get(candidate.id.as_str()) else { continue; };
         let family = row.family_hash.clone().unwrap_or_else(|| [row.code.as_deref(), row.selection.as_deref(), row.combo.as_deref()].into_iter().flatten().map(|p| p.split_whitespace().collect::<String>()).collect::<Vec<_>>().join("\n"));
-        if !family.is_empty() && families.contains(&family) { continue; }
+        if !family.is_empty() && families.contains(&family) {
+            evidence.concentration_rejected += 1;
+            continue;
+        }
         let identifiers: BTreeSet<_> = [row.code.as_deref(), row.selection.as_deref(), row.combo.as_deref()].into_iter().flatten()
             .flat_map(pw_store::intel::code_identifiers).collect();
         let datasets: BTreeSet<_> = store.fields_described(&identifiers.into_iter().collect::<Vec<_>>())?.into_iter()
             .filter(|field| !field.kind.as_deref().is_some_and(|kind| kind.eq_ignore_ascii_case("GROUP")))
             .filter_map(|field| field.dataset_id).collect();
-        if datasets.iter().any(|d| dataset_counts.get(d).copied().unwrap_or(0) >= dataset_limit) { continue; }
+        let cap = dataset_limit.max((selected.len() + 1).div_ceil(3));
+        if datasets.iter().any(|d| dataset_counts.get(d).copied().unwrap_or(0) >= cap) {
+            evidence.concentration_rejected += 1;
+            continue;
+        }
+        if ready && !diversifies(&selected, candidate, &evidence.provisional_selected, provisional) {
+            evidence.marginal_rejected += 1;
+            continue;
+        }
         if !family.is_empty() { families.insert(family); }
         for d in datasets { *dataset_counts.entry(d).or_default() += 1; }
         selected.push(candidate.clone());
+        if provisional { evidence.provisional_selected.push(id.to_owned()); }
     }
+    let selected_count = selected.len();
     Ok((selected, vec![
-        format!("November screen: {} of {} pass with observed metrics. {} lack required OS metrics, {} miss the Sharpe rules and {} of the passing alphas still need daily PnL for correlation.", evidence.eligible, evidence.screened, evidence.missing_metrics, evidence.weak, evidence.eligible_missing_pnl),
-        format!("Compact target: {needed} alphas. At most one per known formula family and {dataset_limit} per known dataset. Pairwise |correlation| ≤ {CORRELATION_LIMIT:.2} with ≥ {MIN_OVERLAP} aligned days. SuperAlpha component datasets may be unknown."),
-        "A missing recent OS window is permitted with a qualifying overall OS summary. Missing summary factors are excluded. Formula and dataset caps reconstruct thresholds absent from the source.".into(),
+        format!("Pitwall eligibility screen: {} of {} pass with observed metrics. {} lack required OS metrics, {} miss the Sharpe rules and {} of the passing alphas still need daily PnL for correlation.", evidence.eligible, evidence.screened, evidence.missing_metrics, evidence.weak, evidence.eligible_missing_pnl),
+        format!("{selected_count} selected with a feasible floor of {needed}. Rejections: {} correlation or overlap, {} family or dataset concentration, {} marginal portfolio evidence. Pairwise |correlation| ≤ {CORRELATION_LIMIT:.2}.", evidence.correlation_rejected, evidence.concentration_rejected, evidence.marginal_rejected),
+        format!("{} of {} provisional IS candidates selected at {PROVISIONAL_POINTS} points each, up to {PROVISIONAL_BUDGET} per scope. Three positive 42-day IS blocks support stability screening.", evidence.provisional_selected.len(), evidence.provisional_eligible),
     ], evidence))
+}
+
+fn diversifies(core: &[AlphaInput], candidate: &AlphaInput, provisional: &[String], candidate_is: bool) -> bool {
+    let confirmed = core.len() - provisional.len();
+    let reserve = f64::from(PROVISIONAL_POINTS) / 100_000.0;
+    let remainder = 1.0 - reserve * provisional.len() as f64;
+    let next_remainder = remainder - if candidate_is { reserve } else { 0.0 };
+    let next_confirmed = confirmed + usize::from(!candidate_is);
+    let before: Vec<_> = core.iter().map(|item| {
+        let weight = if provisional.contains(&item.id) { reserve } else { remainder / confirmed as f64 };
+        (item.id.clone(), weight)
+    }).collect();
+    let members = core.iter().map(|item| {
+        (item, if provisional.contains(&item.id) { reserve } else { next_remainder / next_confirmed as f64 })
+    }).chain(std::iter::once((candidate, if candidate_is { reserve } else { next_remainder / next_confirmed as f64 }))).collect();
+    let book = WeightedBook { members };
+    let rows = book.days(126, i32::MIN);
+    if rows.len() < 126 { return false; }
+    rows.chunks_exact(63).all(|block| {
+        let old: Vec<_> = block.iter().map(|row| before.iter().zip(row).map(|((_, w), x)| w * x).sum()).collect();
+        let new: Vec<_> = block.iter().map(|row| book.weighted(row)).collect();
+        let (Some(old), Some(new)) = (Moments::of(&old), Moments::of(&new)) else { return false; };
+        let gain = new.annual_sharpe() - old.annual_sharpe();
+        (gain > 0.0 && new.std <= old.std * 1.005) || (new.std < old.std && gain >= -0.02)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pw_quant::osmosis::{Allocation, Diagnostics, Method};
+
+    #[test]
+    fn provisional_points_do_not_receive_the_core_equal_weight() {
+        let mut allocation = Allocation {
+            method: Method::EqualWeight,
+            weights: Vec::new(),
+            points: (0..10).map(|i| (i.to_string(), 10_000)).collect(),
+            diagnostics: Diagnostics::default(),
+        };
+        let screen = ScreenEvidence {
+            screened: 10, eligible: 8, eligible_missing_pnl: 0, weak: 0, missing_metrics: 2,
+            provisional_selected: vec!["8".into(), "9".into()],
+            provisional_eligible: 2, correlation_rejected: 0, concentration_rejected: 0, marginal_rejected: 0,
+        };
+        cap_provisional(&mut allocation, &screen, &Constraints::default()).unwrap();
+        assert_eq!(allocation.points.iter().map(|(_, n)| n).sum::<u32>(), 100_000);
+        assert_eq!(allocation.points[8].1, PROVISIONAL_POINTS);
+        assert_eq!(allocation.points[9].1, PROVISIONAL_POINTS);
+        let rules = Constraints { max_weight: 0.1, ..Constraints::default() };
+        assert!(cap_provisional(&mut allocation, &screen, &rules).is_err());
+    }
+}
+
+pub(super) fn cap_provisional(
+    allocation: &mut pw_quant::osmosis::Allocation,
+    screen: &ScreenEvidence,
+    rules: &Constraints,
+) -> std::result::Result<(), String> {
+    if screen.provisional_selected.is_empty() { return Ok(()); }
+    let provisional = |id: &str| screen.provisional_selected.iter().any(|candidate| candidate == id);
+    let n = allocation.points.iter().filter(|(id, _)| provisional(id)).count();
+    let confirmed = allocation.points.len() - n;
+    if confirmed == 0 { return Err("A provisional allocation requires an OS-qualified core.".into()); }
+    let remaining = rules.total_points - n as u32 * PROVISIONAL_POINTS;
+    let equal = remaining / confirmed as u32;
+    let mut extra = remaining % confirmed as u32;
+    for (id, points) in &mut allocation.points {
+        *points = if provisional(id) { PROVISIONAL_POINTS } else {
+            let plus = u32::from(extra > 0);
+            extra -= plus;
+            equal + plus
+        };
+        if *points < rules.min_points || f64::from(*points) > rules.max_weight * f64::from(rules.total_points) + 1e-8 {
+            return Err("The OS-qualified core cannot absorb the remaining points within the scope caps.".into());
+        }
+    }
+    allocation.weights = allocation.points.iter().map(|(id, p)| (id.clone(), f64::from(*p) / f64::from(rules.total_points))).collect();
+    Ok(())
+}
+
+/// Fits one 500-point transfer and checks it on a later, disjoint block.
+pub(super) fn small_reallocation(
+    inputs: &[AlphaInput], base: &pw_quant::osmosis::Allocation, rules: &Constraints, screen: &ScreenEvidence,
+) -> Option<pw_quant::osmosis::Allocation> {
+    let book = WeightedBook::new(inputs, &base.weights)?;
+    let rows = book.days(504, i32::MIN);
+    if rows.len() < 189 { return None; }
+    let split = rows.len() - 63;
+    let portfolio: Vec<_> = rows.iter().map(|r| book.weighted(r)).collect();
+    let base_fit = Moments::of(&portfolio[..split])?;
+    let base_test = Moments::of(&portfolio[split..])?;
+    let lambda = 1.0 / base_fit.std.max(1e-9);
+    let transfer = 500;
+    let shift = f64::from(transfer) / f64::from(rules.total_points);
+    let cap = (rules.max_weight * f64::from(rules.total_points)).floor() as u32;
+    let tail = |values: &[f64]| {
+        let mut sorted = values.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let k = sorted.len().div_ceil(20);
+        sorted[..k].iter().sum::<f64>() / k as f64
+    };
+    let variance = |samples: &[f64]| Moments::of(samples).map_or(0.0, |m| m.std.powi(2));
+    let variances: Vec<_> = (0..book.members.len()).map(|i| variance(&rows[..split].iter().map(|row| row[i]).collect::<Vec<_>>())).collect();
+    let diagonal = |points: &[(String, u32)]| points.iter().zip(&variances).map(|((_, p), v)| (f64::from(*p) / f64::from(rules.total_points)).powi(2) * v).sum::<f64>();
+    let objective = |m: &Moments, points: &[(String, u32)]| m.mean - lambda * (0.8 * m.std.powi(2) + 0.2 * diagonal(points));
+    let mut best = None;
+    let mut best_score = objective(&base_fit, &base.points);
+    for (from, (source, before)) in base.points.iter().enumerate() {
+        if *before < rules.min_points + transfer || screen.provisional_selected.contains(source) { continue; }
+        for (to, (target, after)) in base.points.iter().enumerate() {
+            if from == to || after + transfer > cap || screen.provisional_selected.contains(target) { continue; }
+            let fit: Vec<_> = rows[..split].iter().zip(&portfolio).map(|(row, p)| p + shift * (row[to] - row[from])).collect();
+            let Some(metrics) = Moments::of(&fit) else { continue; };
+            let mut points = base.points.clone();
+            points[from].1 -= transfer;
+            points[to].1 += transfer;
+            let score = objective(&metrics, &points);
+            if score > best_score {
+                best_score = score;
+                best = Some((from, to, points, metrics.annual_sharpe()));
+            }
+        }
+    }
+    let (from, to, points, fit_sharpe) = best?;
+    let test: Vec<_> = rows[split..].iter().zip(&portfolio[split..]).map(|(row, p)| p + shift * (row[to] - row[from])).collect();
+    let performance = Moments::of(&test)?;
+    if performance.std >= base_test.std || performance.annual_sharpe() < base_test.annual_sharpe() || tail(&test) < tail(&portfolio[split..]) {
+        return None;
+    }
+    let mut allocation = base.clone();
+    allocation.weights = points.iter().map(|(id, p)| (id.clone(), f64::from(*p) / f64::from(rules.total_points))).collect();
+    allocation.points = points;
+    allocation.diagnostics.fit_sharpe = Some(fit_sharpe);
+    allocation.diagnostics.test_sharpe = Some(performance.annual_sharpe());
+    allocation.diagnostics.baseline_test_sharpe = Some(base_test.annual_sharpe());
+    allocation.diagnostics.notes.push(format!("500 points moved on the fixed roster. Final 63 shared days: daily PnL SD {:.3} → {:.3}; worst 5% mean PnL {:.3} → {:.3}.", base_test.std, performance.std, tail(&portfolio[split..]), tail(&test)));
+    Some(allocation)
 }
 
 pub(super) fn stress(inputs: &[AlphaInput], points: &[(String, u32)]) -> Vec<String> {

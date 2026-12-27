@@ -145,6 +145,11 @@ impl Core {
                 store.set_field_profile(&id, Some(k.as_str()), Some(c.as_str()), "ai", None)?;
             }
         }
+        self.notify(
+            "ai",
+            "Dataset field review ready",
+            format!("{dataset_id} · {judged} fields reviewed, {changed} differed from the rule-based profile."),
+        );
         Ok(Classified {
             fields: judged,
             changed,

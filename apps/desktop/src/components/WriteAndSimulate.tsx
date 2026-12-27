@@ -21,12 +21,14 @@ export function WriteAndSimulate({ settings }: { settings: SimSettings | null })
   const [count, setCount] = useRemembered<number>('writeandsim.count', 8);
   const [busy, setBusy] = useState<'ai' | 'rules' | null>(null);
   const [choosing, setChoosing] = useState(false);
-  const [last, setLast] = useState<{ queued: string[]; refused: number; engine: string } | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [last, setLast] = useState<{ queued: string[]; refused: number; dropped: number; engine: string } | null>(null);
 
   async function run(engine: 'ai' | 'rules') {
     if (!settings) return;
     setChoosing(false);
     setBusy(engine);
+    setDraftError(null);
     try {
       let expressions: string[];
       let dropped = 0;
@@ -35,7 +37,7 @@ export function WriteAndSimulate({ settings }: { settings: SimSettings | null })
         expressions = out.drafts.filter((d) => d.preflight.simulatable && d.expression).map((d) => d.expression);
         dropped = out.dropped;
         if (!expressions.length) {
-          toast.error(out.error ? `The AI Engineer could not write this: ${out.error}` : 'The AI Engineer wrote nothing that passed the checks here — try the rules, or another idea', { duration: 9000 });
+          setDraftError(out.error ?? 'No AI drafts passed the checks. Try the rules or change the research idea.');
           return;
         }
       } else {
@@ -64,9 +66,9 @@ export function WriteAndSimulate({ settings }: { settings: SimSettings | null })
       const q = await api.simQueue(requests, false);
       const queued = q.filter((x) => x.trialId).map((x) => x.expression);
       const refused = q.filter((x) => x.error);
-      setLast({ queued, refused: refused.length, engine: engine === 'ai' ? 'the AI Engineer' : 'the rules' });
-      toast.success(
-        `${queued.length} simulation(s) queued from ${engine === 'ai' ? 'the AI Engineer' : 'the rules'}${dropped ? ` · ${dropped} draft(s) failed the checks` : ''}${refused.length ? ` · ${refused.length} not sent: ${refused[0].error}` : ''}`,
+      setLast({ queued, refused: refused.length, dropped, engine: engine === 'ai' ? 'the AI Engineer' : 'the rules' });
+      if (engine === 'rules') toast.success(
+        `${queued.length} simulation(s) queued from the rules${refused.length ? ` · ${refused.length} not sent: ${refused[0].error}` : ''}`,
         { duration: 9000 },
       );
     } catch (e) {
@@ -117,10 +119,12 @@ export function WriteAndSimulate({ settings }: { settings: SimSettings | null })
         {settings ? `On ${settings.region} · D${settings.delay} · ${settings.universe} · ${settings.neutralization}. ` : 'Choose settings first. '}
         Every draft is checked like a simulation first; only those that pass are sent, each one simulation against your quota.
       </p>
+      {draftError ? <p role="status" className="text-xs text-danger-ink">{draftError}</p> : null}
       {last ? (
         <div className="grid min-w-0 gap-1 border border-border px-2.5 py-2">
           <p className="flex items-center gap-1.5 text-[11px] text-md">
             <Play className="h-3 w-3 text-success-ink" aria-hidden="true" /> {last.queued.length} queued from {last.engine}
+            {last.dropped ? ` · ${last.dropped} drafts failed checks` : ''}
             {last.refused ? ` · ${last.refused} not sent` : ''} — results arrive in the Queue and Results.
           </p>
           <ul className="grid max-h-32 gap-0.5 overflow-y-auto pr-1">

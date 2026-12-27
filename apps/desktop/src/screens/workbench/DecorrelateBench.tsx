@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { Badge, Button, Callout, Card, Checkbox, Input, NativeSelect, cn } from '@pitwall/ui';
 import { Dna, GitCompareArrows, PencilLine, Play, RefreshCw, Search, ShieldCheck, Shuffle } from 'lucide-react';
-import { api, errorMessage, type CatalogScope, type DecorrelateComparison, type DecorrelateOriginal, type DecorrelatePlan, type DecorrelateVariant, type GeneticSpec, type ManualRequest, type ReworkGoal } from '../../ipc';
+import { api, errorMessage, type CatalogScope, type DecorrelateComparison, type DecorrelateOriginal, type DecorrelatePlan, type DecorrelateVariant, type GeneticSpec, type ManualRequest, type ReworkGoal, type SimSettings } from '../../ipc';
 import { useRemembered } from '../../lib/useRemembered';
 import { sendToWorkbench } from '../../lib/workbenchDraft';
 import { AlphaActions } from '../../components/AlphaActions';
@@ -10,7 +10,15 @@ import { MatrixFieldPicker } from './PythonBench';
 import { FieldSetPicker } from '../../components/FieldSetPicker';
 import { Drawer } from '../../components/Drawer';
 
-type Method = DecorrelateVariant['method'];
+type Method = DecorrelateVariant['method'] | 'ratios' | 'exposures' | 'timing';
+
+function methodFor(v: DecorrelateVariant): Method {
+  if (v.method !== 'rewrite') return v.method;
+  if (v.kind === 'arithmetic') return 'ratios';
+  if (v.kind === 'group' || v.kind === 'factor') return 'exposures';
+  if (v.kind === 'condition' || v.kind === 'horizon' || v.kind === 'smooth') return 'timing';
+  return 'rewrite';
+}
 
 const KIND_TITLE: Record<string, string> = {
   history: 'Against its own history',
@@ -34,6 +42,9 @@ const KIND_TITLE: Record<string, string> = {
 
 const METHODS: { value: Method; label: string; title: string }[] = [
   { value: 'rewrite', label: 'Rewrite', title: 'The signal distributed differently: against its own history, within groups, another shape, its data’s common part taken out, another horizon' },
+  { value: 'ratios', label: 'Ratios', title: 'Bounded spreads, changes and scale comparisons' },
+  { value: 'exposures', label: 'Exposures', title: 'Peer groups and shared factor exposures' },
+  { value: 'timing', label: 'Timing', title: 'Lookbacks, smoothing and event filters' },
   { value: 'wrap', label: 'Wrap', title: 'The whole alpha inside another operator (for turnover and drawdown, only the operators that cut them)' },
   { value: 'settings', label: 'Settings', title: 'The alpha as it is, simulated with other settings' },
   { value: 'field', label: 'Field swaps', title: 'The same expression using your replacement fields' },
@@ -47,7 +58,10 @@ const GOALS: { value: ReworkGoal; label: string }[] = [
 ];
 
 /** What picks a variant: its code, and its settings when it changes them. */
-const keyOf = (v: DecorrelateVariant) => (v.settings ? `${v.expression}\u0000${JSON.stringify(v.settings)}` : v.expression);
+function variantKey(variant: DecorrelateVariant, base?: SimSettings | null) {
+  const settings = Object.entries(variant.settings ?? base ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify([variant.expression.trim(), settings]);
+}
 const ddOk = (returns?: number | null, drawdown?: number | null) => (returns == null || drawdown == null ? null : Math.abs(drawdown) < returns);
 const num = (v: number | null | undefined, d = 2) => (v == null || !Number.isFinite(v) ? '—' : v.toFixed(d));
 const pct = (v: number | null | undefined) => (v == null ? '—' : `${(v * 100).toFixed(0)}%`);
@@ -116,7 +130,7 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
           setPlan(p);
           setField(p.field);
           const first = p.variants.filter((v) => v.method === (goal === 'correlation' ? 'rewrite' : 'wrap')).filter((v) => goal !== 'correlation' || ['history', 'smooth', 'group', 'factor'].includes(v.kind));
-          setPicked(new Set(first.slice(0, goal === 'correlation' ? 6 : 8).map(keyOf)));
+          setPicked(new Set(first.slice(0, goal === 'correlation' ? 6 : 8).map((variant) => variantKey(variant, p.original.settings))));
           if (refresh) toast.success(`${alphaId}: its latest code, settings and status from BRAIN`);
         })
         .catch((e) => setError(errorMessage(e)))
@@ -135,15 +149,25 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
     else setBusy(null);
   }, [alphaId, load]);
 
-  const all = useMemo(() => [...(plan?.variants ?? []), ...generated], [plan, generated]);
+  const keyOf = useCallback((variant: DecorrelateVariant) => variantKey(variant, plan?.original.settings), [plan?.original.settings]);
+  const all = useMemo(() => {
+    const seen = new Set<string>();
+    return [...(plan?.variants ?? []), ...generated].filter((variant) => {
+      const key = keyOf(variant);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [plan, generated, keyOf]);
+  const selectedVariants = all.filter((variant) => picked.has(keyOf(variant)));
   const counts = useMemo(() => {
-    const c: Record<Method, number> = { rewrite: 0, wrap: 0, settings: 0, genetic: 0, field: 0 };
-    for (const v of all) c[v.method] += 1;
+    const c: Record<Method, number> = { rewrite: 0, wrap: 0, settings: 0, genetic: 0, field: 0, ratios: 0, exposures: 0, timing: 0 };
+    for (const v of all) c[methodFor(v)] += 1;
     return c;
   }, [all]);
   const groups = useMemo(() => {
     const m = new Map<string, DecorrelateVariant[]>();
-    for (const v of all.filter((x) => x.method === method)) m.set(v.kind, [...(m.get(v.kind) ?? []), v]);
+    for (const v of all.filter((x) => methodFor(x) === method)) m.set(v.kind, [...(m.get(v.kind) ?? []), v]);
     return [...m.entries()];
   }, [all, method]);
   const anatomy = plan?.anatomy ?? null;
@@ -177,10 +201,14 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
   }
 
   async function simulate() {
-    if (!plan?.original.settings || !picked.size || busy) return;
+    if (!plan?.original.settings || !selectedVariants.length || busy) return;
     setBusy('simulate');
     try {
-      const reqs: ManualRequest[] = all.filter((v) => picked.has(keyOf(v))).map((v) => ({ expression: v.expression, settings: v.settings ?? plan.original.settings!, label: labelFor(plan.original.alphaId, goal) }));
+      const reqs: ManualRequest[] = selectedVariants.map((variant) => ({
+        expression: variant.expression,
+        settings: variant.settings ?? plan.original.settings!,
+        label: labelFor(plan.original.alphaId, goal),
+      }));
       const out = await api.simQueue(reqs, false);
       const queued = out.filter((q) => q.trialId).length;
       const reused = out.filter((q) => q.reused).length;
@@ -439,14 +467,7 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
                 );
               })}
             </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-3 py-2">
-              <span className="min-w-0 flex-1 truncate text-[11px] text-lo" title="Each with the original’s settings (or its own), labelled for the comparison; repeats are not sent again">{o?.settings ? `${picked.size} picked across methods · the original’s settings unless a variant has its own` : 'The original’s settings are not stored: refresh it from BRAIN.'}</span>
-              <Button size="sm" variant="ghost" onClick={() => setPicked(new Set())} disabled={!picked.size}>Clear</Button>
-              {onOpenQueue ? <Button size="sm" variant="ghost" onClick={onOpenQueue}>Queue</Button> : null}
-              <Button size="sm" variant="fire" loading={busy === 'simulate'} disabled={!picked.size || !o?.settings || !!busy} onClick={simulate}>
-                <Play className="h-3.5 w-3.5" aria-hidden="true" /> Simulate {picked.size}
-              </Button>
-            </div>
+
           </>
         ) : (
           <>
@@ -498,7 +519,23 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
                               <span className="block">{r.pnlDependence.observations} shared days</span>
                             </details> : null}
                           </td>
-                          <td className="px-2 py-1.5 font-data" title={r.maxLiveWith ?? undefined}>{r.needsPnl ? '—' : num(r.maxLiveRho)}</td>
+                          <td className="px-2 py-1.5 font-data" title={r.maxLiveWith ?? undefined}>
+                            {r.needsPnl ? '—' : num(r.maxLiveRho)}
+                            {r.overlap ? <details className="mt-0.5 min-w-32 max-w-72 whitespace-normal font-sans text-[11px] text-lo">
+                              <summary className="cursor-pointer text-accent-ink">Explain overlap</summary>
+                              <div className="grid gap-1 py-1">
+                                <p>Reference {r.overlap.reference}</p>
+                                <p className="break-words">Shared fields {r.overlap.sharedFields.join(', ') || 'none found in the catalog'}</p>
+                                <p className="break-words">Shared datasets {r.overlap.sharedDatasets.join(', ') || 'none found in the catalog'}</p>
+                                {r.overlap.pnl ? <p>{r.overlap.pnl.observations} shared days · joint losses {pct(r.overlap.pnl.jointLossRate)} · independence baseline {pct(r.overlap.pnl.expectedJointLossRate)} · 63d Pearson {num(r.overlap.pnl.recentPearson)}</p> : <p>Paired PnL evidence unavailable.</p>}
+                                <ul className="list-disc pl-4">{r.overlap.directions.map((line) => <li key={line}>{line}</li>)}</ul>
+                                <div className="flex flex-wrap gap-1">
+                                  {r.overlap.sharedDatasets.length || r.overlap.sharedFields.length ? <Button size="sm" variant="outline" onClick={() => { setMethod('field'); setTab('variants'); }}>Field swaps</Button> : null}
+                                  <Button size="sm" variant="outline" onClick={() => { setMethod('exposures'); setTab('variants'); }}>Exposure variants</Button>
+                                </div>
+                              </div>
+                            </details> : null}
+                          </td>
                         </>
                       ) : null}
                       <td className="px-2 py-1.5 text-[11px]">
@@ -535,6 +572,17 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
             </div>
           </>
         )}
+        {plan ? (
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-3 py-2">
+              <span className="min-w-0 flex-1 truncate text-[11px] text-lo" title="Each with the original’s settings (or its own), labelled for the comparison; repeats are not sent again">{o?.settings ? `${picked.size} picked across methods · the original’s settings unless a variant has its own` : 'The original’s settings are not stored: refresh it from BRAIN.'}</span>
+              <Button size="sm" variant="outline" onClick={() => setPicked(new Set(all.map(keyOf)))} disabled={!all.length || selectedVariants.length === all.length || !!busy}>Select all methods</Button>
+              <Button size="sm" variant="ghost" onClick={() => setPicked(new Set())} disabled={!picked.size}>Clear</Button>
+              {onOpenQueue ? <Button size="sm" variant="ghost" onClick={onOpenQueue}>Queue</Button> : null}
+              <Button size="sm" variant="fire" loading={busy === 'simulate'} disabled={!selectedVariants.length || !o?.settings || !!busy} onClick={simulate}>
+                <Play className="h-3.5 w-3.5" aria-hidden="true" /> Simulate {selectedVariants.length}
+              </Button>
+            </div>
+        ) : null}
       </Card>
 
       <Drawer

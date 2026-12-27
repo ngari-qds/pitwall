@@ -76,6 +76,7 @@ pub struct SimulationProcess {
     pub label: Option<String>,
     pub scope: Option<String>,
     pub updated_at: i64,
+    pub created_at: i64,
     pub process_paused: bool,
     pub process_stopped: bool,
     pub waiting: u32,
@@ -145,7 +146,7 @@ impl Store {
             "WITH history AS (
                 SELECT {SOURCE_SQL} AS source, tc.campaign_id, tc.campaign_name,
                        json_extract(t.capsule_json, '$.experimentId') AS experiment_id,
-                       json_extract(t.capsule_json, '$.label') AS label, t.state, t.updated_at,
+                       json_extract(t.capsule_json, '$.label') AS label, t.state, t.updated_at, t.created_at,
                        json_extract(t.settings_json, '$.region') || ' D' || json_extract(t.settings_json, '$.delay')
                            || ' · ' || json_extract(t.settings_json, '$.universe') AS scope,
                        COALESCE(c.status = 'paused', 0) OR pause.key IS NOT NULL AS paused,
@@ -164,7 +165,7 @@ impl Store {
                SELECT process_id, MIN(source), MIN(experiment_id), MIN(campaign_id), MIN(campaign_name), MIN(label),
                       MAX(paused), SUM(state IN ('planned', 'queued')), SUM(state = 'running'),
                       SUM(state = 'done'), SUM(state = 'failed'), SUM(state = 'cancelled'),
-                      CASE WHEN COUNT(DISTINCT scope) > 1 THEN 'Cross-scope' ELSE MIN(scope) END, MAX(updated_at), MAX(stopped)
+                      CASE WHEN COUNT(DISTINCT scope) > 1 THEN 'Cross-scope' ELSE MIN(scope) END, MAX(updated_at), MAX(stopped), MIN(created_at)
                FROM processes
                WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key = 'queue.dismiss.' || process_id)
                GROUP BY 1 ORDER BY (SUM(state IN ('planned', 'queued', 'running')) > 0) DESC, MAX(updated_at) DESC, 1"
@@ -185,6 +186,7 @@ impl Store {
             scope: row.get(12)?,
             updated_at: row.get(13)?,
             process_stopped: row.get(14)?,
+            created_at: row.get(15)?,
         }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -304,7 +306,7 @@ impl Store {
     fn queue_trial_page(&self, source: Option<&str>, active: bool, process: Option<&str>, offset: u32, limit: u32) -> Result<Vec<ManualTrial>> {
         let conn = self.read();
         let mut stmt = conn.prepare(&format!(
-            "SELECT * FROM (
+            "SELECT * FROM (SELECT body.*, MAX(CASE WHEN state='done' THEN abs(sharpe) END) OVER () AS peak_sharpe FROM (
                SELECT t.id, e.source_text, e.canonical_hash, t.settings_json, t.state, t.alpha_id, t.error_json,
                       json_extract(t.capsule_json, '$.label'), t.created_at, t.updated_at,
                       m.sharpe, m.fitness, m.turnover, m.returns, m.drawdown, m.margin, a.status,
@@ -317,10 +319,15 @@ impl Store {
                LEFT JOIN hypothesis h ON h.id = t.hypothesis_id
                WHERE (?2 = 0 OR t.state IN ('planned', 'queued', 'running'))
                  AND (?4 IS NOT NULL OR t.id NOT IN (SELECT trial_id FROM trial_dismissed))
-             )
+             ) AS body
              WHERE (?1 IS NULL OR source = ?1)
                AND (?4 IS NULL OR (process_id = ?4 AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'queue.dismiss.' || ?4)))
-             ORDER BY CASE WHEN ?4 IS NOT NULL AND state = 'done' THEN 0 ELSE 1 END, created_at DESC, id LIMIT ?3 OFFSET ?5"
+             )
+             ORDER BY CASE WHEN ?4 IS NOT NULL THEN CASE WHEN state = 'done' AND sharpe IS NOT NULL THEN 0 WHEN state = 'done' THEN 1 ELSE 2 END END,
+                      CASE WHEN ?4 IS NOT NULL AND state = 'done' THEN CAST((peak_sharpe - abs(sharpe)) * 10 + 0.000000001 AS INTEGER) END,
+                      CASE WHEN ?4 IS NOT NULL AND state = 'done' THEN abs(fitness) END DESC NULLS LAST,
+                      CASE WHEN ?4 IS NOT NULL AND state = 'done' THEN turnover END ASC NULLS LAST,
+                      CASE WHEN ?4 IS NOT NULL AND state = 'done' THEN abs(sharpe) END DESC, created_at DESC, id LIMIT ?3 OFFSET ?5"
         ))?;
         let rows = stmt
             .query_map(params![source, i64::from(active), limit, process, offset], |r| {

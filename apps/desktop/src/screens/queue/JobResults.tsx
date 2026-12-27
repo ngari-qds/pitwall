@@ -68,7 +68,8 @@ export function QueueJobResults({ target, process, task, onAlpha }: {
               {row.error?.message ? <p className="text-danger-ink">{row.error.message}</p> : null}
             </td>
             <td className="whitespace-nowrap px-2 py-1.5">{process?.processPaused && ['planned', 'queued'].includes(row.state) ? (process.processStopped ? 'Pending · stopped' : 'Pending · paused') : progressLabel(row.state)}</td>
-            <td className="px-2 py-1.5 font-data">{metric(row.sharpe)}</td><td className="px-2 py-1.5 font-data">{metric(row.fitness)}</td>
+            <td className="px-2 py-1.5 font-data" title={row.sharpe == null ? undefined : `As simulated: ${metric(row.sharpe)}`}>{metric(row.sharpe == null ? null : Math.abs(row.sharpe))}</td>
+            <td className="px-2 py-1.5 font-data" title={row.fitness == null ? undefined : `As simulated: ${metric(row.fitness)}`}>{metric(row.fitness == null ? null : Math.abs(row.fitness))}</td>
             <td className="px-2 py-1.5 font-data">{row.turnover == null ? '—' : `${metric(row.turnover * 100)}%`}</td>
           </tr>)}</tbody>
         </table>

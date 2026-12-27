@@ -543,6 +543,13 @@ async fn experiments(core: State<'_, Arc<Core>>) -> CmdResult<Vec<pw_store::expe
 }
 
 #[tauri::command]
+async fn alpha_family_scores(core: State<'_, Arc<Core>>) -> CmdResult<Vec<pw_store::experiments::AlphaFamilyScore>> {
+    let (_, store) = core.gate().await?;
+    tokio::task::spawn_blocking(move || store.alpha_family_scores())
+        .await.map_err(|e| CommandError::new("internal", e.to_string()))?.map_err(CommandError::from)
+}
+
+#[tauri::command]
 async fn experiment(core: State<'_, Arc<Core>>, reference: String) -> CmdResult<Option<pw_store::experiments::ExperimentView>> {
     let (_, store) = core.gate().await?;
     tokio::task::spawn_blocking(move || store.experiment(&reference))
@@ -1369,6 +1376,18 @@ async fn osmosis_compare(
 ) -> CmdResult<research::OsmosisView> {
     core.osmosis_compare(&scope, &options.unwrap_or_default(), explain)
         .await
+}
+
+#[tauri::command]
+async fn osmosis_shadow(
+    core: State<'_, Arc<Core>>,
+    scope: pw_store::catalog::ScopeKey,
+    challenger: Option<Vec<(String, u32)>>,
+) -> CmdResult<Option<pw_auto::osmosis::ShadowAllocation>> {
+    let (_, store) = core.gate().await?;
+    tokio::task::spawn_blocking(move || pw_auto::osmosis::shadow_allocation(&store, &scope, challenger))
+        .await.map_err(|e| CommandError::new("internal", e.to_string()))?
+        .map_err(research::osmosis_error)
 }
 
 #[tauri::command]
@@ -2566,6 +2585,7 @@ pub fn run() {
             ledger_note,
             ledger_unfiled,
             experiments,
+            alpha_family_scores,
             experiment,
             experiment_feedback,
             ledger_file,
@@ -2686,6 +2706,7 @@ pub fn run() {
             osmosis_scopes,
             osmosis_alphas,
             osmosis_compare,
+            osmosis_shadow,
             osmosis_save_plan,
             osmosis_plans,
             osmosis_apply,

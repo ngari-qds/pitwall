@@ -117,7 +117,6 @@ export function AlphaBench({ onOpenQueue, onSavedTemplate }: { onOpenQueue?: () 
                       toast.success('In the editor: check it, then simulate');
                     }}
                     useLabel="Edit"
-                    where="the first is in the Regular alpha editor, the rest under Write with AI"
                     land={(out) => remember(DRAFT_KEYS.source, out.drafts[0].expression)}
                   />
                 </Panel>
