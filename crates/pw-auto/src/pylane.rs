@@ -568,8 +568,6 @@ pub fn batch(
         }
         if !pool.iter().any(|x| x.id == id) {
             pool.push(PoolField {
-                underutilized: None,
-                dataset_underutilized: None,
                 id,
                 kind: prep.kind,
                 user_count: known.and_then(|p| p.user_count),
@@ -584,8 +582,6 @@ pub fn batch(
                 .any(|p| p.id == g && p.kind.eq_ignore_ascii_case("GROUP"))
         {
             pool.push(PoolField {
-                underutilized: None,
-                dataset_underutilized: None,
                 id: g.to_string(),
                 kind: pw_pyalpha::kit::PrepKind::Group,
                 user_count: None,
