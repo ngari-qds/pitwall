@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Callout, Field, Input, NativeSelect, Skeleton } from '@pitwall/ui';
 import { FolderInput, Lightbulb } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type HypothesisCard, type LedgerTrial } from '../../ipc';
 import { TrialsTable } from './TrialsTable';
 import { ExperimentHistory } from '../../components/ExperimentHistory';

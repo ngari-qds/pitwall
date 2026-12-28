@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { Badge, Button, Callout, Card, Checkbox, Field, Input, NativeSelect, Tabs, cn } from '@pitwall/ui';
 import { CheckCircle2, Search, ShieldCheck, XCircle } from 'lucide-react';
 import { api, errorMessage, type OsmosisScope, type PowerPoolCandidate, type PowerPoolMarks, type PowerPoolPicked, type PowerPoolReview, type PowerPoolTagged } from '../../ipc';

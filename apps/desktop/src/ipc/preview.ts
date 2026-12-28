@@ -324,7 +324,7 @@ const previewMethodsOff = new Set<string>();
 let previewBudget: number | null = null;
 
 export const previewApi: Api = {
-  async aqpPlan(eventId) { gate(); return { eventId, allocated: 0, candidates: [] }; },
+  async aqpPlan(eventId) { gate(); return { eventId, allocated: 0, candidates: [], bookSize: 0, bookMissingHistory: 0, unlabeledOs: 0, missingCandidateHistory: 0 }; },
   async aqpAllocate() { throw { kind: 'invalid', message: 'AQP tagging requires BRAIN' }; },
   async spcRemote() { gate(); return { count: 0, results: [], form: { modelFamily: { choices: [] } } }; },
   async spcSubmitLive() { throw { kind: 'invalid', message: 'SPC submission requires BRAIN' }; },
@@ -517,8 +517,11 @@ export const previewApi: Api = {
   },
   async screenUnsubmitted(filter) {
     const rows = await previewApi.alphas({ ...filter, status: 'UNSUBMITTED', kind: 'REGULAR' });
-    return rows.filter((alpha) => (alpha.is?.turnover ?? Infinity) <= (filter.maxTurnover ?? 1) && !!alpha.code)
-      .map((alpha) => ({ alpha, datasets: ['Preview dataset'], newDatasets: 0, recentDatasetUses: 1 }));
+    return { rows: [], missingPnl: rows.map((alpha) => alpha.alphaId), rejectedHistory: 0 };
+  },
+  async repairPlan() {
+    return { failures: [], inlineExpression: null, settings: null,
+      history: { years: 0, observations: 0, problem: 'Daily PnL is unavailable in the preview.' } };
   },
   async alphasMatching(filter) {
     return (await previewApi.alphas({ ...filter, limit: 1_000_000, offset: 0 })).length;

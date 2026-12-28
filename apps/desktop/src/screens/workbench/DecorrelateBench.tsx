@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { Badge, Button, Callout, Card, Checkbox, Input, NativeSelect, cn } from '@pitwall/ui';
 import { Dna, GitCompareArrows, PencilLine, Play, RefreshCw, Search, ShieldCheck, Shuffle } from 'lucide-react';
 import { api, errorMessage, type CatalogScope, type DecorrelateComparison, type DecorrelateOriginal, type DecorrelatePlan, type DecorrelateVariant, type GeneticSpec, type ManualRequest, type ReworkGoal, type SimSettings } from '../../ipc';

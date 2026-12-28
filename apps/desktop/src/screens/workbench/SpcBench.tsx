@@ -2,7 +2,7 @@ import { SpcRemotePanel } from './SpcRemotePanel';
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { Badge, Button, Callout, Card, Checkbox, Field, Input, NativeSelect, StepNav, Stepper, Textarea, cn } from '@pitwall/ui';
 import { AlertTriangle, CheckCircle2, ClipboardCopy, Play, Plus, Save, SearchCheck, Sparkles, Trash2, XCircle } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { invoke } from '@tauri-apps/api/core';
 import { api, errorMessage, inTauri, type SpcInstrument, type SpcOverview, type SpcPromptDraft, type SpcRemote, type SpcRunRecord, type SpcView } from '../../ipc';
 import { useCrew } from '../../components/AiNotice';
@@ -81,7 +81,7 @@ function CopyRow({ label, value, mono }: { label: string; value: string; mono?: 
 }
 
 /** Shared SPC draft, validation and submission workspace for Workbench and Portfolio. */
-export function SpcBench({ competition = false }: { competition?: boolean } = {}) {
+export function SpcBench({ competition = false, onReadiness }: { competition?: boolean; onReadiness?: (id: string) => void } = {}) {
   const [remote, setRemote] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [o, setO] = useState<SpcOverview | null>(null);
@@ -173,16 +173,22 @@ export function SpcBench({ competition = false }: { competition?: boolean } = {}
 
   const { ai } = useCrew();
   const executionModels = o?.executionModels ?? [];
-  const providers = [...new Set(executionModels.map((choice) => choice.provider))].sort();
-  const providerModels = executionModels.filter((choice) => choice.provider === runProvider);
+  const eligibleModels = executionModels.filter((choice) => !searching || choice.canSearch);
+  const providers = [...new Set(eligibleModels.map((choice) => choice.provider))].sort();
+  const providerModels = eligibleModels.filter((choice) => choice.provider === runProvider);
   const execution = runProvider
     ? providerModels.find((choice) => choice.model === runModel)
-    : executionModels.find((choice) => choice.isDefault);
+    : eligibleModels.find((choice) => choice.isDefault);
   const canSearch = execution?.canSearch ?? (!runProvider && !!o?.canSearch);
   const modelFamilies = form?.modelFamily?.choices ?? [];
   const modelOptions = modelFamilies.flatMap((family) => family.items);
   const savedModel = current?.prompt.modelVersion;
-  const modelAccepted = !!savedModel && modelOptions.some((item) => item.value === savedModel);
+  const claudeModelKey = (model: string) => {
+    const upstream = model.replace(/^us\.anthropic\./, '');
+    return upstream.startsWith('claude-') ? upstream.replace(/-v1(?::0)?$/, '') : model;
+  };
+  const modelAccepted = !!savedModel && (modelOptions.some((item) => item.value === savedModel)
+    || modelOptions.filter((item) => claudeModelKey(item.value) === claudeModelKey(savedModel)).length === 1);
   const rawSampleAccepted = exactSample(current?.prompt.outputJson);
   const c = o?.coverage;
   const dirty = !!current && (draft.name !== current.prompt.name || draft.thesis !== current.prompt.thesis || draft.promptText !== current.prompt.promptText || draft.region !== current.prompt.region || draft.sector !== current.prompt.sector || draft.frequency !== current.prompt.frequency || draft.weight !== current.prompt.weight);
@@ -330,13 +336,13 @@ export function SpcBench({ competition = false }: { competition?: boolean } = {}
               <div className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto pr-1">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                   {ai ? <>
-                  <Field label="Execution provider" className="w-48">
+                  <Field label="Execution provider" className="w-48 max-w-full">
                     <NativeSelect value={runProvider} disabled={busy !== null} onChange={(e) => { setRunProvider(e.target.value); setRunModel(''); }}>
-                      <option value="">AI Engineer default</option>
+                      <option value="">{searching && !executionModels.some((choice) => choice.isDefault && choice.canSearch) ? 'Choose a web provider' : 'AI Engineer default'}</option>
                       {providers.map((provider) => <option key={provider}>{provider}</option>)}
                     </NativeSelect>
                   </Field>
-                  {runProvider ? <Field label="Execution model" className="w-64">
+                  {runProvider ? <Field label="Execution model" className="w-64 max-w-full">
                     <NativeSelect value={runModel} disabled={busy !== null} onChange={(e) => setRunModel(e.target.value)}>
                       <option value="">Choose a model</option>
                       {providerModels.map((choice) => <option key={choice.model} value={choice.model}>{choice.model}{choice.canSearch ? ' · web' : ''}</option>)}
@@ -347,11 +353,20 @@ export function SpcBench({ competition = false }: { competition?: boolean } = {}
                     <Play className="h-4 w-4" aria-hidden="true" /> Run prompt
                   </Button>
                   <span title="The provider may charge for web searches.">
-                    <Checkbox label="Search the web, like the competition" checked={searching} disabled={busy !== null} onChange={(e) => setSearch(e.target.checked)} />
+                    <Checkbox label="Search the web, like the competition" checked={searching} disabled={busy !== null} onChange={(e) => {
+                      const search = e.target.checked;
+                      setSearch(search);
+                      if (search && !execution?.canSearch) { setRunProvider(''); setRunModel(''); }
+                    }} />
                   </span></> : null}
                   <span className="text-[11px] text-lo">{current.prompt.runAt ? `last run ${new Date(current.prompt.runAt).toLocaleString()} · ${current.prompt.model ?? '?'} ${current.prompt.modelVersion ?? ''}` : 'Not run yet.'}</span>
                 </div>
                 {dirty ? <p className="text-xs text-gold-ink">Save the current draft before testing it.</p> : null}
+                {onReadiness ? <Button size="sm" variant="outline" className="justify-self-start" disabled={dirty || busy !== null}
+                  onClick={() => onReadiness(current.prompt.id)}>Open readiness review</Button> : null}
+                {!ai ? <Callout tone="accent" title="Run inside Pitwall">
+                  Add an Anthropic API key in Settings → AI &amp; crew and enable provider-backed research. Return here, select Anthropic and a Claude model, then enable web search and run the prompt.
+                </Callout> : null}
                 {o && !canSearch && ai ? <p className="text-xs text-gold-ink">Choose a web-enabled model, connect a compatible provider in Settings → AI &amp; crew, or paste a sample generated externally.</p> : null}
                 {current.lastRun ? <p className="text-xs text-md">{current.lastRun.searched ? `Provider reported ${current.lastRun.searches} web searches.` : 'Model run without requested web search.'}</p> : null}
                 {history.length ? <details className="border border-border p-2">

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, Input } from '@pitwall/ui';
 import { Wallet } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage, type BudgetPlan } from '../ipc';
 import { useScreenActive } from '../lib/screenActive';
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Card, EmptyState, PageHeader, Skeleton, Tabs } from '@pitwall/ui';
 import { Activity, ClipboardList, Eye, FileText, Lock, ScrollText } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage, type HypothesisDraft, type HypothesisView, type LedgerOverview } from '../ipc';
 import { KEYS, STATUS_TONE, UNFILED } from '../lib/hypothesis';
 import { useRemembered } from '../lib/useRemembered';

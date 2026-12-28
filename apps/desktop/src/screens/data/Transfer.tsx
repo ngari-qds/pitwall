@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Badge, Button, Card, EmptyState, Field, NativeSelect, Skeleton } from '@pitwall/ui';
 import { ArrowRight, Plane, Play } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type ManualRequest, type Queued, type ScopeStatus, type TransferCandidate, type TransferStudy } from '../../ipc';
 import { remember } from '../../lib/kept';
 import { openQueue } from '../../lib/intent';

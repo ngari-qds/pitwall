@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Badge, Button, Card, DataText, Field, Input, KeyValue, Panel, SectionHeading, StepNav, Stepper, Textarea, useStep, type Step } from '@pitwall/ui';
 import { LayoutTemplate } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type SimSettings, type Templatized } from '../../ipc';
 import { shortHash } from '../../lib/format';
 import { useRemembered } from '../../lib/useRemembered';

@@ -65,7 +65,7 @@ Then the OS toolkits Tauri needs:
 not hidden). To ship with the **Operator Ladder removed**, set it on the build/publish command:
 
 ```bash
-PITWALL_LOCK=ladder scripts/publish-release.sh ...
+PITWALL_LOCK=spc-research,ladder scripts/publish-release.sh ...
 ```
 
 Use the **same** flavour on every OS for a given release, or Windows and Linux users would get
@@ -73,10 +73,10 @@ different apps. Omit `PITWALL_LOCK` for a full build.
 
 **Two builds, by design:**
 
-- **Public release** (what ships to the releases repo): `PITWALL_LOCK=ladder,owner` **and**
-  `PITWALL_LICENSE_PUBKEY=<pubkey>`. The Ladder is absent, licensing is required, and **owner tools
-  (licence issuing) are compiled out** — the capability cannot function in a locked build whatever
-  files are on the machine. CI defaults to `ladder,owner`.
+- **Public release** (what ships to the releases repo): CI always locks `spc-research` and also
+  includes any comma-separated feature IDs in the `PITWALL_LOCK` Actions repository variable.
+  Use `PITWALL_LOCK=spc-research` for Studio-only locking. The original SPC prompts panel stays
+  available. `PITWALL_LICENSE_PUBKEY` separately configures public-build licensing.
 - **Owner build** (for you only, never published): build with `scripts/build-installers.sh` and **no**
   `PITWALL_LOCK` and **no** `PITWALL_LICENSE_PUBKEY`. You get every feature — the Ladder and the
   Settings → Session **Issue a licence** panel — and no licence gate. This build is for your own
@@ -94,10 +94,10 @@ build time means the app opens for anyone (so dev builds just work). To require 
    ```
 2. Build/publish with that **public** key set (alongside the lock), on **every** OS:
    ```bash
-   PITWALL_LICENSE_PUBKEY="<public key>" PITWALL_LOCK=ladder scripts/publish-release.sh --notes "…"
+   PITWALL_LICENSE_PUBKEY="<public key>" PITWALL_LOCK=spc-research scripts/publish-release.sh --notes "…"
    ```
    ```powershell
-   $env:PITWALL_LICENSE_PUBKEY = "<public key>"; $env:PITWALL_LOCK = "ladder"
+   $env:PITWALL_LICENSE_PUBKEY = "<public key>"; $env:PITWALL_LOCK = "spc-research"
    pwsh -File scripts\publish-release.ps1 --notes "…"
    ```
 3. Issue a licence to each allowed user and send them the text; they paste it into the app
@@ -128,7 +128,7 @@ uploads that OS's installers and signed updater artifact, and merges that OS's e
 ```bash
 export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/pitwall_updater.key)"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
-PITWALL_LOCK=ladder scripts/publish-release.sh --notes "What changed"
+PITWALL_LOCK=spc-research scripts/publish-release.sh --notes "What changed"
 ```
 
 **Windows (PowerShell):**
@@ -136,12 +136,12 @@ PITWALL_LOCK=ladder scripts/publish-release.sh --notes "What changed"
 ```powershell
 $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content $HOME\.tauri\pitwall_updater.key -Raw
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
-$env:PITWALL_LOCK = "ladder"
+$env:PITWALL_LOCK = "spc-research"
 scripts/publish-release.ps1 --notes "What changed"
 ```
 
-Flags: `--no-build` (skip the build and just upload what's already in `target/release/bundle` —
-handy if the build already succeeded and only the upload failed), `--draft` (make the release a
+Flags: `--no-build` (reuse a previously built public bundle from `target/release/bundle`; confirm it
+was built with Studio locked before retrying), `--draft` (make the release a
 draft), `--notes "..."` (release notes).
 
 The first build on a machine is slow (full release compile + the AppImage tool downloads on Linux).
@@ -163,7 +163,7 @@ just push a tag.
   - `RELEASES_TOKEN` — a token that may push releases to the public downloads repo (classic PAT with
     `repo`, or fine-grained with Contents: read & write on `sigmarift/pitwall-releases`)
 - Variables (optional): `PITWALL_RELEASES_REPO` (default `sigmarift/pitwall-releases`),
-  `PITWALL_LICENSE_PUBKEY` (to require a licence), `PITWALL_LOCK` (default `ladder`).
+  `PITWALL_LICENSE_PUBKEY` (to require a licence), `PITWALL_LOCK` (set to `spc-research` for Studio-only locking).
 
 **Each release** — bump `version` in `tauri.conf.json` + `package.json`, commit, then:
 

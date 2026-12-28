@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, NativeSelect, Textarea, cn } from '@pitwall/ui';
 import { Bot, Plus, Sparkles } from 'lucide-react';
-import { errorMessage, type SimSettings, type StructureClass, type Written, type WrittenDraft } from '../ipc';
+import { errorMessage, type SimSettings, type StructureClass, type Written, type WrittenDraft, type WriteRequest } from '../ipc';
 import { WRITE_DONE, lastWrite, noteOf, pendingWrite, startWrite } from '../lib/aiWrites';
 import { openSettings } from '../lib/intent';
 import { useRemembered } from '../lib/useRemembered';
@@ -26,6 +26,7 @@ export function AiWrite({
   className,
   brief,
   accept,
+  superGoal,
 }: {
   kind: 'alpha' | 'superalpha';
   settings: SimSettings | null;
@@ -40,6 +41,7 @@ export function AiWrite({
   land?: (out: Written) => void;
   className?: string;
   brief?: string;
+  superGoal?: WriteRequest['superGoal'];
   accept?: (draft: WrittenDraft) => boolean;
 }) {
   const crew = useCrew();
@@ -71,7 +73,7 @@ export function AiWrite({
     setBusy(true);
     setNote(null);
     try {
-      const out = await startWrite(id, { kind, settings, idea: [brief, idea.trim()].filter(Boolean).join('\n'), count, structures: structures ?? [], own: own ?? null }, land);
+      const out = await startWrite(id, { kind, settings, idea: [brief, idea.trim()].filter(Boolean).join('\n'), count, structures: structures ?? [], own: own ?? null, superGoal }, land);
       setDrafts(out.drafts);
       setNote(noteOf(out));
     } catch (error) {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Button, Callout, Card, Field, Input, NativeSelect, Panel, Tabs, Textarea, ToggleRow, cn } from '@pitwall/ui';
 import { FlaskConical, KeyRound, Plus, RotateCcw, Trash2 } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type AiOverview, type AiSettings, type Charter, type ModelInfo, type ModelProbe, type PrivacyMode, type ProviderView } from '../../ipc';
 import { fmtInt } from '../../lib/format';
 import { Drawer } from '../../components/Drawer';

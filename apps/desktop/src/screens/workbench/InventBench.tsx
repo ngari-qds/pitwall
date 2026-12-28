@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Badge, Button, Card, Checkbox, EmptyState, Input, NativeSelect, Textarea, cn } from '@pitwall/ui';
 import { Check, Database, GitBranch, Layers, ListOrdered, PenLine, Play, Settings2, Sigma, Sparkles, Waves, X, type LucideIcon } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type CatalogScope, type DataChoice, type DataStrategy, type Idea, type IdeaKind } from '../../ipc';
 import { STRATEGIES } from '../../lib/strategies';
 import { useRemembered } from '../../lib/useRemembered';

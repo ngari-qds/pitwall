@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { Badge, Button, Callout, Card, Input, NativeSelect, Tabs, cn } from '@pitwall/ui';
 import { ArrowUpRight, Layers, ListChecks, Play, Rocket, Scale, Search, TriangleAlert } from 'lucide-react';
 import { api, errorMessage, type CatalogScope, type LadderFieldRule, type LadderSpec, type ScopeField, type ManualRequest, type OperatorChoice, type OperatorStanding, type Rung, type TrialJudged } from '../../ipc';
@@ -53,6 +53,7 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
   const [spec, setSpec] = useRemembered<LadderSpec>('workbench.ladder.spec', DEFAULT_LADDER);
   const [windowsText, setWindowsText] = useRemembered('workbench.ladder.windows', '');
   const [rung] = useRemembered<Rung | null>('workbench.ladder.rung', null);
+  const [baseline, setBaseline] = useRemembered('workbench.ladder.baseline', false);
   const [chosen, setChosen] = useState<Set<number>>(new Set());
   const [rungTrials, setRungTrials] = useRemembered<string[]>('workbench.ladder.trials', []);
   // A rung built or judged while you were elsewhere is here when you come back.
@@ -62,6 +63,7 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
   const [standing, setStanding] = useState<OperatorStanding | null>(null);
   const [refreshingAudit, setRefreshingAudit] = useState(false);
   const [tab, setTab] = useRemembered<'expressions' | 'left' | 'results'>('workbench.ladder.tab', 'expressions');
+  const [page, setPage] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [scopeOpen, setScopeOpen] = useState(false);
   const [fieldsOpen, setFieldsOpen] = useState(false);
@@ -77,7 +79,10 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
   useEffect(() => {
     api.operatorStanding().then(setStanding).catch(() => setStanding(null));
   }, []);
-  useEffect(() => setChosen(new Set((rung?.items ?? []).map((_, i) => i))), [rung]);
+  useEffect(() => {
+    setChosen(new Set((rung?.items ?? []).map((_, i) => i)));
+    setPage(0);
+  }, [rung]);
 
   async function refreshAudit() {
     setRefreshingAudit(true);
@@ -94,7 +99,7 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
   async function build(wrap: string[], number: number) {
     if (!settings) return;
     try {
-      await runJob('ladder.rung', () => api.ladderRung({ settings, fields, wrap, spec: effective, rung: number }), (r) => {
+      await runJob('ladder.rung', () => api.ladderRung({ settings, fields, wrap, spec: effective, rung: number, baseline }), (r) => {
         remember('workbench.ladder.rung', r);
         remember('workbench.ladder.judged', null);
         // The new rung's own simulations are judged next, not the previous rung's.
@@ -113,13 +118,21 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
     const items = rung.items.filter((_, i) => chosen.has(i));
     if (!items.length) return;
     setBusy('simulate');
+    const trials = new Set(rungTrials);
     try {
       const requests: ManualRequest[] = items.map((i) => ({ expression: i.expression, settings, label: `Ladder rung ${rung.rung} · ${rung.rung ? "Wrap" : "Seed"} · ${fields.length === 1 ? fields[0] : `${fields.length} fields`} · ${i.operator}`, hypothesisId: hypothesis.effective, kind: 'REGULAR' }) as ManualRequest);
-      const q = await api.simQueue(requests, false);
-      const sent = q.filter((x) => x.trialId).map((x) => x.trialId as string);
-      const refused = q.filter((x) => x.error);
-      setRungTrials(sent);
-      toast.success(`Rung ${rung.rung}: ${sent.length} queued${refused.length ? ` · ${refused.length} not sent: ${refused[0].error}` : ''}`, { id: 'ladder', duration: 8000 });
+      let queued = 0;
+      let refused = 0;
+      let reason: string | null = null;
+      for (let from = 0; from < requests.length; from += 10_000) {
+        const batch = await api.simQueue(requests.slice(from, from + 10_000), false);
+        for (const result of batch) {
+          if (result.trialId) { trials.add(result.trialId); queued++; }
+          if (result.error) { refused++; reason ??= result.error; }
+        }
+        setRungTrials([...trials]);
+      }
+      toast.success(`Rung ${rung.rung}: ${queued} queued${refused ? ` · ${refused} not sent · ${reason}` : ''}`, { id: 'ladder', duration: 8000 });
     } catch (e) {
       toast.error(errorMessage(e), { id: 'ladder' });
     } finally {
@@ -165,7 +178,7 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
       const plan = { ...d.plan };
       const first = plan.campaigns[0];
       if (!first) throw new Error('the plan has no campaign to make a ladder of');
-      plan.campaigns = [{ ...first, name: `Operator Ladder · ${fields.length < 3 ? fields.join(', ') : `${fields.length} fields`}`, objective: 'Test fields across eligible operators and wrap the strongest results in later rungs.', spec: { ...first.spec, kind: 'ladder', fields, ladder: effective, scope: { instrumentType: settings.instrumentType, region: settings.region, delay: settings.delay, universe: settings.universe } } }];
+      plan.campaigns = [{ ...first, name: `Operator Ladder · ${fields.length < 3 ? fields.join(', ') : `${fields.length} fields`}`, objective: 'Test fields across eligible operators and wrap the strongest results in later rungs.', spec: { ...first.spec, kind: 'ladder', fields, ladder: { ...effective, baseline }, scope: { instrumentType: settings.instrumentType, region: settings.region, delay: settings.delay, universe: settings.universe } } }];
       await api.missionSavePlan(d.mission.id, plan);
       toast.success('A ladder campaign is planned: review and start it in Missions', { id: 'ladder', duration: 8000 });
       onOpenMissions?.();
@@ -193,6 +206,12 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
     return ranked;
   }, [judged]);
   const best = shown.slice(0, Math.max(1, effective.topK));
+  const pageSize = 60;
+  const rowCount = tab === 'results' ? shown.length : tab === 'left' ? (rung?.skipped.length ?? 0) : (rung?.items.length ?? 0);
+  const pageCount = Math.max(1, Math.ceil(rowCount / pageSize));
+  const activePage = Math.min(page, pageCount - 1);
+  const from = activePage * pageSize;
+  const to = from + pageSize;
   const target = shown.find((j) => j.meetsTarget);
   const pending = (judged ?? []).filter((j) => j.state !== 'done' && j.state !== 'failed' && j.state !== 'cancelled').length;
   const set = (patch: Partial<LadderSpec>) => setSpec({ ...effective, ...patch });
@@ -254,8 +273,12 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
           <HypothesisPicker choice={hypothesis} budget={null} />
         </div>
         <div className="flex shrink-0 flex-wrap gap-2">
+            <NativeSelect className="w-auto" aria-label="Ladder starting method" value={baseline ? 'baseline' : 'wrap'} onChange={(e) => setBaseline(e.target.value === 'baseline')}>
+              <option value="wrap">Wrap immediately</option>
+              <option value="baseline">Simulate fields first</option>
+            </NativeSelect>
             <Button size="sm" loading={building} disabled={!fields.length || !settings || building} onClick={() => build([], 0)}>
-              <Layers className="h-3.5 w-3.5" aria-hidden="true" /> Build rung 0
+              <Layers className="h-3.5 w-3.5" aria-hidden="true" /> {baseline ? 'Build baseline rung' : 'Build rung 0'}
             </Button>
           <Button size="sm" variant="outline" loading={busy === 'campaign'} disabled={!fields.length || !settings} onClick={campaign} title="Plan an Operator Ladder campaign. Review it in Missions.">
             <Rocket className="h-3.5 w-3.5" aria-hidden="true" /> Run as a campaign
@@ -305,7 +328,7 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
         <Tabs<'expressions' | 'left' | 'results'>
           className="shrink-0"
           value={tab}
-          onChange={setTab}
+          onChange={(next) => { setTab(next); setPage(0); }}
           label="Rung"
           tabs={[
             { value: 'expressions', label: 'Expressions', icon: ListChecks, badge: rung ? <Badge variant="neutral">{rung.items.length}</Badge> : undefined },
@@ -313,6 +336,11 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
             { value: 'results', label: 'Results', icon: Scale, badge: judged ? <Badge variant="neutral">{shown.length}</Badge> : undefined },
           ]}
         />
+        {pageCount > 1 ? <div className="flex shrink-0 items-center justify-end gap-2 text-xs text-md" aria-label="Rung pages">
+          <Button size="sm" variant="ghost" disabled={activePage === 0} onClick={() => setPage(activePage - 1)}>Previous</Button>
+          <span>{from + 1}–{Math.min(to, rowCount)} of {rowCount}</span>
+          <Button size="sm" variant="ghost" disabled={activePage + 1 === pageCount} onClick={() => setPage(activePage + 1)}>Next</Button>
+        </div> : null}
         <div className="min-h-0 flex-1 overflow-y-auto border border-border">
           {tab === 'expressions' ? (
             rung?.items.length ? (
@@ -321,7 +349,9 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
                   <input type="checkbox" checked={chosen.size === rung.items.length} onChange={(e) => setChosen(new Set(e.target.checked ? rung.items.map((_, i) => i) : []))} aria-label="Choose all" />
                   {chosen.size} of {rung.items.length} chosen · each one simulation
                 </li>
-                {rung.items.map((it, i) => (
+                {rung.items.slice(from, to).map((it, row) => {
+                  const i = from + row;
+                  return (
                   <li key={it.canonicalHash} className="border-b border-border last:border-b-0">
                     <label className="flex cursor-pointer items-start gap-2 px-2 py-1.5 hover:bg-s2">
                       <input type="checkbox" className="mt-0.5" checked={chosen.has(i)} onChange={() => setChosen((s) => { const n = new Set(s); if (n.has(i)) n.delete(i); else n.add(i); return n; })} />
@@ -331,7 +361,8 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
                       </span>
                     </label>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             ) : (
               <p className="p-3 text-xs text-lo">Choose fields and build rung 0: every operator the account may use, each on its own as BRAIN's signature lists it, with lookbacks turning through the field's cadence (5 to 252 days for daily data), partners only transformations of the same field. Calls that make no sense for the data are left out with the reason.</p>
@@ -340,7 +371,7 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
           {tab === 'left' ? (
             rung?.skipped.length ? (
               <ul aria-label="Left out">
-                {rung.skipped.map((s, i) => (
+                {rung.skipped.slice(from, to).map((s, i) => (
                   <li key={`${s.operator}-${s.input}-${i}`} className="border-b border-border px-2 py-1.5 text-[11px] last:border-b-0">
                     <span className="font-data text-hi">{s.operator}</span> <span className="text-lo">on {s.input}:</span> <span className="text-mid">{s.reason}</span>
                   </li>
@@ -363,9 +394,9 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
                   </tr>
                 </thead>
                 <tbody>
-                  {shown.map((j, index) => (
+                  {shown.slice(from, to).map((j, index) => (
                     <tr key={j.trialId} className={cn('border-t border-border', best.includes(j) && 'bg-accent/5')}>
-                      <td className="px-2 py-1 font-data text-lo">{index + 1}</td>
+                      <td className="px-2 py-1 font-data text-lo">{from + index + 1}</td>
                       <td className="truncate px-2 py-1 font-data text-hi" title={j.expression ?? ''}>{j.expression ?? j.trialId}</td>
                       <td className="px-2 py-1 text-right font-data" title={j.reversed ? `As simulated: ${fmt(j.sharpe)}` : undefined}>{fmt(Math.abs(j.sharpe))}</td>
                       <td className="px-2 py-1 text-right font-data" title={j.reversed ? `As simulated: ${fmt(j.fitness)}` : undefined}>{fmt(rankingFitness(j))}</td>
@@ -424,6 +455,8 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
             </div>
             <MatrixFieldPicker
               allowSample
+              max={Infinity}
+              selectAll
               scope={scope}
               value={fields}
               onChange={setFields}

@@ -152,6 +152,23 @@ export interface ScreenedAlpha {
   datasets: string[];
   newDatasets: number;
   recentDatasetUses: number;
+  historyYears: number;
+  passingChecks: number;
+  totalChecks: number;
+}
+
+export interface UnsubmittedScreenResult {
+  rows: ScreenedAlpha[];
+  missingPnl: string[];
+  rejectedHistory: number;
+}
+
+export interface RepairPlan {
+  failures: { check: CheckRow; diagnosis: string; fieldResearch: boolean;
+    variants: { name: string; why: string; expression: string; settings: SimSettings }[] }[];
+  inlineExpression: string | null;
+  settings: SimSettings | null;
+  history: { years: number; observations: number; problem: string | null };
 }
 
 export interface AlphaFilter {
@@ -1072,6 +1089,7 @@ export interface Invented {
 
 /** "Write with AI": what to write, for which scope, from which idea. */
 export interface WriteRequest {
+  superGoal?: 'combo' | 'atom' | 'powerPool' | 'both';
   kind: 'alpha' | 'superalpha';
   settings: SimSettings;
   idea: string;
@@ -3498,6 +3516,7 @@ export interface TransferStudy {
 export type OperatorChoice = 'all' | 'best' | 'usual' | 'unused';
 
 export interface LadderSpec {
+  baseline?: boolean;
   operators: OperatorChoice;
   /** Only these operators (empty: as `operators` says). */
   only: string[];
@@ -3527,6 +3546,7 @@ export interface LadderFieldRule {
 }
 
 export interface RungRequest {
+  baseline?: boolean;
   settings: SimSettings;
   fields: string[];
   /** Trials whose expressions every operator wraps; empty: start from the fields. */
@@ -3980,7 +4000,11 @@ export interface BrainCompetition {
 export interface AqpPlan {
   eventId: string;
   allocated: number;
-  candidates: { alphaId: string; name: string | null; sharpe: number; sample: 'OS' | 'IS'; maxOverlap: number | null }[];
+  bookSize: number;
+  bookMissingHistory: number;
+  unlabeledOs: number;
+  missingCandidateHistory: number;
+  candidates: { alphaId: string; name: string | null; sharpe: number; sample: 'OS' | 'IS'; maxOverlap: number | null; alignedDays: number; holdoutGain: number; earlierGain: number; turnover: number | null; datasets: string[] }[];
 }
 
 export interface SpcRemote {
@@ -4113,7 +4137,8 @@ export interface Api {
   syncAlphas(full: boolean): Promise<AlphaSyncReport>;
   alphas(filter: AlphaFilter): Promise<AlphaRow[]>;
   /** How many alphas the filter matches (its page aside). */
-  screenUnsubmitted(filter: AlphaFilter & { maxTurnover?: number }): Promise<ScreenedAlpha[]>;
+  screenUnsubmitted(filter: AlphaFilter & { maxTurnover?: number }, historyYears: number, needsRepair: boolean): Promise<UnsubmittedScreenResult>;
+  repairPlan(alphaId: string): Promise<RepairPlan>;
   alphasMatching(filter: AlphaFilter): Promise<number>;
   alphaIntegrity(alphaId: string): Promise<FamilyIntegrity | null>;
   /** The submission checks BRAIN last reported for an alpha (from its listing or a check run). */

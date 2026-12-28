@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Card, cn } from '@pitwall/ui';
 import { Check, Circle, Loader2, Play, Rocket } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type AiOverview, type AutopilotStatus, type DataOverview, type SyncJob } from '../../ipc';
 import { useRemembered } from '../../lib/useRemembered';
 import { openSettings } from '../../lib/intent';

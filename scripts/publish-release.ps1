@@ -40,6 +40,8 @@ $plat = "windows-$uarch"
 $bundle = 'target/release/bundle'
 
 if ($build) {
+  $releaseLocks = @('spc-research') + @($env:PITWALL_LOCK -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+  $env:PITWALL_LOCK = ($releaseLocks | Select-Object -Unique) -join ','
   Write-Host "> Installing JavaScript dependencies..."
   pnpm install --frozen-lockfile
   if ($LASTEXITCODE -ne 0) { Write-Error 'pnpm install failed.'; exit 1 }

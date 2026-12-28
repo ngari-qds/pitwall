@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Badge, EmptyState, PageHeader, Select, Tabs } from '@pitwall/ui';
 import { Activity, FlaskConical, Grid3x3, LineChart, ListChecks, Network, Scale, Trophy, Waves } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage, type OsmosisOptions, type OsmosisPlan, type OsmosisScope } from '../ipc';
 import { DEFAULT_OSMOSIS_OPTIONS } from '../ipc/previewOsmosis';
 import { useRemembered } from '../lib/useRemembered';

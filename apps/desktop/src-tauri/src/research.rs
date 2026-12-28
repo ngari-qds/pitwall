@@ -454,9 +454,9 @@ impl Core {
                     format!("{}. ", reasons.join("; "))
                 };
                 self.notify(
-                    "ai",
+                    "ai-failed",
                     who,
-                    format!("{why}The rules stood in; check Settings → AI & crew."),
+                    format!("{why}Check provider access in Settings → AI & crew."),
                 );
             }
             if current.as_ref().is_none_or(|(u, _)| u != cap.user_id()) {

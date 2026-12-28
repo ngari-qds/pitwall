@@ -1,6 +1,7 @@
 import { UnsubmittedScreen } from './alphas/UnsubmittedScreen';
+import { RepairChecks } from './alphas/RepairChecks';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, NativeSelect, PageHeader, Panel, Skeleton, Tabs, cn } from '@pitwall/ui';
 import { Bookmark, DatabaseZap, Download, GitCompare, GitCompareArrows, Layers, LineChart, PenLine, RefreshCw, Send, Tags, Trash2, TrendingDown, Waves, X, Copy } from 'lucide-react';
 import { SubmitReview } from './race/SubmitReview';
@@ -64,6 +65,7 @@ function AlphaDetail({ alphaId, row, refresh, onClose, onSelect, onPnlSynced, on
   const [shown, setShown] = useState<Series | null>(null);
   const [integrity, setIntegrity] = useState<FamilyIntegrity | null | undefined>(undefined);
   const [reviewing, setReviewing] = useState(false);
+  const [repairOpen, setRepairOpen] = useState(false);
   const [scope, setScope] = useState<CorrelationScope>('sameRegion');
   const [corr, setCorr] = useState<Correlated[] | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
@@ -207,6 +209,7 @@ function AlphaDetail({ alphaId, row, refresh, onClose, onSelect, onPnlSynced, on
               <Send className="h-4 w-4" aria-hidden="true" /> {reviewing ? 'Hide review' : 'Review & submit'}
             </Button>
           ) : null}
+          {row ? <Button size="sm" variant="outline" onClick={() => setRepairOpen(true)}>Repair checks</Button> : null}
           <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close">
             <X className="h-4 w-4" aria-hidden="true" />
           </Button>
@@ -217,6 +220,9 @@ function AlphaDetail({ alphaId, row, refresh, onClose, onSelect, onPnlSynced, on
           <IsSummary row={row} />
         </div>
       ) : null}
+      {repairOpen ? <RepairChecks alphaId={alphaId} close={() => setRepairOpen(false)}
+        onWorkbench={onOpenWorkbench ? (expression, settings) => { sendToWorkbench({ expression, settings }); setRepairOpen(false); onOpenWorkbench(); } : undefined}
+        onFields={onOpenWorkbench ? () => { sendToDecorrelate(alphaId); setRepairOpen(false); onOpenWorkbench(); } : undefined} /> : null}
       {error ? <p className="mt-4 text-sm text-danger-ink" role="alert">{error}</p> : null}
       {reviewing ? (
         <div className="mt-6">

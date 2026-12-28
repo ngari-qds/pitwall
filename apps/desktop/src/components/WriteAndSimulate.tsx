@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button, NativeSelect, Textarea } from '@pitwall/ui';
 import { Bot, Play, Sparkles } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage, type ManualRequest, type SimSettings } from '../ipc';
 import { useRemembered } from '../lib/useRemembered';
 import { useCrew } from './AiNotice';

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Card, EmptyState, Input, NativeSelect, SectionHeading, ToggleRow } from '@pitwall/ui';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type Archetype, type Lesson, type ReviewItem, type Task, type TaskAction, type TaskLogEntry, type TaskStateName } from '../../ipc';
 import { fmtInt } from '../../lib/format';
 import { Dialog, STRUCTURE_LABEL, StatusBadge, fmtTime } from './shared';

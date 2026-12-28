@@ -22,6 +22,17 @@ pub struct ScreenedAlpha {
     pub datasets: Vec<String>,
     pub new_datasets: usize,
     pub recent_dataset_uses: usize,
+    pub history_years: f64,
+    pub passing_checks: usize,
+    pub total_checks: usize,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsubmittedScreen {
+    pub rows: Vec<ScreenedAlpha>,
+    pub missing_pnl: Vec<String>,
+    pub rejected_history: usize,
 }
 
 fn internal(e: impl std::fmt::Display) -> CommandError {
@@ -45,7 +56,9 @@ impl Core {
     pub async fn screen_unsubmitted(
         &self,
         mut filter: pw_store::alphas::AlphaFilter,
-    ) -> CmdResult<Vec<ScreenedAlpha>> {
+        history_years: u8,
+        needs_repair: bool,
+    ) -> CmdResult<UnsubmittedScreen> {
         use pw_store::alphas::{AlphaFilter, AlphaOrder, AlphaRow};
         use std::collections::{HashMap, HashSet};
         let (_, store) = self.gate().await?;
@@ -58,7 +71,7 @@ impl Core {
                 .map_or_else(Vec::new, |analysis| analysis.datasets);
             filter.kind = Some("REGULAR".into());
             filter.status = Some("UNSUBMITTED".into());
-            filter.passing_checks = true;
+            filter.passing_checks = false;
             filter.limit = Some(600);
             filter.offset = None;
             filter.order = AlphaOrder::SharpeDesc;
@@ -75,11 +88,34 @@ impl Core {
             }
             let mut families = HashSet::new();
             let mut candidates = Vec::new();
-            for alpha in store.alphas(&filter)? {
+            let mut missing_pnl = Vec::new();
+            let mut rejected_history = 0;
+            let rows = store.alphas(&filter)?;
+            let ids: Vec<_> = rows.iter().map(|alpha| alpha.alpha_id.clone()).collect();
+            let pnl: HashMap<_, _> = store.series_many(&ids, pw_sync::pnl::PNL)?.into_iter().collect();
+            for alpha in rows {
+                let checks = store.alpha_checks(&alpha.alpha_id)?;
+                let (passed, total, failed) = pw_auto::repair::check_score(&checks);
+                let qualifies = total > 0 && if needs_repair { failed > 0 && passed * 4 >= total * 3 } else { passed == total };
+                if !qualifies { continue; }
+                let stats = store.alpha(&alpha.alpha_id).ok().and_then(|alpha| alpha.in_sample);
+                if stats.as_ref().is_none_or(|stats| pw_auto::judge::unreliable(stats).is_some()) {
+                    rejected_history += 1;
+                    continue;
+                }
+                let Some(series) = pnl.get(&alpha.alpha_id) else {
+                    missing_pnl.push(alpha.alpha_id);
+                    continue;
+                };
+                let history = pw_auto::repair::history(Some(series), history_years.clamp(6, 8));
+                if history.problem.is_some() {
+                    rejected_history += 1;
+                    continue;
+                }
                 let fields = datasets(&alpha);
                 let family = alpha.family_hash.as_ref().unwrap_or(&alpha.alpha_id);
                 if !fields.is_empty() && families.insert((scope(&alpha), family.clone())) {
-                    candidates.push((alpha, fields));
+                    candidates.push((alpha, fields, history.years, passed, total));
                 }
             }
             let mut out = Vec::new();
@@ -96,16 +132,28 @@ impl Core {
                 };
                 // Preserve Sharpe order for ties, and favor alphas using less represented data.
                 let (best, (new_datasets, recent_dataset_uses)) = candidates.iter().enumerate()
-                    .map(|(i, (alpha, ids))| (i, diversity(alpha, ids)))
+                    .map(|(i, (alpha, ids, _, _, _))| (i, diversity(alpha, ids)))
                     .min_by_key(|(i, (novel, used))| (std::cmp::Reverse(*novel), *used, *i))
                     .expect("nonempty candidates");
-                let (alpha, datasets) = candidates.remove(best);
+                let (alpha, datasets, history_years, passing_checks, total_checks) = candidates.remove(best);
                 for dataset in &datasets {
                     *use_count.entry((scope(&alpha), dataset.clone())).or_default() += 1;
                 }
-                out.push(ScreenedAlpha { alpha, datasets, new_datasets, recent_dataset_uses });
+                out.push(ScreenedAlpha { alpha, datasets, new_datasets, recent_dataset_uses, history_years, passing_checks, total_checks });
             }
-            Ok(out)
+            Ok(UnsubmittedScreen { rows: out, missing_pnl, rejected_history })
+        }).await
+    }
+
+    pub async fn repair_plan(&self, alpha_id: String) -> CmdResult<pw_auto::repair::RepairPlan> {
+        let (_, store) = self.gate().await?;
+        let catalog = self.compiler_catalog(&store).await?;
+        blocking(store, move |store| {
+            let catalog: &dyn pw_fx::Catalog = match &catalog {
+                Some(catalog) => catalog.as_ref(),
+                None => &pw_fx::NoCatalog,
+            };
+            pw_auto::repair::plan(store, catalog, &alpha_id)
         }).await
     }
 

@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Callout, Input, Skeleton, Tabs } from '@pitwall/ui';
 import { Download, RotateCcw } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type AdvisorReport, type RulebookView, type Threshold } from '../../ipc';
 import { fmtTime } from '../mission/shared';
 

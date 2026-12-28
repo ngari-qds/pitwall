@@ -37,6 +37,8 @@ pub struct WriteRequest {
     /// SuperAlphas: self (every selection keeps `own`) or non-self; `None` leaves them as written.
     #[serde(default)]
     pub own: Option<bool>,
+    #[serde(default)]
+    pub super_goal: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -191,6 +193,14 @@ fn super_draft(
     if !crate::combos::correlation_reducers(combo) {
         return Ok(None);
     }
+    match req.super_goal.as_deref() {
+        Some("combo") if !crate::combos::diversifying_program(combo) => return Ok(None),
+        Some("atom" | "powerPool" | "both") if !selection.contains("&&") => return Ok(None),
+        Some("atom") if !selection.contains("\"ATOM\"") || selection.contains("\"POWER_POOL\"") => return Ok(None),
+        Some("powerPool") if !selection.contains("\"POWER_POOL\"") || selection.contains("\"ATOM\"") => return Ok(None),
+        Some("both") if !(selection.contains("\"ATOM\"") && selection.contains("\"POWER_POOL\"")) => return Ok(None),
+        _ => {}
+    }
     let selection = match req.own {
         Some(own) => match crate::supercampaign::with_own(selection, own) {
             Some(s) => s,
@@ -289,11 +299,9 @@ pub async fn write(
             .collect()
     };
     let super_idea = superalpha.then(|| {
-        let signature = catalog.operator("self_corr").and_then(|op| op.signature);
-        match signature {
-            Some(signature) => format!("{idea}\nAccount self_corr accepts {} declared parameter(s). Use that signature over any example. reduce_* must operate directly on self_corr or on a value derived from it.", signature.params.len()),
-            None => idea.to_owned(),
-        }
+        let operators = ["generate_stats", "self_corr", "if_else", "reduce_sum", "reduce_max", "reduce_avg", "ts_std_dev", "ts_mean", "ts_median", "ts_ir", "ts_zscore", "ts_max", "abs", "sqrt", "exp", "rank", "sigmoid", "log", "tanh"];
+        let available: Vec<_> = operators.into_iter().filter(|name| catalog.operator(name).is_some_and(|op| op.scopes.contains(&pw_fx::Scope::Combo))).collect();
+        format!("{idea}\nFor these patterns use only these account COMBO operators: {}. self_corr always takes its input and a positive integer window. Reduce only the correlation matrix or a transformation of it.", available.join(", "))
     });
     let written = crew
         .write(
@@ -346,6 +354,34 @@ pub async fn write(
                 )
             });
             let seed = pw_store::now_ms();
+            if req.super_goal.as_deref() == Some("combo") {
+                let has = |name: &str| catalog.operator(name).is_some_and(|op| op.scopes.contains(&pw_fx::Scope::Combo));
+                let used: Vec<_> = used_combos.iter().cloned().chain(store.draft_identities("super-combo")?).collect();
+                let check = |formula: &str| crate::combos::diversifying_program(formula)
+                    && pw_fx::check(formula, catalog, &pw_fx::CheckOptions { scope: pw_fx::Scope::Combo, ..Default::default() }).is_simulatable();
+                let mut rng = crate::rng::Rng::for_wave(seed, 0, "ai-combo-fallback");
+                for combo in crate::combos::fresh_diversifying(&mut rng, n, &used, &has, &check) {
+                    if let Some(draft) = super_draft(store, catalog, req, "1", &combo, "Rules-generated risk and correlation weight")?
+                        && claim(&draft)? { out.drafts.push(draft); }
+                }
+                out.error = Some(format!("{reason}. Rules supplied {} checked alternatives.", out.drafts.len()));
+                return Ok(out);
+            }
+            if let Some(target) = match req.super_goal.as_deref() {
+                Some("atom") => Some(crate::supercampaign::ComponentPool::Atom),
+                Some("powerPool") => Some(crate::supercampaign::ComponentPool::PowerPool),
+                Some("both") => Some(crate::supercampaign::ComponentPool::Both),
+                _ => None,
+            } {
+                let used = used_selections.iter().cloned().chain(store.draft_identities("super-selection")?).collect();
+                let check = |selection: &str| pw_fx::check(selection, catalog, &pw_fx::CheckOptions { scope: pw_fx::Scope::Selection, ..Default::default() }).is_simulatable();
+                for selection in crate::supercampaign::targeted_selections(req.own.unwrap_or(true), target, seed, n, &used, &check) {
+                    if let Some(draft) = super_draft(store, catalog, req, &selection, "1", "Rules-generated selection for the chosen component pool")?
+                        && claim(&draft)? { out.drafts.push(draft); }
+                }
+                out.error = Some(format!("{reason}. Rules supplied {} checked alternatives.", out.drafts.len()));
+                return Ok(out);
+            }
             let options = crate::supercampaign::fresh_options_with(store, &spec, seed, 0, false)?;
             let mut used_selections: Vec<&str> = Vec::new();
             let mut k = 0usize;
@@ -438,6 +474,7 @@ mod tests {
             datasets: Vec::new(),
             fields: Vec::new(),
             own: Some(true),
+            super_goal: None,
         };
         // The rules crew writes nothing; under an AI's label the run goes on to the grammar.
         let crew = crate::crew::RuleCrew;
@@ -476,6 +513,7 @@ mod tests {
             datasets: Vec::new(),
             fields: Vec::new(),
             own: None,
+            super_goal: None,
         };
         let crew = crate::crew::RuleCrew;
         let out = write(&store, &pw_fx::NoCatalog, &crew, "rules (no API key)", &req)
@@ -510,6 +548,7 @@ mod brief_tests {
             datasets: Vec::new(),
             fields: Vec::new(),
             own: None,
+            super_goal: None,
         }
     }
 

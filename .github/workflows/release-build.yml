@@ -21,7 +21,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
-      PITWALL_LOCK: ladder,owner
+      PITWALL_RELEASE_LOCKS: ${{ vars.PITWALL_LOCK }}
       PITWALL_LICENSE_PUBKEY: ${{ vars.PITWALL_LICENSE_PUBKEY }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -58,6 +58,20 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+
+      - name: Set public feature locks
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          const configured = (process.env.PITWALL_RELEASE_LOCKS ?? '').split(',')
+            .map((id) => id.trim().toLowerCase()).filter(Boolean);
+          if (configured.some((id) => !/^[a-z][a-z0-9-]*$/.test(id))) {
+            throw new Error('PITWALL_LOCK must be a comma-separated list of feature IDs');
+          }
+          const locked = [...new Set(['spc-research', ...configured])].join(',');
+          appendFileSync(process.env.GITHUB_ENV, `PITWALL_LOCK=${locked}\n`);
+          JS
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile

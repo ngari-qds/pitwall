@@ -50,6 +50,7 @@ esac
 bundle="target/release/bundle"
 
 if [ "$build" = 1 ]; then
+  export PITWALL_LOCK="spc-research${PITWALL_LOCK:+,$PITWALL_LOCK}"
   echo "▶ Installing JavaScript dependencies…"
   pnpm install --frozen-lockfile
   # On Arch, appimagetool's bundled strip cannot read the newer ELF sections the toolchain writes

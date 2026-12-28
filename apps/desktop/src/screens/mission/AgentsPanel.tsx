@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Badge, Button, Callout, Card, EmptyState, Field, Input, NativeSelect, Progress, StatTile, Tabs, cn } from '@pitwall/ui';
 import { BookOpenText, Bot, Play, RotateCw, Square, Trash2 } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type AgentRunStatus, type AgentRunsOverview, type AgentStage, type CoverageMap, type ResearchDetail, type ResearchRunView } from '../../ipc';
 import { fmtInt } from '../../lib/format';
 import { openQueue, openSettings } from '../../lib/intent';

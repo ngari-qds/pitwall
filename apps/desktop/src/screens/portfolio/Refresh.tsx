@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, NativeSelect } from '@pitwall/ui';
 import { Loader2, RefreshCw } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type AccessRow, type SyncJob, type Task } from '../../ipc';
 import { latestTask } from '../../lib/jobs';
 import { useRemembered } from '../../lib/useRemembered';

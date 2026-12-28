@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Badge, Button, Card, Panel, Skeleton, cn } from '@pitwall/ui';
 import { PenLine, ShieldAlert } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type CatalogChange, type DecommissionWatch } from '../../ipc';
 import { sendToWorkbench } from '../../lib/workbenchDraft';
 import { useRemembered } from '../../lib/useRemembered';

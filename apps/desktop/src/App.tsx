@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import toast, { Toaster } from 'react-hot-toast';
-import { toastOptions } from '@pitwall/ui';
+import toast from './lib/toast';
+import { IssueCenter } from './components/IssueCenter';
 import { api, errorMessage, inTauri, type AppInfo, type HomeSummary, type LicenseStatus, type SessionState } from './ipc';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppBar, SCREENS, type Screen } from './components/AppBar';
@@ -8,15 +8,14 @@ import { Backdrop } from './components/Backdrop';
 import { CommandPalette } from './components/CommandPalette';
 import { WindowBar } from './components/WindowBar';
 import { WindowGuard } from './components/WindowGuard';
-import { ToastLimit, showNotice } from './lib/notices';
-import { PotentialAlphaStack } from './components/PotentialAlpha';
+import { showNotice } from './lib/notices';
 import { Gate, LicenseGate, noteSessionActive } from './screens/Gate';
 import { Home } from './screens/Home';
 import { Queue } from './screens/Queue';
 import { useSession } from './lib/useSession';
 import { useRemembered } from './lib/useRemembered';
 import { ScreenActive } from './lib/screenActive';
-import { checkForUpdate, updateInstallSupported, updatesSupported } from './lib/updater';
+import { checkForUpdate, updatesSupported } from './lib/updater';
 import { setResearchMode } from './lib/researchMode';
 import { FloatingView } from './components/FloatingView';
 import { floatingWindowId } from './lib/floatingWindow';
@@ -49,7 +48,7 @@ export function App() {
     return (
       <>
         <FloatingView id={floating} active={session.state === 'active'} />
-        <Toaster position="top-center" toastOptions={toastOptions} />
+        <IssueCenter floating />
       </>
     );
   }
@@ -67,9 +66,7 @@ export function App() {
         <LicenseGate status={license} onChange={setLicense} />
       )}
       </div>
-      <Toaster position="top-center" toastOptions={toastOptions} />
-      <ToastLimit />
-      <PotentialAlphaStack />
+      <IssueCenter />
       <WindowGuard />
     </div>
   );
@@ -159,40 +156,21 @@ function Shell({ session, preview, collapsed }: { session: Extract<SessionState,
     return () => clearInterval(id);
   }, [refresh]);
 
-  // Notices from background work (simulations done, quota low, syncs done) appear as toasts too.
+  // Keep the details of native background failures in Problems.
   useEffect(() => {
     let stop: (() => void) | undefined;
     api.onNotice(showNotice).then((s) => (stop = s));
     return () => stop?.();
   }, []);
 
-  // Once on launch, quietly look for a newer Pitwall. If there is one, offer it as a dismissible
-  // toast that opens Settings → Updates; silent otherwise (a missing channel never nags on start).
+  // Notify once if a newer public build is available.
   useEffect(() => {
     if (!updatesSupported()) return;
     let live = true;
     checkForUpdate()
       .then((r) => {
         if (!live || !r.available) return;
-        toast(
-          (t) => (
-            <span className="flex items-center gap-3">
-              <span className="text-sm">Pitwall {r.version} is available</span>
-              <button
-                type="button"
-                className="ah-focus-ring shrink-0 border border-accent bg-accent/10 px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-accent-ink"
-                onClick={() => {
-                  toast.dismiss(t.id);
-                  window.dispatchEvent(new CustomEvent('pw:navigate', { detail: 'settings' }));
-                  window.dispatchEvent(new CustomEvent('pw:settings-section', { detail: 'updates' }));
-                }}
-              >
-                {updateInstallSupported() ? 'Update' : 'Details'}
-              </button>
-            </span>
-          ),
-          { duration: 10_000 },
-        );
+        toast(`Pitwall ${r.version} is available. Open Settings → Updates for details.`);
       })
       .catch(() => {
         /* A launch check never interrupts: an unreachable channel is silent here. */

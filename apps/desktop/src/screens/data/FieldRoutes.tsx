@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Button, Card, Field, Input, NativeSelect } from '@pitwall/ui';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type CatalogScope, type FieldMatrix, type FieldSet, type ScopeStatus } from '../../ipc';
 import { sendToLadder } from '../../lib/workbenchDraft';
 

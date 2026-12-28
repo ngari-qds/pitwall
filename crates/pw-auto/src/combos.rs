@@ -394,6 +394,57 @@ pub fn correlation_reducers(expression: &str) -> bool {
     true
 }
 
+/// Weight programs must price dependence and apply a separate time-series term.
+pub fn diversifying_program(expression: &str) -> bool {
+    use pw_fx::ast::{ExprKind, StmtKind};
+    if !correlation_reducers(expression) { return false; }
+    let parsed = pw_fx::parse(expression);
+    let mut sources = HashSet::new();
+    let mut weights = HashSet::new();
+    let mut adjustments = HashSet::new();
+    for statement in &parsed.program.stmts {
+        let (value, name) = match &statement.kind {
+            StmtKind::Assign { name, value } => (value, Some(name.name.as_str())),
+            StmtKind::Expr(value) => (value, None),
+            StmtKind::Error => return false,
+        };
+        let mut stats = false;
+        let mut diversity = false;
+        let mut adjustment = false;
+        let mut bad_input = false;
+        value.walk(&mut |node| {
+            if let ExprKind::Ident(name) = &node.kind {
+                stats |= sources.contains(name.as_str());
+                diversity |= weights.contains(name.as_str());
+                adjustment |= adjustments.contains(name.as_str());
+            }
+            if let ExprKind::Call { callee, args } = &node.kind {
+                stats |= callee.name == "generate_stats";
+                diversity |= callee.name.starts_with("reduce_");
+                adjustment |= callee.name.starts_with("ts_");
+                if callee.name == "self_corr" {
+                    let mut from_stats = false;
+                    if let Some(arg) = args.first() {
+                        arg.value.walk(&mut |part| {
+                            from_stats |= matches!(&part.kind, ExprKind::Ident(id) if sources.contains(id.as_str()));
+                        });
+                    }
+                    bad_input |= !from_stats;
+                }
+            }
+        });
+        if bad_input { return false; }
+        if let Some(name) = name {
+            for (active, set) in [(stats, &mut sources), (diversity, &mut weights), (adjustment, &mut adjustments)] {
+                if active { set.insert(name); } else { set.remove(name); }
+            }
+        } else {
+            return diversity && adjustment;
+        }
+    }
+    false
+}
+
 /// New combos not written before (by skeleton), at most `want`, each compiling as a combo with the
 /// account's operators when `check` is given.
 pub fn fresh(
@@ -486,6 +537,14 @@ pub fn fresh_diversifying(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_weight_must_use_stats_crowding_and_an_independent_time_series_term() {
+        assert!(diversifying_program("s = generate_stats(alpha); c = self_corr(s.pnl, 189); d = 1 / (1 + reduce_sum(c * c)); 0.001 + d / sqrt(ts_mean(abs(s.pnl), 504) + 0.0001)"));
+        assert!(!diversifying_program("1 / (1 + reduce_sum(self_corr(returns, 42) * self_corr(volume, 42)))"));
+        assert!(!diversifying_program("s = generate_stats(alpha); c = self_corr(s.returns, 252); unused = reduce_sum(c * c); ts_std_dev(s.returns, 126)"));
+        assert!(!diversifying_program("s = generate_stats(alpha); c = self_corr(s.returns, 252); 1 / (1 + reduce_sum(c * c))"));
+    }
 
     #[test]
     fn skeletons_ignore_numbers_but_keep_names() {

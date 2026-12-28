@@ -4,6 +4,9 @@
 
 use std::collections::HashSet;
 
+#[path = "spc_studio.rs"]
+mod studio;
+
 use pw_auto::Crew;
 use pw_auto::spc_prompts::{self as spc, Checked, Coverage};
 use pw_store::spc_prompts::{SpcInstrument, SpcPrompt, SpcPromptDraft, SpcRunOrigin, SpcRunRecord};
@@ -155,6 +158,54 @@ fn valid_weight(value: f64) -> bool {
     (0.0..=1.0).contains(&value) && (value * 100.0 - (value * 100.0).round()).abs() <= 1e-8
 }
 
+/// BRAIN uses provider-prefixed Bedrock IDs while Claude's Messages API reports the same
+/// upstream model without the Bedrock revision suffix. Keep the full model's own version.
+fn claude_model_key(model: &str) -> &str {
+    let upstream = model.strip_prefix("us.anthropic.").unwrap_or(model);
+    if !upstream.starts_with("claude-") { return model; }
+    upstream.strip_suffix("-v1:0").or_else(|| upstream.strip_suffix("-v1")).unwrap_or(upstream)
+}
+
+#[cfg(test)]
+#[test]
+fn spc_bedrock_aliases_preserve_the_claude_model_version() {
+    assert_eq!(claude_model_key("us.anthropic.claude-sonnet-5"), "claude-sonnet-5");
+    assert_eq!(
+        claude_model_key("us.anthropic.claude-sonnet-4-5-20250929-v1:0"),
+        "claude-sonnet-4-5-20250929"
+    );
+    assert_ne!(claude_model_key("claude-sonnet-5-6"), claude_model_key("us.anthropic.claude-sonnet-5"));
+    assert_eq!(claude_model_key("us.deepseek.r1-v1:0"), "us.deepseek.r1-v1:0");
+}
+
+fn brain_model<'a>(form: &'a Value, model: &str) -> Option<&'a str> {
+    let choices: Vec<_> = form["modelFamily"]["choices"].as_array().into_iter().flatten()
+        .flat_map(|family| family["items"].as_array().into_iter().flatten())
+        .filter_map(|item| item["value"].as_str()).collect();
+    fn key(id: &str) -> &str {
+        id.strip_prefix("models/").filter(|name| name.starts_with("gemini-"))
+            .unwrap_or_else(|| claude_model_key(id))
+    }
+    let alias = |model: &str| {
+        let mut matching = choices.iter().copied().filter(|choice| key(choice) == key(model));
+        let answer = matching.next()?;
+        matching.next().is_none().then_some(answer)
+    };
+    choices.iter().copied().find(|candidate| *candidate == model).or_else(|| alias(model))
+}
+
+#[cfg(test)]
+#[test]
+fn spc_model_matching_accepts_resource_names_but_preserves_version() {
+    let form = json!({"modelFamily":{"choices":[{"items":[
+        {"value":"gemini-3.6-flash"},{"value":"us.anthropic.claude-sonnet-5"}
+    ]}]}});
+    assert_eq!(brain_model(&form,"models/gemini-3.6-flash"), Some("gemini-3.6-flash"));
+    assert_eq!(brain_model(&form,"claude-sonnet-5"), Some("us.anthropic.claude-sonnet-5"));
+    assert_eq!(brain_model(&form,"gemini-3.5-flash"), None);
+    assert_eq!(brain_model(&form,"claude-sonnet-5-6"), None);
+}
+
 fn spc_payload(prompt: &SpcPrompt, sample: &str, form: &Value) -> CmdResult<Value> {
     for (field, value) in [
         ("name", prompt.name.as_str()),
@@ -179,11 +230,8 @@ fn spc_payload(prompt: &SpcPrompt, sample: &str, form: &Value) -> CmdResult<Valu
         .model_version
         .as_deref()
         .ok_or_else(|| invalid("Record the exact model version that produced the sample"))?;
-    let model = form["modelFamily"]["choices"].as_array().into_iter().flatten()
-        .flat_map(|family| family["items"].as_array().into_iter().flatten())
-        .filter_map(|item| item["value"].as_str())
-        .find(|candidate| *candidate == model)
-        .ok_or_else(|| invalid("The sample's model version is absent from BRAIN's current SPC model list. Run it with a supported model and paste that exact output."))?;
+    let model = brain_model(form, model)
+        .ok_or_else(|| invalid("The sample's exact model version is absent from BRAIN's current SPC model list."))?;
     let frequency = form["updateFrequency"]["choices"]
         .as_array()
         .into_iter()
@@ -414,6 +462,15 @@ impl Core {
 
     pub async fn spc_save(&self, draft: SpcPromptDraft) -> CmdResult<SpcView> {
         let (_, store) = self.gate().await?;
+        if let Some(id) = draft.id.as_deref() {
+            let previous = store.spc_prompt(id)?;
+            if studio::is_studio(&previous) && draft.weight > 0.0
+                && (draft.weight != previous.weight || draft.prompt_text.trim() != previous.prompt_text) {
+                return Err(invalid("Set a positive weight from the Research Studio readiness review."));
+            }
+        } else if draft.source == "research-studio" && draft.weight > 0.0 {
+            return Err(invalid("Research Studio drafts start at zero weight."));
+        }
         if let Some((like, s)) = spc::repeats(&store, &draft.prompt_text, draft.id.as_deref())? {
             return Err(invalid(format!(
                 "it reads {:.0}% like \"{like}\", which you have: change the idea, not the wording",
@@ -598,19 +655,17 @@ impl Core {
                 fields.insert("legacySample".into(), Value::Bool(true));
             }
         }
-        self.governor().pace().await;
-        let schema = self
-            .session()
-            .run(|client| async move { client.spc_submission_options().await })
-            .await;
-        self.flush_calls().await;
-        Ok(
-            json!({"count": rows.count, "results": rows.results, "form": schema.map_err(CommandError::from)?["actions"]["POST"]}),
-        )
+        Ok(json!({"count": rows.count, "results": rows.results, "form": self.spc_live_form().await?}))
     }
 
-    pub async fn spc_remote_coverage(&self) -> CmdResult<spc::RemoteCoverage> {
-        let (_, store) = self.gate().await?;
+    async fn spc_live_form(&self) -> CmdResult<Value> {
+        self.governor().pace().await;
+        let schema = self.session().run(|client| async move { client.spc_submission_options().await }).await;
+        self.flush_calls().await;
+        Ok(schema.map_err(CommandError::from)?["actions"]["POST"].clone())
+    }
+
+    async fn spc_portfolio_rows(&self) -> CmdResult<Vec<Value>> {
         let mut rows = Vec::new();
         let mut ids = HashSet::new();
         let mut expected = None;
@@ -633,7 +688,12 @@ impl Core {
             if rows.len() as u64 == total { break; }
             if rows.len() as u64 > total { return Err(invalid("BRAIN returned more submissions than its reported count.")); }
         }
-        Ok(spc::remote_coverage(&rows, &store.spc_instruments()?))
+        Ok(rows)
+    }
+
+    pub async fn spc_remote_coverage(&self) -> CmdResult<spc::RemoteCoverage> {
+        let (_, store) = self.gate().await?;
+        Ok(spc::remote_coverage(&self.spc_portfolio_rows().await?, &store.spc_instruments()?))
     }
 
     pub async fn spc_submit_live(&self, id: String, confirm: bool) -> CmdResult<Value> {
@@ -643,6 +703,7 @@ impl Core {
         let _guard = self.spc_write_lock()?;
         let (_, store) = self.gate().await?;
         let prompt = store.spc_prompt(&id)?;
+        if studio::is_studio(&prompt) && prompt.weight > 0.0 { studio::check_weight(&store, &id)?; }
         if prompt.status != "tested" || !prompt.problems.is_empty() {
             return Err(invalid(
                 "Run or paste a passing sample before submitting this prompt",
@@ -686,6 +747,9 @@ impl Core {
             .await;
         self.flush_calls().await;
         let response = response.map_err(CommandError::from)?;
+        if studio::is_studio(&prompt) && let Some(remote) = response["id"].as_str() {
+            store.set_meta(&format!("spc.studio.submission.{remote}"), &id)?;
+        }
         store.set_spc_submitted(&id, true)?;
         Ok(response)
     }
@@ -697,7 +761,13 @@ impl Core {
             ));
         }
         let _guard = self.spc_write_lock()?;
-        self.gate().await?;
+        let (_, store) = self.gate().await?;
+        if weight > 0.0 && let Some(local) = store.meta(&format!("spc.studio.submission.{id}"))? {
+            studio::check_weight(&store, &local)?;
+            if store.spc_prompt(&local)?.weight != weight {
+                return Err(invalid("Use the exact reviewed weight from Research Studio."));
+            }
+        }
         self.governor().pace().await;
         let result = self
             .session()

@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { Badge, Button, Card, Checkbox, EmptyState, Input, NativeSelect, Skeleton, Tabs, cn } from '@pitwall/ui';
 import { FlaskConical, GitBranch, History, ListTree, RefreshCw, Search, Wand2 } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type CatalogChange, type CatalogScope, type DatasetCard, type DatasetPage, type DatasetProbePlan, type FieldCadence, type FieldKindOfData, type FieldProfileView, type FreeFieldReport } from '../../ipc';
 import { fmtInt } from '../../lib/format';
 import { useRemembered } from '../../lib/useRemembered';

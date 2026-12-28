@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, Callout } from '@pitwall/ui';
 import { DownloadCloud, RefreshCw, RotateCw } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { errorMessage } from '../ipc';
 import { checkForUpdate, installPending, openReleaseDownloads, updateInstallSupported, updatesSupported, type UpdateCheck } from '../lib/updater';
 

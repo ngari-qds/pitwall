@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Button, Input, ToggleRow } from '@pitwall/ui';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage, type Digest, type DigestSettings } from '../ipc';
 
 /** The daily digest: once a day at your hour, what ran, what is ready to submit, the quota left. */

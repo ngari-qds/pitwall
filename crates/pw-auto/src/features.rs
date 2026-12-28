@@ -18,6 +18,7 @@ pub struct Feature {
 
 /// Every feature that can be locked out of a build. Add a row to make a feature lockable.
 pub const LOCKABLE: &[Feature] = &[
+    Feature { id: "spc-research", label: "SPC Research Studio" },
     Feature {
         id: "ladder",
         label: "Operator Ladder",

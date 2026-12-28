@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Button, Card, EmptyState, PageHeader, Progress, Tabs } from '@pitwall/ui';
 import { Activity, Archive, BookOpen, Bot, Grid3x3, ListChecks, MessagesSquare, Plane, Rocket, TrendingUp } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage, type MissionAction, type MissionCard, type MissionDetail, type MissionPlan, type ResearchOverview } from '../ipc';
 import { fmtInt } from '../lib/format';
 import { useRemembered } from '../lib/useRemembered';

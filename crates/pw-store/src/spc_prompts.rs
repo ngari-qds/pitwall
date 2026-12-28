@@ -356,6 +356,28 @@ impl Store {
         Ok(rows)
     }
 
+    pub fn set_studio_weight(&self, id: &str, weight: f64, run: &str) -> Result<()> {
+        let count = self.conn().execute(
+            "UPDATE spc_prompt SET weight = ?2, updated_at = ?4
+             WHERE id = ?1 AND source = 'research-studio' AND status = 'tested' AND deleted_at IS NULL
+             AND ?3 = (SELECT r.run_id FROM spc_prompt_run r WHERE r.prompt_id = ?1
+                  AND r.prompt_text = spc_prompt.prompt_text AND r.created_at = spc_prompt.run_at
+                  ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1)",
+            params![id, weight, run, now_ms()],
+        )?;
+        if count != 1 { return Err(StoreError::Refused("The reviewed SPC run has changed.".into())); }
+        Ok(())
+    }
+
+    /// The raw output from a specific run of the current revision.
+    pub fn spc_run_output(&self, id: &str, run_id: &str) -> Result<Option<String>> {
+        Ok(self.read().query_row(
+            "SELECT r.output_json FROM spc_prompt_run r JOIN spc_prompt p ON p.id = r.prompt_id
+             WHERE p.id = ?1 AND r.run_id = ?2 AND r.prompt_text = p.prompt_text AND p.deleted_at IS NULL",
+            params![id, run_id], |row| row.get(0),
+        ).optional()?)
+    }
+
     /// The instruments of every kept prompt's last passing output, by prompt.
     pub fn spc_instruments(&self) -> Result<Vec<(String, SpcInstrument)>> {
         let conn = self.read();

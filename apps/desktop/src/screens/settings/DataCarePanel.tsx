@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Callout, Checkbox, Input, KeyValue, NativeSelect, Skeleton, cn } from '@pitwall/ui';
 import { ArchiveRestore, DatabaseBackup, Download, FolderInput, FolderOpen, RotateCcw, RotateCw, Trash2 } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type AppInfo, type BackupInfo, type BackupPolicy, type CleanupPolicy, type CleanupView, type DataCare, type Exported, type ExportFormat, type ExportKind, type MoveReport } from '../../ipc';
 import { useRemembered } from '../../lib/useRemembered';
 

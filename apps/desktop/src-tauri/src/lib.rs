@@ -262,8 +262,18 @@ async fn sync_alphas(core: State<'_, Arc<Core>>, full: bool) -> CmdResult<pw_syn
 async fn screen_unsubmitted(
     core: State<'_, Arc<Core>>,
     filter: pw_store::alphas::AlphaFilter,
-) -> CmdResult<Vec<tools::ScreenedAlpha>> {
-    core.screen_unsubmitted(filter).await
+    history_years: u8,
+    needs_repair: bool,
+) -> CmdResult<tools::UnsubmittedScreen> {
+    core.screen_unsubmitted(filter, history_years, needs_repair).await
+}
+
+#[tauri::command]
+async fn repair_plan(
+    core: State<'_, Arc<Core>>,
+    alpha_id: String,
+) -> CmdResult<pw_auto::repair::RepairPlan> {
+    core.repair_plan(alpha_id).await
 }
 
 #[tauri::command]
@@ -895,6 +905,12 @@ async fn spc_save(
 #[tauri::command]
 async fn spc_run(core: State<'_, Arc<Core>>, id: String, search: bool, selected: Option<(String, String)>) -> CmdResult<crate::spc::SpcView> {
     core.spc_run(id, search, selected).await
+}
+
+#[tauri::command]
+async fn spc_studio(core: State<'_, Arc<Core>>, action: String, input: serde_json::Value) -> CmdResult<serde_json::Value> {
+    require_feature("spc-research")?;
+    core.spc_studio(&action, input).await
 }
 
 #[tauri::command]
@@ -2338,6 +2354,15 @@ async fn notifications_get(core: State<'_, Arc<Core>>) -> CmdResult<bool> {
 }
 
 #[tauri::command]
+fn native_notice(app: tauri::AppHandle, core: State<'_, Arc<Core>>, title: String, body: String) {
+    if core.native_notices_enabled() {
+        let title: String = title.chars().take(90).collect();
+        let body: String = body.chars().take(190).collect();
+        let _ = app.notification().builder().title(title).body(body).show();
+    }
+}
+
+#[tauri::command]
 async fn notifications_set(core: State<'_, Arc<Core>>, enabled: bool) -> CmdResult<bool> {
     core.notifications_set(enabled).await
 }
@@ -2418,12 +2443,15 @@ pub fn run() {
                 if let Err(e) = notices.emit("notice", n.clone()) {
                     tracing::warn!("could not send a notice to the window: {e}");
                 }
+                let body = if matches!(n.kind, "failed" | "ai-failed") {
+                    "Open Problems in Pitwall to see the details.".to_owned()
+                } else { n.body.chars().take(190).collect() };
                 if n.os
                     && let Err(e) = notices
                         .notification()
                         .builder()
                         .title(&n.title)
-                        .body(&n.body)
+                        .body(body)
                         .show()
                 {
                     tracing::info!("no OS notification: {e}");
@@ -2647,6 +2675,7 @@ pub fn run() {
             spc_save,
             spc_run,
             spc_run_history,
+            spc_studio,
             public_research,
             read_public_page,
             research_models,
@@ -2664,6 +2693,7 @@ pub fn run() {
             alphas_list,
             alphas_matching,
             screen_unsubmitted,
+            repair_plan,
             alpha_integrity,
             alpha_checks,
             alphas_edit,
@@ -2821,6 +2851,7 @@ pub fn run() {
             robustness,
             robustness_run,
             notifications_get,
+            native_notice,
             notifications_set,
         ])
         .run(tauri::generate_context!());

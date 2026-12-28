@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, Field, Input, KeyValue, NativeSelect } from '@pitwall/ui';
 import { FileText, FolderOpen, HelpCircle, Pause, PencilLine, Play } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type CampaignDetail, type CandidateTimeline, type PlannedCampaign, type StageName } from '../../ipc';
 import { Drawer } from '../../components/Drawer';
 import { ExperimentDrawer } from '../../components/ExperimentHistory';

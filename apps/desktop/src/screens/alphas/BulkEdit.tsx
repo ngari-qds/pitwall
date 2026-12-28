@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { Button, Card, Field, Input, NativeSelect, Textarea } from '@pitwall/ui';
 import { X } from 'lucide-react';
 import { api, errorMessage, type AlphaRow, type EditReport, type PropertyEdit } from '../../ipc';

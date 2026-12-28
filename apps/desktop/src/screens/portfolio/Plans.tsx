@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Badge, Button, Card, EmptyState } from '@pitwall/ui';
 import { Flame, Play } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type OsmosisApplyReport, type OsmosisPlan } from '../../ipc';
 import { fmtInt } from '../../lib/format';
 import { fmtTime } from '../mission/shared';

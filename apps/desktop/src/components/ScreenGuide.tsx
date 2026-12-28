@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, cn } from '@pitwall/ui';
 import { ChevronRight, Compass, Loader2, X } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage, type DataOverview, type SyncJob } from '../ipc';
 import { useRemembered } from '../lib/useRemembered';
 import { useScreenActive } from '../lib/screenActive';

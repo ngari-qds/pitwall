@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Badge, Button, Callout, Card, Checkbox, Field, Input, StepNav, Stepper, ToggleRow, cn, useStep } from '@pitwall/ui';
 import { Download, Flame, LineChart, Scale, Settings2, Sparkles } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type OsmosisAlpha, type OsmosisApplyReport, type OsmosisComparison, type OsmosisMethodResult, type OsmosisOptions, type OsmosisScope, type OsmosisView } from '../../ipc';
 import { Drawer } from '../../components/Drawer';
 import { fmtInt } from '../../lib/format';

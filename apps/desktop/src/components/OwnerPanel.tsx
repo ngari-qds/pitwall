@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Badge, Button, Callout, Field, Input } from '@pitwall/ui';
 import { RefreshCw, ShieldOff, Upload } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage, type CheckinConfig, type CheckinRow, type IssuedEntry, type OwnerView } from '../ipc';
 import { isEnabled } from '../lib/features';
 

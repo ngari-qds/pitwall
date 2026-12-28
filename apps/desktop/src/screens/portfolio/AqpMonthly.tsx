@@ -30,10 +30,14 @@ export function AqpMonthly({ eventId }: { eventId: string }) {
       {error ? <Callout tone="danger">{error}</Callout> : null}
       {plan ? <div className="grid gap-2 text-sm text-hi">
         <p className="text-md">{plan.allocated} of 3 monthly places filled.</p>
+        <p className="text-xs text-md">{plan.bookSize} active USA alphas previously allocated · {plan.bookMissingHistory} without enough dated book history · {plan.missingCandidateHistory} candidates without enough daily PnL.</p>
+        {plan.unlabeledOs ? <p className="text-xs text-md">{plan.unlabeledOs} candidates reported OS metrics without an OS start date. Their PnL is treated as provisional.</p> : null}
+        {!plan.candidates.length && plan.allocated < 3 ? <Callout tone="gold">No addition improved both evaluation periods with sufficient overlapping history. Fetch missing daily PnL and analyse again.</Callout> : null}
         {plan.candidates.map((alpha) => (
           <div key={alpha.alphaId} className="flex flex-wrap items-center justify-between gap-2 border-t border-border py-2">
             <span>{alpha.name ?? alpha.alphaId} <span className="font-mono text-xs">{alpha.name ? alpha.alphaId : ''}</span></span>
-            <span className="text-md">{alpha.sample} Sharpe {alpha.sharpe.toFixed(2)} · overlap {alpha.maxOverlap?.toFixed(2) ?? 'unmeasured'}</span>
+            <span className="text-md">{alpha.sample === 'IS' ? 'Provisional IS' : 'OS'} Sharpe {alpha.sharpe.toFixed(2)} · {alpha.alignedDays} matched days · book correlation {alpha.maxOverlap?.toFixed(2) ?? 'unmeasured'}</span>
+            <p className="basis-full text-xs text-md">Risk-adjusted improvement {alpha.earlierGain.toFixed(2)} earlier · {alpha.holdoutGain.toFixed(2)} on the final 63 days · turnover {alpha.turnover == null ? 'unknown' : `${(100 * alpha.turnover).toFixed(1)}%`} · {alpha.datasets.join(', ') || 'Dataset unknown'}</p>
           </div>
         ))}
         {plan.candidates.length > 0 ? <>

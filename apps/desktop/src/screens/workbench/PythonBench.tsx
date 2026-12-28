@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { Badge, Button, Callout, Card, Checkbox, Field, Input, StepNav, Stepper, Textarea, cn, useStep, type Step } from '@pitwall/ui';
 import { Copy, FlaskConical, Layers, Maximize2, Minimize2, PencilLine, Play, RefreshCw, Repeat, Sparkles, X } from 'lucide-react';
 import { api, errorMessage, type CatalogScope, type HarnessReport, type KindCorrection, type ManualRequest, type PyBatch, type PyBenchDraft, type PyGeneration, type PyKit, type PyReport, type ScopeDataset, type ScopeField, type SimSettings } from '../../ipc';
@@ -111,7 +111,7 @@ export function suggestFields(fields: ScopeField[]): ScopeField[] {
   return [...usable].sort((a, b) => untouched(b) - untouched(a) || (b.valueScore ?? 0) - (a.valueScore ?? 0) || (b.coverage ?? 0) - (a.coverage ?? 0) || a.id.localeCompare(b.id));
 }
 
-export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', 'GROUP'], remember = 'workbench.python.dataset', max = MAX_FIELDS, note = 'Python alphas read matrix and group fields, not vector fields.', only, suggest = false, valueFilter = true, crowdFilter = true, natural = false, allowSample = false }: { scope: CatalogScope | null; value: string[]; onChange: (f: string[]) => void; kinds?: string[]; remember?: string; max?: number; note?: string; only?: { test: (f: ScopeField) => boolean; hidden: string }; suggest?: boolean; valueFilter?: boolean; /** Offer "users ≤" / "alphas ≤" filters so crowded fields can be excluded. */ crowdFilter?: boolean; /** Its own height (in a panel that scrolls), the list bounded, instead of filling its parent. */ natural?: boolean; /** Offer a "Sample N" button that picks N eligible fields at random. */ allowSample?: boolean }) {
+export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', 'GROUP'], remember = 'workbench.python.dataset', max = MAX_FIELDS, note = 'Python alphas read matrix and group fields, not vector fields.', only, suggest = false, valueFilter = true, crowdFilter = true, natural = false, allowSample = false, selectAll = false }: { scope: CatalogScope | null; value: string[]; onChange: (f: string[]) => void; kinds?: string[]; remember?: string; max?: number; note?: string; only?: { test: (f: ScopeField) => boolean; hidden: string }; suggest?: boolean; valueFilter?: boolean; /** Offer "users ≤" / "alphas ≤" filters so crowded fields can be excluded. */ crowdFilter?: boolean; /** Its own height (in a panel that scrolls), the list bounded, instead of filling its parent. */ natural?: boolean; /** Offer a "Sample N" button that picks N eligible fields at random. */ allowSample?: boolean; selectAll?: boolean }) {
   const MAX_FIELDS = max;
   // A non-finite max (Infinity) means no cap: the Ladder, for one, takes as many fields as you sample.
   const unbounded = !Number.isFinite(MAX_FIELDS);
@@ -214,11 +214,12 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
   const q = query.trim().toLowerCase();
   const matches = q ? matrix.filter((f) => f.id.toLowerCase().includes(q) || (f.description ?? '').toLowerCase().includes(q)) : matrix;
   const sampled = new Set(allowSample ? sampledIds : []);
+  const selected = new Set(value);
   const manualFields = value.filter((id) => !sampled.has(id));
   const sampleCount = value.length - manualFields.length;
   const displayedSelection = sampleCount < 3 ? value : manualFields;
   const typedMatches = kindFilter && kinds.includes(kindFilter) ? matches.filter((field) => field.kind.toUpperCase() === kindFilter) : matches;
-  const visible = typedMatches.filter((field) => sampleCount < 3 || !sampled.has(field.id) || !value.includes(field.id));
+  const visible = typedMatches.filter((field) => sampleCount < 3 || !sampled.has(field.id) || !selected.has(field.id));
   const pageSize = 18;
   const page = Math.min(fieldPage, Math.max(0, Math.ceil(visible.length / pageSize) - 1));
   const shown = visible.slice(page * pageSize, (page + 1) * pageSize);
@@ -278,10 +279,18 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
               0/0
             </Button>
           ) : null}
+          {selectAll ? <Button size="sm" variant="outline" disabled={!typedMatches.length} className="h-8 shrink-0 px-2 text-xs" onClick={() => {
+            const manual = new Set(manualFields);
+            const added = [...new Set(typedMatches.map((field) => field.id))].filter((id) => !manual.has(id));
+            setSampledIds(added);
+            onChange([...manual, ...added]);
+          }}>Select all matching</Button> : null}
           {allowSample ? (
             <span className="inline-flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1" title={`Pick this many eligible fields at random (${typedMatches.length} eligible here)`}>
-              <Button size="sm" variant="outline" className="h-8 shrink-0 px-2 text-xs" disabled={!typedMatches.some((f) => !manualFields.includes(f.id)) || manualFields.length >= MAX_FIELDS} onClick={() => {
-                const pool = [...new Set(typedMatches.map((f) => f.id).filter((id) => !manualFields.includes(id)))];
+              <Button size="sm" variant="outline" className="h-8 shrink-0 px-2 text-xs" disabled={typedMatches.length === 0 || manualFields.length >= MAX_FIELDS} onClick={() => {
+                const manual = new Set(manualFields);
+                const pool = [...new Set(typedMatches.map((f) => f.id).filter((id) => !manual.has(id)))];
+                if (!pool.length) return;
                 const n = Math.max(1, Math.min(Number(sampleN) || 10, MAX_FIELDS - manualFields.length, pool.length));
                 for (let i = 0; i < n; i++) {
                   const j = i + Math.floor(Math.random() * (pool.length - i));

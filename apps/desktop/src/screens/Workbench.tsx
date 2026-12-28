@@ -10,6 +10,7 @@ import { InventBench } from './workbench/InventBench';
 import { HarvestBench } from './workbench/HarvestBench';
 import { LadderBench } from './workbench/LadderBench';
 import { PythonBench } from './workbench/PythonBench';
+import { SpcResearch } from './workbench/SpcResearch';
 import { SpcBench } from './workbench/SpcBench';
 import { SuperBench } from './workbench/SuperBench';
 import { TemplateStudio } from './workbench/TemplateStudio';
@@ -25,6 +26,7 @@ import { ConcurrencyChip } from '../components/Concurrency';
  */
 export function Workbench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () => void; onOpenMissions?: () => void }) {
   const [mode, setMode] = useRemembered<WorkbenchMode>(DRAFT_KEYS.mode, 'alpha');
+  const [spcReview, setSpcReview] = useState<string | null>(null);
   const [focusTemplate, setFocusTemplate] = useState<string | null>(null);
   // A locked feature's bench is absent from this build; fall back to the regular alpha if a
   // remembered mode points at one.
@@ -65,6 +67,7 @@ export function Workbench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () =>
           { value: 'decorrelate', label: 'Decorrelate', icon: GitCompareArrows },
           { value: 'harvest', label: 'Harvest', icon: Sprout },
           { value: 'spc', label: 'SPC prompts', icon: MessageSquareQuote },
+          ...(isEnabled('spc-research') ? [{ value: 'spc-research' as const, label: 'SPC Research Studio', icon: Sparkles }] : []),
         ]}
       />
       <div className="min-h-0 flex-1">
@@ -83,7 +86,8 @@ export function Workbench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () =>
       {activeMode === 'python' ? <PythonBench onOpenQueue={onOpenQueue} /> : null}
       {activeMode === 'decorrelate' ? <DecorrelateBench onOpenQueue={onOpenQueue} /> : null}
       {activeMode === 'harvest' ? <HarvestBench /> : null}
-      {activeMode === 'spc' ? <SpcBench /> : null}
+      {activeMode === 'spc' ? <SpcBench onReadiness={isEnabled('spc-research') ? (id) => { setSpcReview(id); setMode('spc-research'); } : undefined} /> : null}
+      {activeMode === 'spc-research' && isEnabled('spc-research') ? <SpcResearch initialId={spcReview} /> : null}
       {activeMode === 'templates' ? <TemplateStudio onOpenQueue={onOpenQueue} onOpenMissions={onOpenMissions} focus={focusTemplate} onEdit={(expression) => sendToWorkbench({ expression })} /> : null}
       </div>
     </div>

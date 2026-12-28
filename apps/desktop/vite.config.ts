@@ -12,6 +12,7 @@ const locked = (process.env.PITWALL_LOCK ?? '')
 // Each lockable feature's screen module(s), matched on the import specifier's tail, and the named
 // exports the stub must provide.
 const LOCKED_MODULES: Record<string, { module: string; exports: string[] }[]> = {
+  "spc-research": [{ module: "SpcResearch", exports: ["SpcResearch"] }],
   ladder: [
     { module: 'LadderBench', exports: ['LadderBench'] },
     { module: 'LadderCampaignFields', exports: ['LadderCampaignFields'] },

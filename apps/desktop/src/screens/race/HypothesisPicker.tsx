@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, NativeSelect } from '@pitwall/ui';
 import { BookOpen, NotebookPen } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type HypothesisBudget, type HypothesisCard } from '../../ipc';
 import { KEYS, openInResearch, takesTrials } from '../../lib/hypothesis';
 import { useRemembered } from '../../lib/useRemembered';

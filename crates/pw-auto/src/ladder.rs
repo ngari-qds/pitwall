@@ -47,6 +47,7 @@ pub enum OperatorChoice {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LadderSpec {
+    pub baseline: bool,
     pub operators: OperatorChoice,
     /// Only these operators (empty: as `operators` says).
     pub only: Vec<String>,
@@ -154,6 +155,7 @@ impl Default for LadderSpec {
             operators: OperatorChoice::All,
             only: Vec::new(),
             windows: Vec::new(),
+            baseline: false,
             group: "subindustry".into(),
             top_k: 3,
             max_rungs: 3,
@@ -1312,6 +1314,7 @@ pub fn plan(
             .collect()
     };
     let build = |r: u32| -> pw_store::Result<Rung> {
+        if r == 0 && ls.baseline { return Ok(baseline_rung(&spec.fields, ls, pool)); }
         let chosen = choose(store, pool.catalog.as_ref(), ls, r)?;
         let inputs = inputs_of(r);
         Ok(rung(r, &inputs, &chosen, ls, pool))
@@ -1485,6 +1488,8 @@ pub struct RungRequest {
     pub settings: pw_brain::Settings,
     #[serde(default)]
     pub fields: Vec<String>,
+    #[serde(default)]
+    pub baseline: bool,
     /// Trials whose expressions every operator wraps; empty: start from the fields.
     #[serde(default)]
     pub wrap: Vec<String>,
@@ -1505,6 +1510,9 @@ pub fn manual_rung(store: &Store, req: &RungRequest) -> pw_store::Result<Rung> {
         universe: s.universe.clone(),
     };
     let pool = crate::generator::load_pool_for(store, &scope, false)?;
+    if req.baseline && req.wrap.is_empty() && req.rung == 0 {
+        return Ok(baseline_rung(&req.fields, &req.spec, &pool));
+    }
     let inputs: Vec<Input> = if req.wrap.is_empty() {
         req.fields
             .iter()
@@ -1530,6 +1538,44 @@ pub fn manual_rung(store: &Store, req: &RungRequest) -> pw_store::Result<Rung> {
         });
     }
     Ok(r)
+}
+
+fn baseline_rung(fields: &[String], spec: &LadderSpec, pool: &Pool) -> Rung {
+    let mut out = Rung::default();
+    let mut seen = HashSet::new();
+    let known: std::collections::HashMap<_, _> = pool.fields.iter().map(|f| (f.id.as_str(), f)).collect();
+    let reducers = vector_reducers(pool);
+    for id in fields.iter().map(|id| id.trim()).filter(|id| !id.is_empty()) {
+        let Some(field) = known.get(id).filter(|f| spec.field_rule.fits(f)) else {
+            out.skipped.push(Skipped { operator: "Baseline".into(), input: id.into(), reason: "Field is unavailable or outside the field rule".into() });
+            continue;
+        };
+        let variants: Vec<_> = match field.kind.to_ascii_uppercase().as_str() {
+            "MATRIX" => vec![("Field only".to_owned(), id.to_owned())],
+            "VECTOR" => reducers.iter().filter_map(|name| {
+                let op = pool.catalog.operators.get(name)?;
+                let (expression, _) = call(op, id, 20, &spec.group).ok()?;
+                Some((name.clone(), expression))
+            }).collect(),
+            _ => Vec::new(),
+        };
+        let count = out.items.len();
+        for (operator, expression) in variants {
+            let report = pw_fx::check(&expression, pool.catalog.as_ref(), &CheckOptions::default());
+            if !report.fit_to_draft() { continue; }
+            let (Some(canonical), Some(analysis)) = (report.canonical, report.analysis) else { continue; };
+            if !seen.insert(canonical.hash.clone()) { continue; }
+            if !out.operators.contains(&operator) { out.operators.push(operator.clone()); }
+            out.items.push(RungItem { expression, operator, category: None, input: id.into(), window: None, parent: None,
+                canonical_hash: canonical.hash, family_hash: canonical.family_hash, structure: analysis.classification.structure,
+                fields: vec![id.into()], note: None });
+        }
+        if out.items.len() == count && !out.items.iter().any(|item| item.input == id) {
+            out.skipped.push(Skipped { operator: "Baseline".into(), input: id.into(), reason: "No baseline compiled for this field".into() });
+        }
+    }
+    out.notes.push("Baseline only. Simulate and judge these fields, then wrap trusted results in rung 1.".into());
+    out
 }
 
 /// A simulated trial of a ladder, judged.
@@ -1764,6 +1810,10 @@ mod tests {
         }
         let pool = Pool::new(fields, Vec::new(), std::sync::Arc::new(catalog));
         let spec = LadderSpec::default();
+        let baselines = baseline_rung(&["close".into(), "nws_vec".into(), "close".into()], &spec, &pool);
+        let generated: HashSet<_> = baselines.items.iter().map(|item| item.expression.as_str()).collect();
+        assert_eq!(generated, HashSet::from(["close", "vec_sum(nws_vec)", "vec_avg(nws_vec)"]));
+        assert_eq!(baselines.items.len(), 3);
         let rank = op("rank(x, rate=2)", "Cross Sectional");
         let input = |e: &str| Input {
             expression: e.into(),

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, cn } from '@pitwall/ui';
 import { Bot, Lightbulb, PenLine } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage, type Explanation, type ExplainFinding } from '../ipc';
 import { openSettings } from '../lib/intent';
 import { sendToWorkbench } from '../lib/workbenchDraft';

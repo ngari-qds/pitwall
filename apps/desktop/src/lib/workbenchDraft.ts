@@ -5,7 +5,7 @@ import { remember } from './kept';
 // What the Workbench is editing, kept between visits and restarts, and a way for other screens to
 // open something in it (an alpha's code, a SuperAlpha's parts, a template's instance).
 
-export type WorkbenchMode = 'alpha' | 'python' | 'super' | 'templates' | 'invent' | 'decorrelate' | 'spc' | 'ladder' | 'harvest';
+export type WorkbenchMode = 'alpha' | 'python' | 'super' | 'templates' | 'invent' | 'decorrelate' | 'spc' | 'spc-research' | 'ladder' | 'harvest';
 
 export const DRAFT_KEYS = {
   mode: 'workbench.mode',

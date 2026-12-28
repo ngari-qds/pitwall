@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, Card, KeyValue, NativeSelect, PageHeader, Tabs, ToggleRow, cn } from '@pitwall/ui';
 import { Bell, BookOpenCheck, Bot, Cpu, DownloadCloud, Gauge, HardDrive, KeyRound, Monitor, Moon, Palette, Sun, Tag, type LucideIcon } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage, type ActiveSession, type AiUsageView, type AppInfo, type LicenseStatus, type ResearchMethod } from '../ipc';
 import { useCrew } from '../components/AiNotice';
 import { updatesSupported } from '../lib/updater';

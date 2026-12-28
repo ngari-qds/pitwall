@@ -1,10 +1,11 @@
 import { CircleHelp, Coffee, Minus, Palette, PanelLeftClose, PanelLeftOpen, Search, Square, X } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, errorMessage, inTauri } from '../ipc';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { THEMES, applyTheme, loadTheme, type ThemeChoice } from '../lib/theme';
 import { useEffect, useState } from 'react';
 import { useConcurrency } from './Concurrency';
+import { ProblemButton } from './IssueCenter';
 
 function SlotCounter() {
   const { c } = useConcurrency();
@@ -63,6 +64,7 @@ export function WindowBar({ collapsed, onToggle }: { collapsed: boolean; onToggl
     {onToggle && awake !== null ? <button type="button" title="Keep this computer awake" aria-label="Keep this computer awake" aria-pressed={awake}
       disabled={savingAwake} className={`${button} ${awake ? 'bg-white/10 text-accent' : ''}`} onClick={() => void toggleAwake()}><Coffee className="h-4 w-4" /></button> : null}
     <div className="h-full flex-1" data-tauri-drag-region />
+    <ProblemButton />
     {onToggle ? <SlotCounter /> : null}
     {native ? <>
       <button type="button" className={button} aria-label="Minimize window" onClick={() => run(() => native.minimize())}><Minus className="h-4 w-4" /></button>

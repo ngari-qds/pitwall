@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { Badge, Button, Callout, Card, Checkbox, Input, cn } from '@pitwall/ui';
 import { FlaskConical, ListTree, Search } from 'lucide-react';
 import { api, errorMessage, type FinderRequest, type FoundFields } from '../../ipc';

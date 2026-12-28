@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Button, NativeSelect } from '@pitwall/ui';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage, type CatalogScope, type FieldSet, type ScopeField } from '../ipc';
 
 export function FieldSetPicker({ scope, onLoad, eligible }: {

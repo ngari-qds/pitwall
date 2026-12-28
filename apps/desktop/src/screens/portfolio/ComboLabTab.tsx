@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, Callout, Card, Checkbox, Field, Input, NativeSelect, cn } from '@pitwall/ui';
 import { FlaskConical } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type ComboLab } from '../../ipc';
 
 const WINDOWS = [

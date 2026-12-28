@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Button, Field, Input, NativeSelect, Textarea } from '@pitwall/ui';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type CommunityDraft, type CommunityEdit, type CommunityKind } from '../../ipc';
 
 const TEMPLATES: Record<CommunityKind, string> = {

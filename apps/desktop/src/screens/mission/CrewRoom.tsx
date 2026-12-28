@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Button, Card, EmptyState, Input, NativeSelect } from '@pitwall/ui';
 import { Send } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type CrewMessage, type ThreadView } from '../../ipc';
 import { fmtTime } from './shared';
 import { useScreenActive } from '../../lib/screenActive';

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Input, NativeSelect, ToggleRow, cn } from '@pitwall/ui';
 import { Gauge, X } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage, type Concurrency, type ConcurrencySettings } from '../ipc';
 import { useScreenActive } from '../lib/screenActive';
 

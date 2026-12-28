@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Badge, Button, Callout, Card, Checkbox, Field, Input, NativeSelect, Panel, SectionHeading, Skeleton, StepNav, Stepper, Textarea, ToggleRow, cn, useStep, type Step } from '@pitwall/ui';
 import { ListOrdered, PenLine, Play, Plus, Rocket, Sparkles, Trash2, Wand2 } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type CatalogScope, type DataChoice, type DataStrategy, type SimSettings, type TemplateInstance, type TemplateView } from '../../ipc';
 import { ANY_DATA, DataPicker, dataSummary, rulesEmpty } from '../../components/DataPicker';
 import { Drawer } from '../../components/Drawer';

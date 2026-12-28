@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { Badge, Button, Callout, Card, Input, cn } from '@pitwall/ui';
 import { Copy, GitCompareArrows, Sprout, TriangleAlert } from 'lucide-react';
 import { api, errorMessage, type HarvestItem } from '../../ipc';

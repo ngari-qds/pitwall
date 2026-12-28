@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Badge, Button, Card, Field, NativeSelect, Skeleton, cn } from '@pitwall/ui';
 import { Brain, Search, Sigma } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type OperatorAudit, type OperatorRef, type OperatorReference, type OperatorStanding, type OperatorSubmission } from '../../ipc';
 import { useRemembered } from '../../lib/useRemembered';
 import { fmtTime } from '../mission/shared';

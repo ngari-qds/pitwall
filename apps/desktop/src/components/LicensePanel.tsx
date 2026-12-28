@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Button, Checkbox, Field, Input, KeyValue, Textarea } from '@pitwall/ui';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage, type IssuedLicense, type LicenseStatus } from '../ipc';
 import { isEnabled } from '../lib/features';
 

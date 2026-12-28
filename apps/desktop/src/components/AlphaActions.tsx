@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button, cn } from '@pitwall/ui';
 import { Copy, ExternalLink, Globe, Send, TrendingDown, Waves } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage } from '../ipc';
 import { openAlpha } from '../lib/intent';
 import { HIGH_TURNOVER, reworkAlpha } from '../lib/workbenchDraft';

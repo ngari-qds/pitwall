@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Callout, Skeleton, cn } from '@pitwall/ui';
 import { FlaskConical } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type Dossier } from '../../ipc';
 import { useScreenActive } from '../../lib/screenActive';
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Callout, Card, Checkbox, EmptyState, Field, Input, Progress, StatTile, Tabs, Textarea, ToggleRow, cn } from '@pitwall/ui';
 import { Pause, Play, Plus, Square, Trash2 } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type AutopilotAction, type AutopilotCharter, type AutopilotStatus, type DataStrategy } from '../../ipc';
 import { fmtInt } from '../../lib/format';
 import { CrewRoom } from './CrewRoom';

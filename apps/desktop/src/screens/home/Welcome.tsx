@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button, Card, Field, Input, SectionHeading, StepNav, Stepper, Textarea, useStep } from '@pitwall/ui';
 import { Lightbulb } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage } from '../../ipc';
 import { EMPTY_DRAFT } from '../../lib/hypothesis';
 import type { Screen } from '../../components/AppBar';

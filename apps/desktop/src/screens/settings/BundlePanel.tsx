@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { Button, Card } from '@pitwall/ui';
 import { Download, FolderOpen, Upload } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type SettingsExported } from '../../ipc';
 
 /** What the window remembers that is worth carrying: your choices, not in-flight work or caches. */

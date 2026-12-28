@@ -24,7 +24,7 @@ use crate::archetypes::CANONICAL_WINDOWS;
 
 /// Checks that never decide whether an alpha can be submitted (labels, quotas, descriptions you
 /// write at submission).
-fn counts(name: &str) -> bool {
+pub(crate) fn counts(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
     !matches!(
         n.as_str(),

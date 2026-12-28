@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '@pitwall/ui';
 import { ArrowRight, BookOpen, Columns3, Command, Layers, MessageSquareText, Rocket, Search, Zap, type LucideIcon } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../lib/toast';
 import { api, errorMessage, type AlphaRow, type FieldHit, type HypothesisCard } from '../ipc';
 import { runBestDirection } from '../lib/bestDirection';
 import { openInResearch } from '../lib/hypothesis';

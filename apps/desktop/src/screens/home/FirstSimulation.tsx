@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, cn } from '@pitwall/ui';
 import { FlaskConical, Play } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type ManualTrial, type Preflight } from '../../ipc';
 import { SettingsPanel, settingsSummary } from '../race/SettingsPanel';
 import { useSimContext } from '../../lib/simContext';

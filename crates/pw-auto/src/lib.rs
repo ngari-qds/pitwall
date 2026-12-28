@@ -58,6 +58,7 @@ pub mod recommend;
 pub mod record;
 pub mod refusals;
 pub mod report;
+pub mod repair;
 pub mod rng;
 pub mod robust;
 pub mod semantics;

@@ -386,6 +386,10 @@ impl Core {
         let _ = self.notifier.set(f);
     }
 
+    pub(crate) fn native_notices_enabled(&self) -> bool {
+        self.os_notifications.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(crate) fn notify(&self, kind: &'static str, title: impl Into<String>, body: impl Into<String>) {
         if let Some(f) = self.notifier.get() {
             f(&Notice {
@@ -946,7 +950,7 @@ mod tests {
             "locked"
         );
         assert_eq!(
-            core.catalog_search("close", None, 10).await.unwrap_err().kind,
+            core.catalog_search("close", None, None, 10).await.unwrap_err().kind,
             "locked"
         );
         assert_eq!(core.biometric_url().unwrap_err().kind, "locked");
@@ -970,7 +974,7 @@ mod tests {
             "unlicensed"
         );
         assert_eq!(
-            core.catalog_search("close", None, 10).await.unwrap_err().kind,
+            core.catalog_search("close", None, None, 10).await.unwrap_err().kind,
             "unlicensed"
         );
         let status = core.license_status().await;
@@ -1201,7 +1205,7 @@ mod tests {
         assert!(ok.canonical.is_some());
         assert_eq!(ok.analysis.unwrap().operator_count, 3);
 
-        assert!(core.catalog_search("close", None, 10).await.unwrap().is_empty());
+        assert!(core.catalog_search("close", None, None, 10).await.unwrap().is_empty());
         // The app fetches submitted alphas only; the warehouse statistics below want every alpha
         // the mock account has, so they are listed straight through pw-sync.
         assert_eq!(core.sync_alphas(false).await.unwrap().total, 3, "submitted ones");
@@ -1293,13 +1297,9 @@ mod tests {
         again.prompt_text = draft.prompt_text.replace("50", "fifty");
         assert_eq!(core.spc_save(again).await.unwrap_err().kind, "invalid");
         // Without an AI provider, generating and running say so.
-        assert_eq!(
-            core.spc_generate(String::new(), None, None)
-                .await
-                .unwrap_err()
-                .kind,
-            "ai"
-        );
+        let no_provider = core.spc_generate(String::new(), None, None).await.unwrap_err();
+        assert_eq!(no_provider.kind, "invalid");
+        assert!(no_provider.message.contains("Enable a text provider"));
         assert_eq!(
             core.spc_run(v.prompt.id.clone(), true, None).await.unwrap_err().kind,
             "invalid"
@@ -1361,6 +1361,67 @@ mod tests {
         assert!(!bad.check.unwrap().problems.is_empty());
         core.spc_delete(c.prompt.id.clone()).await.unwrap();
         assert!(core.spc_overview().await.unwrap().prompts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn desktop_spc_uses_the_selected_anthropic_model_and_server_search() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (_brain, _home, core) = rig().await;
+        core.sign_in(EMAIL, PASSWORD, true).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let writes = seen.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut bytes = Vec::new();
+                let end = loop {
+                    let mut chunk = [0_u8; 8192];
+                    let count = socket.read(&mut chunk).await.unwrap();
+                    assert!(count > 0);
+                    bytes.extend_from_slice(&chunk[..count]);
+                    if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") { break end + 4; }
+                };
+                let head = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
+                assert!(head.contains("x-api-key: test-anthropic-token"));
+                let length = head.lines().find_map(|line| line.strip_prefix("content-length:")?.trim().parse::<usize>().ok()).unwrap_or(0);
+                while bytes.len() < end + length {
+                    let mut chunk = [0_u8; 8192];
+                    let count = socket.read(&mut chunk).await.unwrap();
+                    assert!(count > 0);
+                    bytes.extend_from_slice(&chunk[..count]);
+                }
+                let body = if head.starts_with("get /v1/models") {
+                    serde_json::json!({"data": [{"id": "claude-sonnet-5", "display_name": "Claude Sonnet 5", "capabilities": {"server_tools": {"web_search": {"supported": true}}}}], "has_more": false})
+                } else {
+                    assert!(head.starts_with("post /v1/messages"));
+                    let request = serde_json::from_slice(&bytes[end..end + length]).unwrap();
+                    writes.lock().unwrap().push(request);
+                    let output = serde_json::json!({"positions": [{"company_name":"SAP SE", "ticker":"SAP", "isin":"DE0007164600", "mic":"XETR", "confidence_score":0.6, "investment_horizon":30, "return_prediction":0.04}]});
+                    serde_json::json!({"model":"claude-sonnet-5", "stop_reason":"end_turn", "usage":{"input_tokens":150,"output_tokens":75,"server_tool_use":{"web_search_requests":2}}, "content":[{"type":"text", "text":output.to_string()}]})
+                }.to_string();
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let settings = pw_auto::AiSettings {
+            providers: vec![pw_ai::ProviderConfig { id: "anthropic".into(), preset: "anthropic".into(), base_url: Some(base_url), ..Default::default() }],
+            ..Default::default()
+        };
+        core.ai_save(&settings).await.unwrap();
+        core.ai_set_key(Some("anthropic"), Some("test-anthropic-token")).await.unwrap();
+        core.research_mode(Some("ai")).await.unwrap();
+        let overview = core.spc_overview().await.unwrap();
+        assert!(overview.execution_models.iter().any(|model| model.provider == "anthropic" && model.model == "claude-sonnet-5" && model.can_search));
+        let draft = core.spc_save(pw_store::spc_prompts::SpcPromptDraft { name: "Supplier margin fixture".into(),
+            prompt_text: "Search for verified supplier margin disclosures. Return company_name, ticker, isin, mic, confidence_score, investment_horizon, return_prediction as JSON.".into(), ..Default::default() }).await.unwrap();
+        let result = core.spc_run(draft.prompt.id, true, Some(("anthropic".into(), "claude-sonnet-5".into()))).await.unwrap();
+        assert_eq!(result.last_run.unwrap().searches, 2);
+        let check = result.check.unwrap();
+        assert!(check.problems.is_empty());
+        assert_eq!(check.positions[0].ticker, "SAP");
+        assert_eq!(seen.lock().unwrap().last().unwrap()["tools"][0]["name"], "web_search");
+        server.abort();
     }
 
     /// Reset starts the account over: records, backups and exports gone, still signed in.

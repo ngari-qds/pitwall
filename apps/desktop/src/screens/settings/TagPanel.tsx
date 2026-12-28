@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, Card, Input, KeyValue, ToggleRow } from '@pitwall/ui';
 import { Check, Copy } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type TagMode, type TagState } from '../../ipc';
 
 /**

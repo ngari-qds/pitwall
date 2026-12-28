@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Badge, Button, Callout, Card, Checkbox, Input, KeyValue, NativeSelect, Panel, StepNav, Stepper, Textarea, cn, useStep, type Step } from '@pitwall/ui';
 import { Layers, ListChecks, Play, Plus, Search, Sparkles, X } from 'lucide-react';
-import toast from 'react-hot-toast';
+import toast from '../../lib/toast';
 import { api, errorMessage, type AlphaRow, type Ensemble, type ManualTrial, type SelectionCount, type SimSettings, type SuperExpansion, type SuperVocabulary, type WrittenDraft } from '../../ipc';
 import { useRemembered } from '../../lib/useRemembered';
 import { choicesOf, useSettingsForm } from '../../lib/useSettingsForm';
@@ -441,8 +441,8 @@ function SelectionsStep({
             <details className="mt-2 border-t border-border pt-2">
               <summary className="cursor-pointer text-xs text-accent-ink">Draft diversified selections with AI</summary>
               <AiWrite id={`super-selection-${ownership}-${pool}`} kind="superalpha" settings={settings}
-                own={ownership === 'self'} className="mt-2" useLabel="Add selection"
-                brief={`Write short diversification selections. Use ${ownership === 'self' ? 'own' : '!own'} and exactly this classification filter: ${classFilter}. Vary scoring by low production correlation, stable turnover, and different dataset or operator exposure. Use combo 1; selection is the deliverable.`}
+                own={ownership === 'self'} superGoal={pool} className="mt-2" useLabel="Add selection"
+                brief={`Write short diversification selections. Use ${ownership === 'self' ? 'own' : '!own'} and exactly this classification filter: ${classFilter}. Combine required gates and at least one additional filter with &&. Vary scoring by low production correlation, stable turnover, and different dataset or operator exposure. Use combo 1; selection is the deliverable.`}
                 accept={(d) => Boolean(d.selection && (pool === 'powerPool' || /"ATOM"/.test(d.selection)) && (pool === 'atom' || /"POWER_POOL"/.test(d.selection)))}
                 use={(d) => { if (d.selection) onTemplates([...new Set([...lines(templates), d.selection])].join('\n')); }} />
             </details>
@@ -832,9 +832,9 @@ function CombosStep({
           <Textarea ref={ref} rows={5} className="font-data text-xs" value={combos} onChange={(e) => onCombos(e.target.value)} spellCheck={false} aria-label="Combo expressions" />
           <details className="mt-2 border-t border-border pt-2">
             <summary className="cursor-pointer text-xs text-accent-ink">Draft correlation-aware weights with AI</summary>
-            <AiWrite id="super-combo-weights" kind="superalpha" settings={settings}
+            <AiWrite id="super-combo-weights" kind="superalpha" superGoal="combo" settings={settings}
               className="mt-2" useLabel="Add weights"
-              brief="Write distinct positive correlation-aware combo expressions. Always pass a positive lookback in days as the second argument of self_corr, and reduce only its correlation matrix. Vary the crowding penalty and weight using inverse volatility, downside variation, and persistent returns. Use a simple short selection. No turnover in the combo."
+              brief="Write distinct positive correlation-aware combo expressions. Always pass a positive lookback in days as the second argument of self_corr, and reduce only its correlation matrix. Start from generate_stats(alpha) and pass one of its series into self_corr. Combine the reduced crowding term with a separate time-series volatility, downside or persistence statistic in the final weight. Use a simple short selection. No turnover in the combo."
               accept={(d) => Boolean(d.combo && /\bself_corr\s*\(/.test(d.combo) && /\breduce_\w+\s*\(/.test(d.combo))}
               use={(d) => { if (d.combo) onCombos([...new Set([...(combos.trim() === '1' ? [] : lines(combos)), d.combo.replace(/\s*\n\s*/g, ' ')])].join('\n')); }} />
           </details>

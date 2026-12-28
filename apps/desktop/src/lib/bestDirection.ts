@@ -1,4 +1,4 @@
-import toast from 'react-hot-toast';
+import toast from './toast';
 import { api, errorMessage, type MissionDetail } from '../ipc';
 import { openMissions } from './intent';
 

@@ -55,6 +55,6 @@ say "To publish from this machine instead"
 echo "  export TAURI_SIGNING_PRIVATE_KEY=\"\$(cat $upd_key)\""
 echo "  export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=\"\""
 [ -n "$lic_pub" ] && echo "  export PITWALL_LICENSE_PUBKEY=\"$lic_pub\""
-echo "  PITWALL_LOCK=ladder scripts/publish-release.sh --notes \"What changed\""
+echo "  PITWALL_LOCK=spc-research scripts/publish-release.sh --notes \"What changed\""
 echo
 echo "Done. Full details: docs/RELEASING.md"

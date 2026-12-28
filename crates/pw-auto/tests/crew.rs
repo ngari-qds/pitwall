@@ -53,7 +53,13 @@ impl Provider for Scripted {
             .split("ROLE: ")
             .nth(1)
             .and_then(|s| s.split('.').next())
-            .unwrap()
+            .unwrap_or_else(|| {
+                if r.system.starts_with(pw_auto::prompts::SPC_WRITER) {
+                    "Engineer, writing a prompt for the SPC competition"
+                } else {
+                    "unknown scripted role"
+                }
+            })
             .to_string();
         self.calls.lock().unwrap().push(role.clone());
         let answer = self
@@ -871,7 +877,7 @@ async fn the_engineer_writes_and_runs_spc_prompts() {
     provider.answer(
         "the model the SPC competition runs a consultant's prompt on",
         json!({"positions": [
-            {"company_name":"SAP SE","ticker":"SAP","isin":"DE0007164600","mic":"XETR","confidence_score":0.5,"investment_horizon":30,"return_prediction":0.04,"gics_sector":"Information Technology"}
+            {"company_name":"SAP SE","ticker":"SAP","isin":"DE0007164600","mic":"XETR","confidence_score":0.5,"investment_horizon":30,"return_prediction":0.04}
         ]}),
     );
     provider.answer(
@@ -881,20 +887,19 @@ async fn the_engineer_writes_and_runs_spc_prompts() {
     let facts = pw_auto::spc_prompts::written_so_far(&store).unwrap();
     let d = crew.spc_write(&facts).await.unwrap();
     assert_eq!(d["name"], "Grid capex winners");
-    // This provider cannot search: the run goes ahead without, and says so.
+    // A requested search cannot silently become an ungrounded answer.
     assert!(!crew.spc_can_search());
+    let prompt = d["promptText"].as_str().unwrap();
+    assert!(crew.spc_run(prompt, true).await.unwrap_err().contains("does not support web search"));
     let run = crew
-        .spc_run(d["promptText"].as_str().unwrap(), true)
+        .spc_run(prompt, false)
         .await
         .unwrap();
     assert!(!run.searched && run.searches == 0);
     let checked = pw_auto::spc_prompts::check_output(&run.text);
     assert!(checked.problems.is_empty(), "{:?}", checked.problems);
     assert_eq!(checked.positions[0].isin, "DE0007164600");
-    assert_eq!(
-        checked.sectors.get("DE0007164600").map(String::as_str),
-        Some("Information Technology")
-    );
+    assert!(checked.sectors.is_empty());
     assert!(
         !checked.json.contains("gics_sector"),
         "not part of what is submitted"
