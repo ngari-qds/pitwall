@@ -821,6 +821,8 @@ impl Store {
         }
         if rows.is_empty() {
             self.tx(|tx| snapshot(tx, "fields", &scope.label(), &rows, 0, now))?;
+        } else {
+            self.touch_fx_learned()?;
         }
         Ok(())
     }

@@ -515,6 +515,11 @@ export const previewApi: Api = {
     const from = filter.offset ?? 0;
     return rows.slice(from, from + (filter.limit ?? 500));
   },
+  async screenUnsubmitted(filter) {
+    const rows = await previewApi.alphas({ ...filter, status: 'UNSUBMITTED', kind: 'REGULAR' });
+    return rows.filter((alpha) => (alpha.is?.turnover ?? Infinity) <= (filter.maxTurnover ?? 1) && !!alpha.code)
+      .map((alpha) => ({ alpha, datasets: ['Preview dataset'], newDatasets: 0, recentDatasetUses: 1 }));
+  },
   async alphasMatching(filter) {
     return (await previewApi.alphas({ ...filter, limit: 1_000_000, offset: 0 })).length;
   },

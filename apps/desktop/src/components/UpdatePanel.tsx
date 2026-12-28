@@ -3,7 +3,7 @@ import { Badge, Button, Callout } from '@pitwall/ui';
 import { DownloadCloud, RefreshCw, RotateCw } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { errorMessage } from '../ipc';
-import { checkForUpdate, installPending, updateInstallSupported, updatesSupported, type UpdateCheck } from '../lib/updater';
+import { checkForUpdate, installPending, openReleaseDownloads, updateInstallSupported, updatesSupported, type UpdateCheck } from '../lib/updater';
 
 /**
  * Updates, in Settings: the version you run, a button that checks the release channel, and — when a
@@ -17,6 +17,7 @@ export function UpdatePanel({ version }: { version?: string | null }) {
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
+  const [packageError, setPackageError] = useState(false);
 
   useEffect(() => {
     if (!supported) return;
@@ -43,13 +44,16 @@ export function UpdatePanel({ version }: { version?: string | null }) {
   }
 
   async function install() {
+    setPackageError(false);
     setInstalling(true);
     setProgress(0);
     try {
       await installPending(setProgress);
       // The app relaunches into the new version; this line is not reached on success.
     } catch (e) {
-      toast.error(errorMessage(e));
+      const message = errorMessage(e);
+      if (/invalid updater binary format/i.test(message)) setPackageError(true);
+      else toast.error(message);
       setInstalling(false);
       setProgress(null);
     }
@@ -85,6 +89,12 @@ export function UpdatePanel({ version }: { version?: string | null }) {
           <div className="h-full bg-accent-solid transition-[width]" style={{ width: `${Math.round(progress * 100)}%` }} />
         </div>
       ) : null}
+      {packageError ? <Callout tone="gold">
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-xs">The downloaded update does not match this installation package. Use the current release’s installer for your system.</p>
+          <Button size="sm" variant="outline" onClick={() => void openReleaseDownloads().catch((error) => toast.error(errorMessage(error)))}>Open release downloads</Button>
+        </div>
+      </Callout> : null}
 
       {result?.available ? (
         <Callout tone="accent">

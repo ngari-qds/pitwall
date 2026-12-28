@@ -15,6 +15,15 @@ use pw_store::catalog::ScopeKey;
 
 use crate::core::{CmdResult, CommandError, Core};
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenedAlpha {
+    pub alpha: pw_store::alphas::AlphaRow,
+    pub datasets: Vec<String>,
+    pub new_datasets: usize,
+    pub recent_dataset_uses: usize,
+}
+
 fn internal(e: impl std::fmt::Display) -> CommandError {
     CommandError::new("internal", e.to_string())
 }
@@ -31,6 +40,75 @@ async fn blocking<T: Send + 'static>(
 }
 
 impl Core {
+    /// A bounded, local review of passing unsubmitted alphas. The first priority is a
+    /// dataset absent from the scope's recent active book and the shortlist so far.
+    pub async fn screen_unsubmitted(
+        &self,
+        mut filter: pw_store::alphas::AlphaFilter,
+    ) -> CmdResult<Vec<ScreenedAlpha>> {
+        use pw_store::alphas::{AlphaFilter, AlphaOrder, AlphaRow};
+        use std::collections::{HashMap, HashSet};
+        let (_, store) = self.gate().await?;
+        let Some(catalog) = self.compiler_catalog(&store).await? else {
+            return Err(CommandError::new("invalid", "Sync the field catalog before screening datasets."));
+        };
+        blocking(store, move |store| {
+            let datasets = |row: &AlphaRow| row.code.as_ref()
+                .and_then(|source| pw_fx::check(source, catalog.as_ref(), &Default::default()).analysis)
+                .map_or_else(Vec::new, |analysis| analysis.datasets);
+            filter.kind = Some("REGULAR".into());
+            filter.status = Some("UNSUBMITTED".into());
+            filter.passing_checks = true;
+            filter.limit = Some(600);
+            filter.offset = None;
+            filter.order = AlphaOrder::SharpeDesc;
+            let active = store.alphas(&AlphaFilter {
+                kind: filter.kind.clone(), status: Some("ACTIVE".into()), region: filter.region.clone(),
+                delay: filter.delay, limit: Some(1_500), ..Default::default()
+            })?;
+            let mut use_count = HashMap::<_, usize>::new();
+            let scope = |row: &AlphaRow| (row.region.clone(), row.delay);
+            for row in &active {
+                for dataset in datasets(row) {
+                    *use_count.entry((scope(row), dataset)).or_default() += 1;
+                }
+            }
+            let mut families = HashSet::new();
+            let mut candidates = Vec::new();
+            for alpha in store.alphas(&filter)? {
+                let fields = datasets(&alpha);
+                let family = alpha.family_hash.as_ref().unwrap_or(&alpha.alpha_id);
+                if !fields.is_empty() && families.insert((scope(&alpha), family.clone())) {
+                    candidates.push((alpha, fields));
+                }
+            }
+            let mut out = Vec::new();
+            while !candidates.is_empty() && out.len() < 40 {
+                let diversity = |alpha: &AlphaRow, ids: &[String]| {
+                    let mut novel = 0;
+                    let mut total = 0;
+                    for id in ids {
+                        let count = use_count.get(&(scope(alpha), id.clone())).copied().unwrap_or_default();
+                        novel += usize::from(count == 0);
+                        total += count;
+                    }
+                    (novel, total)
+                };
+                // Preserve Sharpe order for ties, and favor alphas using less represented data.
+                let (best, (new_datasets, recent_dataset_uses)) = candidates.iter().enumerate()
+                    .map(|(i, (alpha, ids))| (i, diversity(alpha, ids)))
+                    .min_by_key(|(i, (novel, used))| (std::cmp::Reverse(*novel), *used, *i))
+                    .expect("nonempty candidates");
+                let (alpha, datasets) = candidates.remove(best);
+                for dataset in &datasets {
+                    *use_count.entry((scope(&alpha), dataset.clone())).or_default() += 1;
+                }
+                out.push(ScreenedAlpha { alpha, datasets, new_datasets, recent_dataset_uses });
+            }
+            Ok(out)
+        }).await
+    }
+
     /// One rung of the Operator Ladder: the fields (rung 0), or the trials to wrap, through every
     /// chosen operator, with what was left out and why.
     pub async fn ladder_rung(&self, req: RungRequest) -> CmdResult<Rung> {

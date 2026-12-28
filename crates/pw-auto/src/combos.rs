@@ -371,12 +371,13 @@ pub fn correlation_reducers(expression: &str) -> bool {
         };
         let mut valid = true;
         expr.walk(&mut |node| {
-            if let ExprKind::Call { callee, args } = &node.kind
-                && callee.name.starts_with("reduce_")
-            {
-                valid &= args
-                    .first()
-                    .is_some_and(|arg| uses_correlation(&arg.value, &bindings));
+            if let ExprKind::Call { callee, args } = &node.kind {
+                if callee.name == "self_corr" {
+                    valid &= args.get(1).is_some_and(|arg| matches!(arg.value.kind,
+                        ExprKind::Number { value, .. } if value.is_finite() && value > 0.0 && value.fract() == 0.0));
+                } else if callee.name.starts_with("reduce_") {
+                    valid &= args.first().is_some_and(|arg| uses_correlation(&arg.value, &bindings));
+                }
             }
         });
         if !valid {
@@ -436,32 +437,47 @@ pub fn fresh_diversifying(
     let mut seen: HashSet<_> = used.iter().map(|combo| skeleton(combo)).collect();
     let mut usage = usage(used.iter().map(String::as_str));
     let mut out = Vec::new();
-    for i in 0..want * 60 {
-        let diversity = if i % 3 == 0 && has("reduce_sum") && has("max") {
-            let short = [63, 126, 189][rng.below(3)];
-            let long = [252, 378, 504][rng.below(3)];
-            Some(format!("1 / (1 + max(max(reduce_sum(self_corr(s.returns, {short}) * self_corr(s.returns, {short})), reduce_sum(self_corr(s.returns, {long}) * self_corr(s.returns, {long}))) - 1, 0))"))
-        } else {
-            diversify(rng, has)
+    let reducers = ["reduce_sum", "reduce_avg", "reduce_max"].into_iter()
+        .filter(|op| has(op) && (*op == "reduce_sum" || has("if_else")))
+        .collect::<Vec<_>>();
+    if reducers.is_empty() { return out; }
+    let head = "s = generate_stats(alpha);";
+    let reducer = reducers[0];
+    if !check(&format!("{head} c = self_corr(s.returns, 252); {reducer}(c)")) { return out; }
+    for i in 0..want * 35 {
+        let reducer = reducers[i % reducers.len()];
+        let series = RISK_SERIES[rng.below(RISK_SERIES.len())];
+        let w = window(rng);
+        let call = format!("self_corr({series}, {w})");
+        let crowd = match reducer {
+            "reduce_sum" => "reduce_sum(c * c)",
+            "reduce_max" => "reduce_max(if_else(c == 1, nan, c * c))",
+            _ => "reduce_avg(if_else(c == 1, nan, c * c))",
         };
-        let (Some(diversity), Some(risk), Some(quality)) =
-            (diversity, risk(rng, &usage, has), tilt(rng, &usage, has))
-        else { continue };
-        let joined = match i % 3 {
-            0 => "0.001 + diversity * risk * quality",
-            1 => "risk * (0.001 + diversity * (1 + quality))",
-            _ => "0.001 + diversity * (risk + quality) / 2",
-        };
-        let text = format!("s = generate_stats(alpha); diversity = {diversity}; risk = {risk}; quality = {quality}; {joined}");
-        let operators = crate::dossier::operators_used(&text);
-        if operators.iter().all(|op| has(op) && !crate::opref::blacklisted(op))
-            && correlation_reducers(&text) && check(&text) && seen.insert(skeleton(&text))
-        {
-            for op in operators {
-                *usage.entry(op).or_default() += 4;
+        // Squared dependence penalizes both crowded longs and crowded shorts. The retained
+        // unit diagonal in the sum variant is a constant across members.
+        let prefix = format!("{head} c = {call}; diversity = 1 / (1 + {crowd});");
+        let risk = risk(rng, &usage, has);
+        let quality = tilt(rng, &usage, has);
+        let candidates = [
+            risk.as_ref().zip(quality.as_ref()).map(|(r, q)| match i % 3 {
+                0 => format!("0.001 + diversity * ({r}) * ({q})"),
+                1 => format!("({r}) * (0.001 + diversity * (1 + ({q})))"),
+                _ => format!("0.001 + diversity * (({r}) + ({q})) / 2"),
+            }),
+            risk.map(|r| format!("0.001 + diversity * ({r})")),
+            quality.map(|q| format!("0.001 + diversity * (1 + ({q}))")),
+        ];
+        for weight in candidates.into_iter().flatten().chain(std::iter::once("0.001 + diversity".into())) {
+            let text = format!("{prefix} {weight}");
+            let operators = crate::dossier::operators_used(&text);
+            if operators.iter().all(|op| has(op) && !crate::opref::blacklisted(op))
+                && correlation_reducers(&text) && check(&text) && seen.insert(skeleton(&text))
+            {
+                for op in operators { *usage.entry(op).or_default() += 4; }
+                out.push(text);
+                if out.len() == want { return out; }
             }
-            out.push(text);
-            if out.len() >= want { break; }
         }
     }
     out
@@ -494,11 +510,26 @@ mod tests {
         let weights = fresh_diversifying(&mut rng, 10, &[], &|_| true, &check);
         assert_eq!(weights.len(), 10);
         assert!(weights.iter().all(|text| check(text) && correlation_reducers(text)
-            && text.contains("self_corr") && text.contains("risk =") && text.contains("quality =")));
+            && text.contains("self_corr")));
         assert!(weights.iter().any(|text| text.contains("reduce_sum")));
         let mut rng = Rng::new(27);
         let another = fresh_diversifying(&mut rng, 10, &weights, &|_| true, &check);
         assert!(another.iter().all(|text| !weights.iter().any(|old| skeleton(text) == skeleton(old))));
+    }
+
+    #[test]
+    fn windowed_self_corr_generates_without_optional_risk_or_quality_ops() {
+        let mut catalog = pw_fx::MemoryCatalog::default();
+        for definition in ["generate_stats(alpha)", "self_corr(input, lookback)", "reduce_sum(input)"] {
+            catalog.add_operator_definition(definition, &[pw_fx::Scope::Combo], None);
+        }
+        let weights = fresh_diversifying(&mut Rng::new(8), 10, &[],
+            &|name| catalog.operators.contains_key(name),
+            &|text| pw_fx::check(text, &catalog, &pw_fx::CheckOptions {
+                scope: pw_fx::Scope::Combo, ..Default::default()
+            }).is_simulatable());
+        assert!(!weights.is_empty());
+        assert!(weights.iter().all(|text| text.contains("self_corr(") && text.contains("reduce_sum(")));
     }
 
     #[test]
@@ -509,6 +540,8 @@ mod tests {
         assert!(!correlation_reducers(
             "s = generate_stats(alpha); c = self_corr(s.returns, 252); reduce_avg(ts_ir(s.returns, 252))"
         ));
+        assert!(!correlation_reducers("reduce_sum(self_corr(s.returns))"));
+        assert!(!correlation_reducers("reduce_sum(self_corr(s.returns, 0))"));
     }
 
     #[test]

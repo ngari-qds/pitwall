@@ -72,7 +72,6 @@ export function Queue() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('');
   const [limit, setLimit] = useState(60);
-  const [openGroup, setOpenGroup] = useState<{ workspace: string; scope: string } | null>(null);
   const [selectedCards, setSelectedCards] = useState<string[]>([]);
   const refreshing = useRef(false);
   const load = useCallback(async () => {
@@ -148,13 +147,11 @@ export function Queue() {
         || (b.process?.createdAt ?? b.task?.createdAt ?? 0) - (a.process?.createdAt ?? a.task?.createdAt ?? 0)
         || a.key.localeCompare(b.key);
     });
-  const groups = new Map<string, Map<string, typeof cards>>();
-  for (const card of cards) {
-    const scopes = groups.get(card.workspace) ?? new Map<string, typeof cards>();
-    const members = scopes.get(card.scope) ?? [];
+  const groups = new Map<string, typeof cards>();
+  for (const card of cards.slice(0, limit)) {
+    const members = groups.get(card.workspace) ?? [];
     members.push(card);
-    scopes.set(card.scope, members);
-    groups.set(card.workspace, scopes);
+    groups.set(card.workspace, members);
   }
   const selected = cards.filter((card) => !card.active && selectedCards.includes(card.key));
   const selectable = (key: string, title: string) => <input type="checkbox" className="h-3.5 w-3.5 shrink-0 accent-accent" aria-label={`Select ${title} for deletion`} checked={selectedCards.includes(key)} onChange={() => setSelectedCards((keys) => keys.includes(key) ? keys.filter((id) => id !== key) : [...keys, key])} />;
@@ -166,9 +163,9 @@ export function Queue() {
     if (deleted.size < selected.length) throw new Error(`Deleted ${deleted.size} of ${selected.length} jobs. Check that the others are settled.`);
   }
 
-  function renderCard({ key, title, process, task, active: working }: typeof cards[number]) {
+  function renderCard({ key, title, process, task, scope, active: working }: typeof cards[number]) {
     return task ? (
-          <Card flat key={key} className="p-2">{!working ? <div className="flex justify-end">{selectable(key, title)}</div> : null}<JobRow task={task} onResults={() => setResult({ id: key, title, task: true })} busy={busy} onAction={(id, action: TaskAction) => void act(() => api.taskAction(id, action))} /></Card>
+          <Card flat key={key} className="min-w-0 p-2"><div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-lo"><span className="truncate" title={scope}>{scope}</span>{!working ? selectable(key, title) : null}</div><JobRow task={task} onResults={() => setResult({ id: key, title, task: true })} busy={busy} onAction={(id, action: TaskAction) => void act(() => api.taskAction(id, action))} /></Card>
         ) : process ? <Card flat key={key} className="min-w-0 p-2">
           <div className="flex items-center gap-2">
             {!working ? selectable(key, title) : null}
@@ -196,8 +193,6 @@ export function Queue() {
         </Card> : null;
   }
 
-  const visibleCount = [...groups.values()].reduce((n, scopes) => n + scopes.size, 0);
-  let scopesShown = 0;
   return <div className="flex h-full min-h-0 flex-col gap-2">
     <PageHeader title="Queue" subtitle={data.runner.message || 'Idle'} actions={<>
       <ConcurrencyChip /><BudgetChip /><PopOutButton id="queue" title="Queue" />
@@ -232,35 +227,20 @@ export function Queue() {
     <div className="min-h-0 flex-1 overflow-auto p-0.5">
       {!cards.length ? <Card className="p-3 text-sm text-lo">No jobs match.</Card> : null}
       <div className="grid gap-2">
-        {[...groups].map(([workspace, scopes]) => {
-          const shown = [...scopes].slice(0, Math.max(0, limit - scopesShown));
-          scopesShown += shown.length;
-          if (!shown.length) return null;
-          return <Card key={workspace} flat className="grid gap-2 p-2">
-            <h3 className="px-1 text-sm font-semibold text-hi">{workspace}</h3>
-            <div className="grid auto-rows-min gap-2 lg:grid-cols-2 2xl:grid-cols-3">
-              {shown.map(([scope, members]) => {
-                const settled = members.filter((member) => !member.active).map((member) => member.key);
-                return <Card flat key={scope} className="grid gap-1 p-2">
-                  <div className="flex items-center gap-2">
-                    <h4 className="min-w-0 flex-1 truncate text-xs font-semibold text-hi" title={scope}>{scope}</h4>
-                    {settled.length ? <Button size="icon" className="h-7 w-7" variant="ghost" title="Select finished jobs in this scope" aria-label={`Select finished jobs for ${workspace} · ${scope}`} onClick={() => setSelectedCards((keys) => [...new Set([...keys, ...settled])])}><ListOrdered className="h-3.5 w-3.5" /></Button> : null}
-                    <Button size="sm" variant="outline" onClick={() => setOpenGroup({ workspace, scope })}>Jobs</Button>
-                  </div>
-                  <p className="text-xs text-lo">{members.length} jobs · {members.length - settled.length} active or paused · {settled.length} settled</p>
-                  <p className="truncate text-xs text-md" title={members[0].title}>{members[0].title}</p>
-                </Card>;
-              })}
-            </div>
-          </Card>;
+        {[...groups].map(([workspace, members]) => {
+          const settled = members.filter((member) => !member.active).map((member) => member.key);
+          return <section key={workspace} aria-label={workspace} className="grid min-w-0 gap-1.5">
+            <header className="flex items-center justify-between gap-2 px-1">
+              <h3 className="text-sm font-semibold text-hi">{workspace} <span className="font-normal text-lo">{members.length}</span></h3>
+              {settled.length ? <Button size="sm" variant="ghost" onClick={() => setSelectedCards((keys) => [...new Set([...keys, ...settled])])}>Select finished</Button> : null}
+            </header>
+            <div className="grid min-w-0 gap-2 lg:grid-cols-2 2xl:grid-cols-3">{members.map(renderCard)}</div>
+          </section>;
         })}
       </div>
-      {visibleCount > limit ? <Button className="mt-2" size="sm" variant="outline" onClick={() => setLimit((n) => n + 60)}>Show more jobs ({visibleCount - limit})</Button> : null}
+      {cards.length > limit ? <Button className="mt-2" size="sm" variant="outline" onClick={() => setLimit((n) => n + 60)}>Show more jobs ({cards.length - limit})</Button> : null}
     </div>
-    {openGroup && !result ? <Drawer open wide title={`${openGroup.workspace} · ${openGroup.scope}`} onClose={() => setOpenGroup(null)}>
-      <div className="grid min-w-0 gap-2">{(groups.get(openGroup.workspace)?.get(openGroup.scope) ?? []).map(renderCard)}</div>
-    </Drawer> : null}
-    {result ? <Drawer open title={result.title} subtitle="Job results" wide onClose={() => setResult(null)}>
+    {result ? <Drawer open title={result.title} subtitle="Job results"  onClose={() => setResult(null)}>
       <QueueJobResults key={result.id} target={result} process={data.processes.find((p) => p.id === result.id)}
         task={tasks.find((t) => t.id === result.id)} onAlpha={(id) => { setResult(null); openAlpha(id); }} />
     </Drawer> : null}

@@ -1,6 +1,6 @@
 //! SPC prompts: written with your AI Engineer so they never repeat one another, run with it the way
-//! the competition runs them, checked as the competition validates them, and laid out field by field
-//! for you to submit by hand (Pitwall never submits them).
+//! the competition runs them, checked against the competition format, and submitted through BRAIN
+//! after the user confirms the exact sample and weight.
 
 use std::collections::HashSet;
 
@@ -363,104 +363,55 @@ impl Core {
         let (cap, store) = self.gate().await?;
         self.ensure_crew(cap.user_id(), &store, false).await;
         let crew = self.research().crew.clone();
+        if crew.name().starts_with("rules") {
+            return Err(invalid("Enable a text provider in Settings or build a validation-first prompt."));
+        }
         let mut facts = spc::written_so_far(&store)?;
+        let history = store.spc_prompts()?.len();
         facts["count"] = json!(1);
         facts["guidance"] = json!(guidance.trim());
         facts["region"] = json!(known(&spc::REGIONS, region.as_deref()));
         facts["sector"] = json!(known(&spc::SECTORS, sector.as_deref()));
-        // Twice at most: a draft that reads like a kept prompt is sent back once with its name.
-        let mut avoid: Vec<String> = Vec::new();
-        for _ in 0..2 {
+        let mut avoid = Vec::new();
+        for attempt in 0..3 {
+            let (mechanism, lens) = spc::research_angle(cap.user_id(), history + attempt);
+            facts["startingMechanism"] = json!(mechanism);
+            facts["evidenceLens"] = json!(lens);
             facts["alsoUnlike"] = json!(avoid);
+            facts["contract"] = json!("Propose one distinct economic mechanism, dated public signal, and directional hypothesis in 25 to 400 characters. Use the starting mechanism as inspiration, without naming required tickers or imposing quotas and hard financial calculations. Pitwall supplies the validation-first format. Put a short research brief in promptText.");
             let d = crew.spc_write(&facts).await.map_err(ai_error)?;
-            let text = |k: &str| {
-                d.get(k)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string()
-            };
-            let mut body = text("promptText");
-            // The reviewer pass: each scoring point checked, what fails fixed, the idea kept.
-            let mut reviewed: Option<Vec<String>> = None;
-            let review_facts = json!({
-                "draft": body,
-                "signalsUsed": facts["existing"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(|p| p["thesis"].as_str()).take(40).collect::<Vec<_>>())
-                    .unwrap_or_default(),
-            });
-            if let Ok(r) = crew.spc_review(&review_facts).await {
-                let better = r
-                    .get("promptText")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                if !better.is_empty() && better.chars().count() <= spc::TEXT_LIMIT {
-                    body = better;
-                    reviewed = Some(
-                        r.get("fixed")
-                            .and_then(Value::as_array)
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_string)
-                                    .take(12)
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
-                    );
-                }
-            }
-            let thesis = text("thesis");
-            let thesis = if thesis.is_empty() { guidance.trim().to_owned() } else { thesis };
-            let region = known(&spc::REGIONS, d.get("region").and_then(Value::as_str))
-                .or_else(|| facts["region"].as_str().map(str::to_string));
-            let sector = known(&spc::SECTORS, d.get("sector").and_then(Value::as_str))
-                .or_else(|| facts["sector"].as_str().map(str::to_string));
-            let lower = body.to_ascii_lowercase();
-            let sections = ["research hypothesis", "universe", "web search", "thinking", "selection",
-                "horizon", "120", "240", "verified", "return []", "first complete position", "20-trading-day high"];
-            if !states_format(&body) || sections.iter().any(|section| !lower.contains(section))
-                || body.encode_utf16().count() > spc::TEXT_LIMIT
-            {
-                let bounded_thesis: String = thesis.chars().take(400).collect();
-                body = spc::design_prompt(&bounded_thesis, region.clone(), sector.clone()).0.prompt_text;
-                reviewed.get_or_insert_with(Vec::new).push("Applied the validation-first format and retained the research hypothesis.".into());
-            }
-            if let Some((like, s)) = spc::repeats(&store, &body, None)? {
-                avoid.push(format!("{like} (it read {:.0}% like it)", s * 100.0));
+            let text = |key: &str| d.get(key).and_then(Value::as_str).unwrap_or_default().trim();
+            let thesis = text("thesis").split_whitespace().collect::<Vec<_>>().join(" ");
+            if !(25..=400).contains(&thesis.chars().count()) {
+                avoid.push("Return a specific thesis of 25 to 400 characters.".to_owned());
                 continue;
             }
-            let draft = SpcPromptDraft {
-                id: None,
-                name: {
-                    let n = text("name");
-                    if n.is_empty() { "SPC prompt".into() } else { n }
-                },
-                thesis,
-                prompt_text: body,
-                region,
-                sector,
-                frequency: known(&spc::FREQUENCIES, d.get("frequency").and_then(Value::as_str))
-                    .unwrap_or_else(|| "Weekly".into()),
-                weight: d.get("weight").and_then(Value::as_f64).unwrap_or(0.5),
-                source: "ai".into(),
-            };
+            if let Some(similar) = spc::repeated_thesis(&store, &thesis)? {
+                avoid.push(similar);
+                continue;
+            }
+            let region = facts["region"].as_str().map(str::to_owned)
+                .or_else(|| known(&spc::REGIONS, d.get("region").and_then(Value::as_str)));
+            let sector = facts["sector"].as_str().map(str::to_owned)
+                .or_else(|| known(&spc::SECTORS, d.get("sector").and_then(Value::as_str)));
+            let (mut draft, _) = spc::design_prompt(&thesis, region, sector);
+            if let Some((similar, _)) = spc::repeats(&store, &draft.prompt_text, None)? {
+                avoid.push(similar);
+                continue;
+            }
+            if !text("name").is_empty() { draft.name = text("name").chars().take(80).collect(); }
+            draft.source = "ai".into();
+            draft.frequency = known(&spc::FREQUENCIES, d.get("frequency").and_then(Value::as_str))
+                .unwrap_or_else(|| "Weekly".into());
             let saved = store.save_spc_prompt(&draft)?;
-            let mut v = self.spc_view(&store, &saved.id).await?;
-            v.reviewed = reviewed;
-            self.notify("ai", "SPC prompt ready", "Review the draft in Workbench → SPC prompts.");
-            return Ok(v);
+            let mut view = self.spc_view(&store, &saved.id).await?;
+            view.reviewed = Some(vec!["Applied the validation-first format to the model's hypothesis.".into()]);
+            self.notify("ai", "SPC prompt ready", "Review the draft in Workbench.");
+            return Ok(view);
         }
-        Err(ai_error(format!(
-            "the Engineer's drafts read like prompts you have ({}): add guidance (another region, sector or idea) and generate again",
-            avoid.join("; ")
-        )))
+        Err(invalid("No sufficiently distinct SPC hypothesis passed the novelty checks. Add a different direction and try again."))
     }
 
-    /// Keeps a prompt you wrote or changed. A text like a kept one is refused, so nothing repeats.
     pub async fn spc_save(&self, draft: SpcPromptDraft) -> CmdResult<SpcView> {
         let (_, store) = self.gate().await?;
         if let Some((like, s)) = spc::repeats(&store, &draft.prompt_text, draft.id.as_deref())? {
@@ -483,7 +434,7 @@ impl Core {
         if thesis.chars().count() > 400 {
             return Err(invalid("Describe the research hypothesis in at most 400 characters."));
         }
-        let (_, store) = self.gate().await?;
+        let (cap, store) = self.gate().await?;
         let prompts = store.spc_prompts()?;
         let coverage = spc::coverage(&store)?;
         let next_target = |choices: &[&'static str], pick: fn(&SpcPrompt) -> Option<&str>| {
@@ -496,7 +447,24 @@ impl Core {
         };
         let region = known(&spc::REGIONS, region.as_deref()).or_else(|| next_target(&spc::REGIONS, |p| p.region.as_deref()));
         let sector = known(&spc::SECTORS, sector.as_deref()).or_else(|| next_target(&spc::SECTORS, |p| p.sector.as_deref()));
+        let thesis = if thesis.trim().is_empty() {
+            let mut chosen = None;
+            for attempt in 0..72 {
+                let (mechanism, lens) = spc::research_angle(cap.user_id(), prompts.len() + attempt);
+                let candidate = format!("{mechanism} {lens}");
+                if spc::repeated_thesis(&store, &candidate)?.is_none() {
+                    chosen = Some(candidate);
+                    break;
+                }
+            }
+            chosen.ok_or_else(|| invalid("Supply a different research hypothesis. The built-in themes are already represented."))?
+        } else {
+            thesis.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
         let (draft, _) = spc::design_prompt(&thesis, region, sector);
+        if let Some((similar, _)) = spc::repeats(&store, &draft.prompt_text, None)? {
+            return Err(invalid(format!("A similar research prompt already exists: {similar}.")));
+        }
         let saved = store.save_spc_prompt(&draft)?;
         self.spc_view(&store, &saved.id).await
     }
@@ -695,10 +663,10 @@ impl Core {
             return Err(invalid("This generated prompt needs at least three verified positions before live submission. Expand its research or revise the screen."));
         }
         let rejected = store.spc_instruments()?.into_iter().any(|(prompt_id, instrument)| {
-            prompt_id == id && matches!(instrument.listing.as_deref(), Some("notFound" | "otherExchange"))
+            prompt_id == id && matches!(instrument.listing.as_deref(), Some("notFound" | "otherExchange" | "tickerMismatch"))
         });
         if rejected {
-            return Err(invalid("A checked instrument is missing or on a different exchange. Correct the sample and verify it again."));
+            return Err(invalid("A checked instrument has a missing listing, different exchange, or ticker mismatch. Correct the sample and verify it again."));
         }
         self.governor().pace().await;
         let schema = self

@@ -58,19 +58,20 @@ export function QueueJobResults({ target, process, task, onAlpha }: {
       {process.failed || process.cancelled ? <Badge variant="gold">{process.failed} failed · {process.cancelled} stopped or cancelled</Badge> : null}
     </Card> : null}
     {!rows ? <p role="status" className="text-xs text-lo">Loading job results…</p> : !rows.length ? <p className="text-xs text-lo">No results on this page.</p> : (
-      <Card flat padded={false} className="max-h-[62vh] overflow-auto">
-        <table className="w-full text-left text-xs">
-          <thead className="sticky top-0 bg-s2"><tr>{['Result', 'Status', 'Sharpe', 'Fitness', 'Turnover'].map((label) => <th className="px-2 py-1.5" key={label}>{label}</th>)}</tr></thead>
+      <Card flat padded={false} className="min-w-0 overflow-hidden">
+        <table className="w-full table-fixed text-left text-xs">
+          <colgroup><col /><col className="w-[23%]" /><col className="w-[13%]" /><col className="w-[13%]" /><col className="w-[16%]" /></colgroup>
+          <thead className="sticky top-0 bg-s2"><tr>{['Result', 'Status', 'Sharpe', 'Fitness', 'Turnover'].map((label) => <th className="px-1 py-1.5 [overflow-wrap:anywhere] sm:px-2" key={label}>{label}</th>)}</tr></thead>
           <tbody>{rows.slice(0, PAGE).map((row) => <tr className="border-t border-border" key={row.id}>
-            <td className="min-w-36 max-w-sm px-2 py-1.5">
-              {row.alphaId ? <button type="button" className="ah-focus-ring text-accent-ink" onClick={() => onAlpha(row.alphaId!)}>{row.alphaId}</button> : null}
+            <td className="min-w-0 px-1 py-1.5 sm:px-2">
+              {row.alphaId ? <button type="button" className="ah-focus-ring block max-w-full truncate text-accent-ink" onClick={() => onAlpha(row.alphaId!)}>{row.alphaId}</button> : null}
               <div className="truncate font-data text-lo" title={row.expression}>{row.expression}</div>
-              {row.error?.message ? <p className="text-danger-ink">{row.error.message}</p> : null}
+              {row.error?.message ? <p className="truncate text-danger-ink" title={row.error.message}>{row.error.message}</p> : null}
             </td>
-            <td className="whitespace-nowrap px-2 py-1.5">{process?.processPaused && ['planned', 'queued'].includes(row.state) ? (process.processStopped ? 'Pending · stopped' : 'Pending · paused') : progressLabel(row.state)}</td>
-            <td className="px-2 py-1.5 font-data" title={row.sharpe == null ? undefined : `As simulated: ${metric(row.sharpe)}`}>{metric(row.sharpe == null ? null : Math.abs(row.sharpe))}</td>
-            <td className="px-2 py-1.5 font-data" title={row.fitness == null ? undefined : `As simulated: ${metric(row.fitness)}`}>{metric(row.fitness == null ? null : Math.abs(row.fitness))}</td>
-            <td className="px-2 py-1.5 font-data">{row.turnover == null ? '—' : `${metric(row.turnover * 100)}%`}</td>
+            <td className="px-1 py-1.5 [overflow-wrap:anywhere] sm:px-2">{process?.processPaused && ['planned', 'queued'].includes(row.state) ? (process.processStopped ? 'Pending · stopped' : 'Pending · paused') : progressLabel(row.state)}</td>
+            <td className="px-1 py-1.5 font-data sm:px-2" title={row.sharpe == null ? undefined : `As simulated: ${metric(row.sharpe)}`}>{metric(row.sharpe == null ? null : Math.abs(row.sharpe))}</td>
+            <td className="px-1 py-1.5 font-data sm:px-2" title={row.fitness == null ? undefined : `As simulated: ${metric(row.fitness)}`}>{metric(row.fitness == null ? null : Math.abs(row.fitness))}</td>
+            <td className="px-1 py-1.5 font-data sm:px-2">{row.turnover == null ? '—' : `${metric(row.turnover * 100)}%`}</td>
           </tr>)}</tbody>
         </table>
       </Card>

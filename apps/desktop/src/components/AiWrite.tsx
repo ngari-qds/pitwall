@@ -24,6 +24,8 @@ export function AiWrite({
   id,
   land,
   className,
+  brief,
+  accept,
 }: {
   kind: 'alpha' | 'superalpha';
   settings: SimSettings | null;
@@ -37,6 +39,8 @@ export function AiWrite({
   /** Inserts what was written where it is used, whether or not this screen is open. */
   land?: (out: Written) => void;
   className?: string;
+  brief?: string;
+  accept?: (draft: WrittenDraft) => boolean;
 }) {
   const crew = useCrew();
   const [idea, setIdea] = useRemembered(`aiwrite.${id}`, '');
@@ -67,7 +71,7 @@ export function AiWrite({
     setBusy(true);
     setNote(null);
     try {
-      const out = await startWrite(id, { kind, settings, idea, count, structures: structures ?? [], own: own ?? null }, land);
+      const out = await startWrite(id, { kind, settings, idea: [brief, idea.trim()].filter(Boolean).join('\n'), count, structures: structures ?? [], own: own ?? null }, land);
       setDrafts(out.drafts);
       setNote(noteOf(out));
     } catch (error) {
@@ -118,9 +122,10 @@ export function AiWrite({
         </div>
       </div>
       {note ? <p className={cn('text-[11px]', drafts?.length ? 'text-lo' : 'text-danger-ink')}>{note}</p> : null}
-      {drafts?.length ? (
+      {drafts?.length && accept && !drafts.some(accept) ? <p role="status" className="text-xs text-lo">The model returned no drafts that match this step.</p> : null}
+      {drafts?.some((draft) => !accept || accept(draft)) ? (
         <ul className="grid max-h-56 gap-1.5 overflow-y-auto pr-1" aria-label="What the AI Engineer wrote">
-          {drafts.map((d, i) => (
+          {drafts.filter((draft) => !accept || accept(draft)).map((d, i) => (
             <li key={i} className="flex min-w-0 items-start gap-2 border border-border px-2.5 py-1.5">
               <div className="grid min-w-0 flex-1 gap-0.5">
                 {kind === 'superalpha' ? (

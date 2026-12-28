@@ -50,8 +50,8 @@ const label = (name: string) => name.replaceAll('_', ' ').toLowerCase();
 /**
  * BRAIN's checks for the alpha. Until BRAIN's submission check has answered, the checks shown are the
  * ones from the simulation result (labelled so). "Check submission" asks BRAIN to run its submission
- * check — the same as its "Check Submission" button: self and production correlation included, which
- * can take minutes — and waits for every verdict. It never submits.
+ * check, including self and production correlation. Partial results appear while BRAIN is still
+ * computing the remaining verdicts.
  */
 export function Checks({ alphaId }: { alphaId: string }) {
   const [rows, setRows] = useState<CheckRow[] | null>(null);
@@ -75,17 +75,25 @@ export function Checks({ alphaId }: { alphaId: string }) {
   async function run() {
     setRunning(true);
     const id = `check-${alphaId}`;
-    toast.loading('BRAIN is running its submission check (correlations can take a few minutes); nothing is submitted', { id });
+    toast.loading('Requesting the latest submission checks from BRAIN', { id });
     try {
-      await api.submissionFetch(alphaId, 'checks');
-      const r = await api.alphaChecks(alphaId);
+      let computing = false;
+      try {
+        await api.submissionFetch(alphaId, 'checks');
+      } catch (error) {
+        if (!(typeof error === 'object' && error && 'kind' in error && error.kind === 'pending')) throw error;
+        computing = true;
+      }
+      const [r, lastChecked] = await Promise.all([api.alphaChecks(alphaId), api.submissionCheckedAt(alphaId)]);
       setRows(r);
-      setCheckedAt(await api.submissionCheckedAt(alphaId).catch(() => Date.now()));
+      setCheckedAt(lastChecked);
       const failing = r.filter((c) => c.result === 'FAIL' || c.result === 'ERROR');
       const pending = r.filter((c) => c.result === 'PENDING');
-      if (failing.length) toast.error(`Submission check: ${failing.length} fail (${failing.map((c) => label(c.name)).join(', ')}). Not submitted.`, { id, duration: 10000 });
+      if (computing) toast(`BRAIN is still computing checks. ${r.length} latest rows are visible. Refresh shortly.`, { id, duration: 7000 });
+      else if (failing.length) toast.error(`Submission check: ${failing.length} fail (${failing.map((c) => label(c.name)).join(', ')}). Not submitted.`, { id, duration: 10000 });
       else if (pending.length) toast(`Submission check: ${pending.length} still pending on BRAIN (${pending.map((c) => label(c.name)).join(', ')}). Check again shortly.`, { id, duration: 10000 });
-      else toast.success('Submission check: every check passes. Ready to submit; nothing was submitted.', { id, duration: 10000 });
+      else if (r.length && r.every((check) => check.result === 'PASS')) toast.success('All returned submission checks passed.', { id, duration: 10000 });
+      else toast('BRAIN returned no complete set of passing checks. Review the available results.', { id, duration: 7000 });
     } catch (e) {
       toast.error(errorMessage(e), { id, duration: 10000 });
     } finally {
@@ -102,7 +110,7 @@ export function Checks({ alphaId }: { alphaId: string }) {
           <Button size="sm" variant="ghost" onClick={() => api.openInBrain(alphaId).catch((e) => toast.error(errorMessage(e)))} title="Open this alpha on BRAIN's website">
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /> BRAIN
           </Button>
-          <Button size="sm" variant={checkedAt ? 'ghost' : 'outline'} onClick={run} loading={running} title="BRAIN's submission check, as its Check Submission button: waits for every verdict (correlations included). Never submits, never simulates.">
+          <Button size="sm" variant={checkedAt ? 'ghost' : 'outline'} onClick={run} loading={running} title="Read BRAIN's available submission checks, including correlations.">
             {!running ? <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> : null} Check submission
           </Button>
         </span>

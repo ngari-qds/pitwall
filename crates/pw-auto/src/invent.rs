@@ -146,7 +146,7 @@ pub(crate) fn spec_of(req: &InventRequest) -> CampaignSpec {
 /// Drafts up to `count` ideas for the request's scope.
 pub fn invent(store: &Store, catalog: &dyn Catalog, req: &InventRequest) -> crate::race::Result<Vec<Idea>> {
     let spec = spec_of(req);
-    let pool = generator::load_pool(store, &spec.scope)?;
+    let pool = generator::load_pool_for(store, &spec.scope, req.strategy == crate::spec::DataStrategy::Untapped)?;
     // Operators your latest simulations used are drawn less, so ideas keep finding new ones.
     let recent = store.recent_expressions(400)?;
     let history = History {
@@ -157,6 +157,8 @@ pub fn invent(store: &Store, catalog: &dyn Catalog, req: &InventRequest) -> crat
         store.request_seen(h).unwrap_or(false)
     });
     let mut out = Vec::with_capacity(proposals.len());
+    let scoped = crate::catalog::ScopedCatalog::new(store, catalog, &req.settings)?;
+    let settings = crate::race::settings_problems_for(store, &req.settings, Default::default())?;
     for p in proposals {
         let request = ManualRequest {
             expression: p.expression.clone(),
@@ -167,12 +169,8 @@ pub fn invent(store: &Store, catalog: &dyn Catalog, req: &InventRequest) -> crat
             selection: None,
             combo: None,
         };
-        let preflight = crate::race::preflight(store, catalog, &request)?;
-        let report = pw_fx::check(&p.expression, catalog, &pw_fx::CheckOptions::default());
-        let operators = report
-            .analysis
-            .map(|a| a.calls.keys().cloned().collect())
-            .unwrap_or_default();
+        let preflight = crate::race::preflight_scoped(store, &scoped, &request, settings.clone())?;
+        let operators = crate::dossier::operators_used(&p.expression).into_iter().collect();
         let (kind, source) = match p.arm.split('|').next().unwrap_or_default().strip_prefix("g:") {
             Some(id) => (
                 crate::grammar::Shape::from_id(id)
@@ -226,7 +224,7 @@ pub async fn invent_with_crew(
     if ai_wanted > 0 {
         let mut spec = spec_of(req);
         spec.use_ai = true;
-        let pool = generator::load_pool(store, &spec.scope)?;
+        let pool = generator::load_pool_for(store, &spec.scope, false)?;
         let fields: Vec<String> = generator::data_fields(&spec, &pool)
             .into_iter()
             .take(200)
@@ -270,9 +268,14 @@ pub async fn invent_with_crew(
             req.count,
         ));
     }
+    let identities: Vec<_> = out.ideas.iter().map(|idea| {
+        idea.preflight.request_hash.clone().unwrap_or_else(|| idea.expression.clone())
+    }).collect();
+    let fresh = store.claim_draft_batch("regular-generation", &identities)?;
+    out.ideas = out.ideas.into_iter().zip(fresh).filter_map(|(idea, is_fresh)| is_fresh.then_some(idea)).collect();
     if out.ideas.is_empty() {
         let spec = spec_of(req);
-        let pool = generator::load_pool(store, &spec.scope)?;
+        let pool = generator::load_pool_for(store, &spec.scope, false)?;
         out.notes = generator::why_nothing(&spec, &pool);
         if out.notes.is_empty() {
             out.notes.push(
@@ -294,7 +297,7 @@ pub fn ideas_from_drafts(
     seen: &[String],
 ) -> crate::race::Result<(Vec<Idea>, usize)> {
     let spec = spec_of(req);
-    let pool = generator::load_pool(store, &spec.scope)?;
+    let pool = generator::load_pool_for(store, &spec.scope, false)?;
     // Ideas are the same when their canonical forms are (a keyword written with its default, or
     // left out, is the same idea).
     let same = |e: &str| pw_fx::canonical(e).map_or_else(|| e.to_string(), |c| c.hash);

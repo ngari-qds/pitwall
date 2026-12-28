@@ -724,6 +724,21 @@ impl Store {
             .ok_or_else(|| StoreError::NotFound(format!("trial {id}")))
     }
 
+    /// Read a batch of rung parents in selection order without decoding entire alpha records.
+    pub fn ladder_parents(&self, ids: &[String]) -> Result<Vec<(String, String, bool)>> {
+        let db = self.read();
+        let mut statement = db.prepare_cached(
+            "SELECT t.id, e.source_text, COALESCE(m.sharpe < 0, 0)
+             FROM json_each(?1) picked JOIN trial t ON t.id = picked.value
+             JOIN expression e ON e.id = t.expression_id
+             LEFT JOIN alpha_metric m ON m.alpha_id = t.alpha_id AND m.period = 'is'
+             ORDER BY picked.key",
+        )?;
+        let ids = to_json(&ids)?;
+        Ok(statement.query_map([ids], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The trial that produced an alpha, if it was simulated through Pitwall (the newest one).
     pub fn trial_for_alpha(&self, alpha_id: &str) -> Result<Option<Trial>> {
         Ok(self

@@ -211,6 +211,13 @@ async fn request_biometric(app: tauri::AppHandle, core: State<'_, Arc<Core>>) ->
 }
 
 #[tauri::command]
+fn open_release_downloads(app: tauri::AppHandle) -> CmdResult<()> {
+    app.opener()
+        .open_url("https://github.com/sigmarift/pitwall-releases/releases/latest", None::<&str>)
+        .map_err(|e| CommandError::new("internal", format!("Could not open release downloads: {e}")))
+}
+
+#[tauri::command]
 fn open_biometric(app: tauri::AppHandle, core: State<'_, Arc<Core>>) -> CmdResult<()> {
     let url = core.biometric_url()?;
     app.opener()
@@ -249,6 +256,14 @@ async fn fx_check(core: State<'_, Arc<Core>>, args: FxCheckArgs) -> CmdResult<Fx
 #[tauri::command]
 async fn sync_alphas(core: State<'_, Arc<Core>>, full: bool) -> CmdResult<pw_sync::AlphaSyncReport> {
     core.sync_alphas(full).await
+}
+
+#[tauri::command]
+async fn screen_unsubmitted(
+    core: State<'_, Arc<Core>>,
+    filter: pw_store::alphas::AlphaFilter,
+) -> CmdResult<Vec<tools::ScreenedAlpha>> {
+    core.screen_unsubmitted(filter).await
 }
 
 #[tauri::command]
@@ -2524,6 +2539,7 @@ pub fn run() {
             license_issue,
             sign_in,
             open_biometric,
+            open_release_downloads,
             request_biometric,
             complete_biometric,
             cancel_biometric,
@@ -2647,6 +2663,7 @@ pub fn run() {
             sync_alphas,
             alphas_list,
             alphas_matching,
+            screen_unsubmitted,
             alpha_integrity,
             alpha_checks,
             alphas_edit,

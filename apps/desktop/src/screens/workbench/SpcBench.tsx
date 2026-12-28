@@ -48,6 +48,8 @@ function Listing({ i }: { i: SpcInstrument }) {
       ? [CheckCircle2, 'text-success-ink', 'Listed', 'Listed on the exchange named']
       : i.listing === 'otherExchange'
         ? [AlertTriangle, 'text-gold-ink', 'On another exchange', 'Listed, but not on the exchange named']
+        : i.listing === 'tickerMismatch'
+          ? [AlertTriangle, 'text-danger-ink', 'Ticker mismatch', 'This venue reports a different ticker for the ISIN']
         : i.listing === 'notFound'
           ? [XCircle, 'text-danger-ink', 'Not found', 'No security with this ISIN']
           : [null, 'text-lo', i.listing ? 'Not answered' : 'Not checked', i.listing ? 'The check could not answer for this one' : 'Not checked yet'];
@@ -190,7 +192,7 @@ export function SpcBench({ competition = false }: { competition?: boolean } = {}
     : (check?.positions ?? []).map((p) => ({ isin: p.isin, ticker: p.ticker, mic: p.mic, company: p.company_name, confidence: p.confidence_score, horizon: p.investment_horizon, ret: p.return_prediction, sector: check?.sectors[p.isin] ?? null, listing: null, listingDetail: null }));
   const notFound = rows.filter((r) => r.listing === 'notFound').length;
   const checkedListings = rows.some((r) => r.listing);
-  const wrongListings = rows.filter((row) => row.listing === 'otherExchange').length;
+  const wrongListings = rows.filter((row) => row.listing === 'otherExchange' || row.listing === 'tickerMismatch').length;
   const tooFew = !!current && ['rules', 'ai'].includes(current.prompt.source) && (check?.positions.length ?? 0) < 3;
   const searching = search;
   const steps = [
@@ -205,8 +207,8 @@ export function SpcBench({ competition = false }: { competition?: boolean } = {}
   </div>;
 
   return (
-    <div className="grid h-full min-h-0 gap-4 text-hi lg:grid-cols-[19rem_minmax(0,1fr)]">
-      <Card className="flex min-h-0 flex-col gap-3 p-4">
+    <div className="grid h-full min-h-0 gap-4 text-hi lg:grid-cols-[minmax(0,19rem)_minmax(0,1fr)]">
+      <Card className="flex min-h-0 min-w-0 flex-col gap-3 p-4">
         <div className="grid gap-1.5">
           <Button variant="outline" size="sm" onClick={() => setRemote(true)}>View BRAIN submissions</Button>
           {competition ? <p className="text-xs text-md" role="status">{formError ? 'BRAIN forms are unavailable. Local drafts are available.' : modelOptions.length ? 'BRAIN submission form loaded' : form ? 'BRAIN returned no submission models' : 'Checking BRAIN access…'}</p> : null}
@@ -227,22 +229,23 @@ export function SpcBench({ competition = false }: { competition?: boolean } = {}
           </div>
         ) : null}
         {c ? <p className="text-xs text-md">A segment counts when at least 10% of one prompt’s instruments belong to it. {c.segments.length ? c.segments.map(([s]) => s).join(', ') : 'Sector and region evidence will appear after a passing sample.'}</p> : null}
-        <div className="grid shrink-0 gap-2 border-t border-border pt-3">
-          <Input value={guidance} onChange={(e) => setGuidance(e.target.value)} maxLength={400} placeholder="Research hypothesis (optional)" aria-label="Research hypothesis" />
-          <div className="grid grid-cols-2 gap-2">
-            <NativeSelect aria-label="Region" value={region} onChange={(e) => setRegion(e.target.value)} className="text-xs">
+        <div className="grid min-w-0 shrink-0 grid-cols-[minmax(0,1fr)] gap-2 border-t border-border pt-3">
+          <Input value={guidance} onChange={(e) => setGuidance(e.target.value)} maxLength={400} placeholder="Research hypothesis (optional)" aria-label="Research hypothesis" className="w-full min-w-0" />
+          <div className="grid min-w-0 grid-cols-2 gap-2">
+            <NativeSelect aria-label="Region" value={region} onChange={(e) => setRegion(e.target.value)} className="w-full min-w-0 text-xs">
               <option value="">Automatic region</option>
               {o?.regions.map((r) => <option key={r}>{r}</option>)}
             </NativeSelect>
-            <NativeSelect aria-label="Sector" value={sector} onChange={(e) => setSector(e.target.value)} className="text-xs">
+            <NativeSelect aria-label="Sector" value={sector} onChange={(e) => setSector(e.target.value)} className="w-full min-w-0 text-xs">
               <option value="">Automatic sector</option>
               {o?.sectors.map((s) => <option key={s}>{s}</option>)}
             </NativeSelect>
           </div>
-          <Button size="sm" variant="accent" loading={busy === 'design'} disabled={busy !== null} onClick={() => act('design', () => api.spcDesign(guidance, region || null, sector || null), 'Research draft created').then(() => setStep('prompt'))}>Build validation-first prompt</Button>
-          {ai ? <Button size="sm" variant="outline" loading={busy === 'generate'} disabled={busy !== null} onClick={() => act('generate', () => api.spcGenerate(guidance, region || null, sector || null)).then(() => setStep('prompt'))}>
-            <Sparkles className="h-4 w-4" aria-hidden="true" /> Write a new one with AI
-          </Button> : null}
+          <Button className="h-auto min-w-0 whitespace-normal py-2 text-center" size="sm" variant="accent" loading={busy === 'design'} disabled={busy !== null} onClick={() => act('design', () => api.spcDesign(guidance, region || null, sector || null), 'Research draft created').then(() => setStep('prompt'))}>Build validation-first prompt</Button>
+          <Button className="h-auto min-w-0 whitespace-normal py-2 text-center" size="sm" variant="outline" loading={busy === 'generate'} disabled={busy !== null || !ai} onClick={() => act('generate', () => api.spcGenerate(guidance, region || null, sector || null)).then(() => setStep('prompt'))}>
+            <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" /> Generate a distinct prompt with AI
+          </Button>
+          {!ai ? <p className="text-xs text-lo">Enable a text provider in Settings → AI &amp; crew to generate hypotheses with AI.</p> : null}
         </div>
         <ul className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-1.5 overflow-y-auto pr-1">
           {o && !o.prompts.length ? <li className="text-xs text-md">No prompts yet.</li> : null}
@@ -375,15 +378,16 @@ export function SpcBench({ competition = false }: { competition?: boolean } = {}
                       </Callout>
                     )}
                     {!check.positions.length ? <Button size="sm" variant="outline" disabled={busy !== null} onClick={() =>
-                      act('design', () => api.spcDesign(current.prompt.thesis, current.prompt.region, current.prompt.sector), 'Simpler draft created').then(() => setStep('prompt'))
-                    }>Rebuild this thesis with simpler evidence rules</Button> : null}
+                      act('design', () => api.spcDesign('', current.prompt.region, current.prompt.sector), 'Different draft created').then(() => setStep('prompt'))
+                    }>Try a different validation-first idea</Button> : null}
                     {check.warnings.map((w) => <p key={w} className="text-xs text-gold-ink">{w}</p>)}
                     {rows.length && !check.problems.length ? (
                       <div className="flex flex-wrap items-center gap-2">
                         <Button size="sm" variant="outline" loading={busy === 'verify'} disabled={busy !== null} onClick={() => act('verify', () => api.spcVerify(current.prompt.id), (v) => {
                           const n = v.instruments.filter((i) => i.listing === 'notFound').length;
-                          const moved = v.instruments.filter((i) => i.listing === 'otherExchange').length;
-                          return n || moved ? `${n} not found, ${moved} on another exchange` : 'Every ISIN is listed where the output says';
+                          const mismatched = v.instruments.filter((i) => i.listing === 'otherExchange' || i.listing === 'tickerMismatch').length;
+                          const unchecked = v.instruments.filter((i) => i.listing == null || i.listing === 'unchecked').length;
+                          return n || mismatched || unchecked ? `${n} not found · ${mismatched} ticker or exchange mismatches · ${unchecked} unverified` : 'All ISINs, venues and tickers matched';
                         })} title="Looks up each ISIN and MIC with OpenFIGI (a free public service) to see that the security exists and trades on that exchange">
                           <SearchCheck className="h-4 w-4" aria-hidden="true" /> {checkedListings ? 'Check listings again' : 'Check listings'}
                         </Button>
@@ -482,7 +486,7 @@ export function SpcBench({ competition = false }: { competition?: boolean } = {}
                   This sample is useful for testing. Expand the verified sample before live submission.
                 </Callout> : null}
                 {notFound || wrongListings ? <Callout tone="danger" title="Correct the sample's listing evidence">
-                  {notFound} not found · {wrongListings} on a different exchange. Return to Run &amp; check to correct these instruments.
+                  {notFound} not found · {wrongListings} ticker or exchange mismatches. Return to Run &amp; check to correct them.
                 </Callout> : null}
                 {c?.short.length ? <p className="text-[11px] text-gold-ink">Account-wide coverage still needed · {c.short.join(' · ')}.</p> : null}
               </div>

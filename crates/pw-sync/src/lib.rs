@@ -530,7 +530,7 @@ async fn sync_alpha_windows(
                 cur.expected.resize(usize::from(pass) + 1, 0);
                 cur.expected[usize::from(pass)] = first.count;
             }
-            if first.count > WINDOW_TARGET && hi - lo > Duration::minutes(1) {
+            if first.count > WINDOW_TARGET && hi - lo > Duration::seconds(1) {
                 let mid = lo + (hi - lo) / 2;
                 // Older half below, newer half on top: windows finish newest first.
                 stack.push((lo, mid));
@@ -549,7 +549,7 @@ async fn sync_alpha_windows(
                 fetched += page.results.len() as u64;
                 rows.extend(page.results);
             }
-            if observe.is_some() && fetched != first.count {
+            if fetched < first.count && (observe.is_some() || set == AlphaSet::Unsubmitted) {
                 return Err(SyncError::Unexpected("BRAIN returned an incomplete alpha listing".into()));
             }
             let typed = match &observe {

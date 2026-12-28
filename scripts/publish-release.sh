@@ -60,31 +60,6 @@ if [ "$build" = 1 ]; then
   CARGO_INCREMENTAL=0 pnpm --filter @pitwall/desktop exec tauri build --config '{"bundle":{"createUpdaterArtifacts":true}}'
 fi
 
-# The signed updater artifact is whatever carries a .sig next to it. Prefer the one-click installer
-# form per platform; fall back to the first signature found.
-pick_sig() {
-  local prefer
-  for prefer in '*.AppImage.tar.gz.sig' '*.AppImage.sig' '*.app.tar.gz.sig' '*-setup.exe.sig' '*.msi.zip.sig' '*.sig'; do
-    local f
-    # Only this version's files: the bundle folder keeps earlier builds, and an old signature
-    # here would point the updater at an old build.
-    f="$(find "$bundle" -type f -name "$prefer" -name "*${version}*" 2>/dev/null | head -n1)"
-    [ -n "$f" ] && { printf '%s' "$f"; return 0; }
-  done
-  return 1
-}
-sig="$(pick_sig || true)"
-[ -n "$sig" ] || { echo "No signed updater artifact (*.sig) for $version under $bundle. Did the signed build run (and is tauri.conf.json at $version)?" >&2; exit 1; }
-artifact="${sig%.sig}"
-[ -f "$artifact" ] || { echo "Updater artifact missing for signature: $artifact" >&2; exit 1; }
-asset_name="$(basename "$artifact")"
-signature="$(cat "$sig")"
-url="https://github.com/$releases_repo/releases/download/$tag/$asset_name"
-
-# The installers people download by hand (every bundle this OS produced for this version — never a
-# leftover from an earlier build), plus the updater artifact.
-mapfile -t installers < <(find "$bundle" -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.dmg' -o -name '*-setup.exe' -o -name '*.msi' \) -name "*${version}*" 2>/dev/null)
-
 # Make sure the public releases repo and the release exist.
 gh repo view "$releases_repo" >/dev/null 2>&1 || {
   echo "▶ Creating public releases repo $releases_repo…"
@@ -113,38 +88,20 @@ if [ "$current_md" != "$desired_md" ]; then
     gh api -X PUT "repos/$releases_repo/contents/README.md" -f message="Add install instructions" -f content="$readme_b64" >/dev/null
   fi
 fi
+# Merge this platform into latest.json (download the existing one so other OSes' entries survive).
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+gh release download "$tag" --repo "$releases_repo" --pattern latest.json --dir "$work" 2>/dev/null || true
+updater="$(node scripts/stage-local-release.mjs "$bundle" "$work" "$releases_repo" "$version" "$plat" "$notes")"
+update_target="${updater%%$'\n'*}"
+asset_name="${updater#*$'\n'}"
+uploads=("$work"/*)
+
 if ! gh release view "$tag" --repo "$releases_repo" >/dev/null 2>&1; then
   echo "▶ Creating release $tag on $releases_repo…"
   gh release create "$tag" --repo "$releases_repo" --title "Pitwall $version" --notes "$notes" $draft >/dev/null
 fi
 
-# Merge this platform into latest.json (download the existing one so other OSes' entries survive).
-work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-gh release download "$tag" --repo "$releases_repo" --pattern latest.json --dir "$work" 2>/dev/null || true
-[ -f "$work/latest.json" ] || printf '{"version":"%s","notes":"","pub_date":"","platforms":{}}' "$version" > "$work/latest.json"
-
-PW_VERSION="$version" PW_NOTES="$notes" PW_PLAT="$plat" PW_URL="$url" PW_SIG="$signature" \
-PW_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" node -e '
-  const fs = require("fs");
-  const p = process.argv[1];
-  const m = JSON.parse(fs.readFileSync(p, "utf8"));
-  m.version = process.env.PW_VERSION;
-  m.notes = process.env.PW_NOTES;
-  m.pub_date = process.env.PW_DATE;
-  m.platforms = m.platforms || {};
-  m.platforms[process.env.PW_PLAT] = { signature: process.env.PW_SIG, url: process.env.PW_URL };
-  fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
-' "$work/latest.json"
-
-# One upload list, de-duplicated: the updater artifact also matches the installer glob (e.g. the
-# AppImage), and GitHub rejects the same asset name twice in one call.
-declare -A seen=()
-uploads=()
-for f in "$artifact" "${installers[@]}" "$work/latest.json"; do
-  [ -n "$f" ] && [ -z "${seen[$f]:-}" ] && { seen[$f]=1; uploads+=("$f"); }
-done
-
-echo "▶ Uploading installers and updater artifact for $plat…"
+echo "▶ Uploading installers and updater artifacts for $plat…"
 # A just-created release can 404 on uploads.github.com for a few seconds (the two hosts sync
 # lazily), so retry with backoff.
 tries=0
@@ -161,7 +118,7 @@ done
 verified=0
 for wait in 0 5 10 20; do
   sleep "$wait"
-  if node "$(dirname "$0")/verify-release.mjs" "$releases_repo" "$tag" "$version" "$plat" "$asset_name"; then
+  if node "$(dirname "$0")/verify-release.mjs" "$releases_repo" "$tag" "$version" "$update_target" "$asset_name"; then
     verified=1
     break
   fi

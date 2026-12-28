@@ -365,7 +365,6 @@ impl Core {
         }
         self.forget_keys();
         // Caches built from what was just removed.
-        *self.catalog.lock().await = None;
         if forget_ai {
             let _ = self.reconnect().await;
         }

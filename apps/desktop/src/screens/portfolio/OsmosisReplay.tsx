@@ -100,7 +100,7 @@ export function OsmosisReplay({ onClose }: { onClose: () => void }) {
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  return <Drawer open title="Historical allocation replay" subtitle="Compare earlier and later portfolios on identical dates" wide onClose={onClose}>
+  return <Drawer open title="Historical allocation replay" subtitle="Compare earlier and later portfolios on identical dates"  onClose={onClose}>
     <div className="grid gap-3">
       <p className="text-sm text-md">Import the original point weights and dated daily PnL for one region-delay scope. The replay uses the same dates for all three allocations and labels regimes using prior observations.</p>
       <div className="flex flex-wrap items-center gap-2">

@@ -37,7 +37,16 @@ impl Core {
                 Some(c) => c.as_ref(),
                 None => &pw_fx::NoCatalog,
             };
-            templates::fill(&store, cat, &req).map_err(template_err)
+            let mut instances = templates::fill(&store, cat, &req).map_err(template_err)?;
+            if matches!(req.fill, templates::Fill::Auto { .. }) {
+                let identities: Vec<_> = instances.iter().map(|instance| {
+                    instance.preflight.request_hash.clone().unwrap_or_else(|| instance.expression.clone())
+                }).collect();
+                let fresh = store.claim_draft_batch("regular-generation", &identities)?;
+                instances = instances.into_iter().zip(fresh)
+                    .filter_map(|(instance, is_fresh)| is_fresh.then_some(instance)).collect();
+            }
+            Ok::<_, CommandError>(instances)
         })
         .await
         .map_err(|e| CommandError::new("internal", e.to_string()))?

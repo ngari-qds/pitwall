@@ -147,6 +147,13 @@ export interface TagCount {
 
 export type AlphaOrder = 'newest' | 'oldest' | 'sharpeDesc' | 'fitnessDesc';
 
+export interface ScreenedAlpha {
+  alpha: AlphaRow;
+  datasets: string[];
+  newDatasets: number;
+  recentDatasetUses: number;
+}
+
 export interface AlphaFilter {
   kind?: AlphaKind | null;
   region?: string | null;
@@ -4106,6 +4113,7 @@ export interface Api {
   syncAlphas(full: boolean): Promise<AlphaSyncReport>;
   alphas(filter: AlphaFilter): Promise<AlphaRow[]>;
   /** How many alphas the filter matches (its page aside). */
+  screenUnsubmitted(filter: AlphaFilter & { maxTurnover?: number }): Promise<ScreenedAlpha[]>;
   alphasMatching(filter: AlphaFilter): Promise<number>;
   alphaIntegrity(alphaId: string): Promise<FamilyIntegrity | null>;
   /** The submission checks BRAIN last reported for an alpha (from its listing or a check run). */

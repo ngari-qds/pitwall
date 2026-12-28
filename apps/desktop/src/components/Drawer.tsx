@@ -7,7 +7,7 @@ import { useScreenActive } from '../lib/screenActive';
  * A panel that slides over the right of the screen for detail you set once (settings, the data to
  * use): the screen behind keeps its layout, and the drawer's own content scrolls inside it.
  */
-export function Drawer({ open, title, subtitle, onClose, children, footer, wide }: { open: boolean; title: string; subtitle?: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+export function Drawer({ open, title, subtitle, onClose, children, footer }: { open: boolean; title: string; subtitle?: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
   const screenActive = useScreenActive();
   useEffect(() => {
     // A drawer left open on a hidden screen does not take the Escape key.
@@ -25,7 +25,7 @@ export function Drawer({ open, title, subtitle, onClose, children, footer, wide 
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`ah ah-step-forward flex h-full max-w-[96vw] min-w-0 flex-col border-l border-border bg-s1 shadow-card ${wide ? 'w-[54rem]' : 'w-[34rem]'}`}
+        className="ah ah-step-forward flex h-full w-full min-w-0 max-w-[min(34rem,96vw)] flex-col border-l border-border bg-s1 shadow-card"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <header className="flex items-start justify-between gap-3 border-b border-border px-4 py-2">

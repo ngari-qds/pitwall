@@ -796,6 +796,47 @@ pub fn written_so_far(store: &Store) -> pw_store::Result<Value> {
     }))
 }
 
+/// Rotates the starting mechanism per account without sharing account identifiers with a model.
+pub fn research_angle(account: &str, index: usize) -> (&'static str, &'static str) {
+    use std::hash::{Hash, Hasher};
+    const SIGNALS: &[&str] = &[
+        "A change in disclosed pricing or product mix can shift operating margins before trailing results reflect it.",
+        "A change in cash conversion can separate durable earnings improvements from working-capital timing.",
+        "New contracted backlog can support a revision to expected revenue when firms disclose delivery capacity.",
+        "A change in customer concentration can move the risk premium before it appears in aggregate sales.",
+        "A revised capital expenditure plan can change the expected return on invested capital.",
+        "Cash-funded divestitures can clarify a firm's continuing profitability and financing needs.",
+        "A disclosed inventory adjustment can change the expected direction of margins and cash flow.",
+        "A change in supplier terms can alter cash generation ahead of reported earnings.",
+        "An announced change in capacity utilization can alter expectations for operating leverage.",
+        "Revised project milestones can change the timing and certainty of cash flows.",
+        "A change in warranty or remediation provisions can reveal a change in underlying operating risk.",
+        "A change in order cancellations or renewals can signal demand momentum before quarterly revenue moves.",
+    ];
+    const LENSES: &[&str] = &[
+        "Start with the most recent issuer update and use the preceding update for context when available.",
+        "Prioritize disclosures with a measured change and compare the direction with management's prior outlook when available.",
+        "Start with the issuer's plain-language explanation and confirm the direction against any quantitative detail it provides.",
+        "Prefer developments tied to a named business unit where the issuer has also discussed materiality.",
+        "Use dated public evidence from the issuer or an applicable regulator and favor first disclosures over repeated commentary.",
+        "Check for a concrete change in operating or financing conditions and use a preceding comparable period where published.",
+    ];
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    account.hash(&mut hash);
+    let start = hash.finish() as usize;
+    let n = start.wrapping_add(index);
+    (SIGNALS[n % SIGNALS.len()], LENSES[(n / SIGNALS.len()) % LENSES.len()])
+}
+
+pub fn repeated_thesis(store: &Store, thesis: &str) -> pw_store::Result<Option<String>> {
+    let key = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty())
+        .map(str::to_lowercase).collect::<Vec<_>>().join(" ");
+    let normalized = key(thesis);
+    Ok(store.spc_prompts()?.into_iter().find(|p| {
+        normalized == key(&p.thesis) || similarity(thesis, &p.thesis) >= 0.45
+    }).map(|p| p.name))
+}
+
 /// Word-trigram overlap of two texts (0 to 1): how much one prompt reads like another.
 pub fn similarity(a: &str, b: &str) -> f64 {
     let grams = |t: &str| -> HashSet<String> {

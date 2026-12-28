@@ -143,6 +143,8 @@ pub struct AlphaFilter {
     pub family_hash: Option<String>,
     pub min_sharpe: Option<f64>,
     pub min_fitness: Option<f64>,
+    pub max_turnover: Option<f64>,
+    pub passing_checks: bool,
     /// Substring of the code.
     pub code_contains: Option<String>,
     /// Alphas carrying this tag.
@@ -451,6 +453,31 @@ impl Store {
             .optional()?
             .ok_or_else(|| StoreError::NotFound(format!("alpha {alpha_id}")))?;
         from_json(&raw)
+    }
+
+    /// Narrow facts for the record explorer and its dataset ranking. This avoids decoding
+    /// the detailed BRAIN response (checks, code and other statistics) for each result.
+    pub fn record_settings(
+        &self,
+        alpha_ids: &[&str],
+    ) -> Result<std::collections::HashMap<String, (pw_brain::Settings, Option<f64>)>> {
+        let ids = to_json(&alpha_ids)?;
+        let conn = self.read();
+        let mut statement = conn.prepare_cached(
+            "SELECT a.alpha_id, a.settings_json, os.sharpe
+             FROM json_each(?1) picked JOIN alpha a ON a.alpha_id = picked.value
+             LEFT JOIN alpha_metric os ON os.alpha_id = a.alpha_id AND os.period = 'os'
+             WHERE a.settings_json IS NOT NULL",
+        )?;
+        let rows = statement.query_map([ids], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?)))?;
+        let mut facts = std::collections::HashMap::new();
+        for row in rows {
+            let (id, settings, os) = row?;
+            if let Ok(settings) = from_json(&settings) {
+                facts.insert(id, (settings, os));
+            }
+        }
+        Ok(facts)
     }
 
     /// One period's statistics for an alpha (`is`, `train`, `test`, `os`, `rn` or `ic`).
@@ -767,6 +794,11 @@ fn alpha_conditions(f: &AlphaFilter) -> Result<(String, Vec<SqlValue>)> {
     if f.submitted_only {
         sql.push_str(" AND NULLIF(a.date_submitted, '') IS NOT NULL");
     }
+    if f.passing_checks {
+        sql.push_str(" AND EXISTS (SELECT 1 FROM alpha_check c WHERE c.alpha_id = a.alpha_id AND c.result = 'PASS')
+            AND NOT EXISTS (SELECT 1 FROM alpha_check c WHERE c.alpha_id = a.alpha_id
+                AND (c.result IS NULL OR c.result NOT IN ('PASS', 'NOT_APPLICABLE')))");
+    }
     let mut args: Vec<SqlValue> = Vec::new();
     let mut push = |clause: &str, v: SqlValue| {
         args.push(v);
@@ -805,6 +837,9 @@ fn alpha_conditions(f: &AlphaFilter) -> Result<(String, Vec<SqlValue>)> {
     }
     if let Some(v) = f.min_fitness {
         push(" AND m.fitness >= ?", SqlValue::Real(v));
+    }
+    if let Some(v) = f.max_turnover {
+        push(" AND m.turnover BETWEEN 0 AND ?", SqlValue::Real(v));
     }
     if let Some(v) = &f.code_contains {
         let escaped = v.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");

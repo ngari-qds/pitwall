@@ -82,7 +82,7 @@ export function OsmosisBulk({ open, scopes, options, onClose, onChanged }: {
     }
   }
 
-  return <Drawer open={open} wide title="Allocate by scope" subtitle="Review and apply a separate 100,000-point allocation for each region and delay" onClose={() => { if (!busy) onClose(); }}
+  return <Drawer open={open}  title="Allocate by scope" subtitle="Review and apply a separate 100,000-point allocation for each region and delay" onClose={() => { if (!busy) onClose(); }}
     footer={<div className="flex flex-wrap items-center justify-between gap-2">
       <span className="text-xs text-md">{targets.length} selected · {targets.reduce((sum, row) => sum + (row.report?.changes.length ?? 0), 0)} alpha changes</span>
       <Button size="sm" variant="fire" loading={busy === 'apply'} disabled={!!busy || !targets.length} onClick={() => confirm ? void applySelected() : setConfirm(true)}>

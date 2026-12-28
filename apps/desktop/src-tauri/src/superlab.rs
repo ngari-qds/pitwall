@@ -100,6 +100,7 @@ impl Core {
     /// the lab call this; the AI crew, when connected, is a separate path.
     pub async fn super_suggest(&self, settings: Settings, own: bool, count: usize, pool: Option<String>, combos_only: bool) -> CmdResult<Suggested> {
         let (_, store) = self.gate().await?;
+        let prepared = if pool.is_some() || combos_only { self.compiler_catalog(&store).await? } else { None };
         let count = count.clamp(1, 60);
         blocking(move || {
             let spec = CampaignSpec {
@@ -119,19 +120,27 @@ impl Core {
                 ..Default::default()
             };
             if pool.is_some() || combos_only {
-                let catalog = pw_auto::catalog::compiler_catalog(&store)?
+                let catalog = prepared
                     .filter(|catalog| !catalog.operators.is_empty())
                     .ok_or_else(|| pw_store::StoreError::Invalid("Sync the BRAIN operator catalog before generating.".into()))?;
-                let compiles = |text: &str, scope: pw_fx::Scope| pw_fx::check(text, &catalog, &pw_fx::CheckOptions {
+                let compiles = |text: &str, scope: pw_fx::Scope| pw_fx::check(text, catalog.as_ref(), &pw_fx::CheckOptions {
                     scope,
                     ..Default::default()
                 }).is_simulatable();
-                let (used_selections, used_combos) = pw_auto::supercampaign::used_parts(&store)?;
+                use pw_auto::supercampaign::squash;
+                let (mut used_selections, mut used_combos) = pw_auto::supercampaign::used_parts(&store)?;
+                used_selections.extend(store.draft_identities("super-selection")?);
+                used_combos.extend(store.draft_identities("super-combo")?);
                 if combos_only {
-                    let has = |name: &str| catalog.operators.contains_key(name) && !catalog.withheld.contains_key(name);
+                    let has = |name: &str| catalog.operators.get(name).is_some_and(|operator| operator.scopes.contains(&pw_fx::Scope::Combo)) && !catalog.withheld.contains_key(name);
                     let mut rng = pw_auto::rng::Rng::for_wave(pw_store::now_ms(), 0, "super-combo-lab");
                     let used: Vec<_> = used_combos.into_iter().collect();
-                    let combos = pw_auto::combos::fresh_diversifying(&mut rng, count, &used, &has, &|text| compiles(text, pw_fx::Scope::Combo));
+                    let mut combos = Vec::new();
+                    for combo in pw_auto::combos::fresh_diversifying(&mut rng, count, &used, &has, &|text| compiles(text, pw_fx::Scope::Combo)) {
+                        if store.claim_drafts(&[("super-combo", &pw_auto::combos::skeleton(&combo))])? {
+                            combos.push(combo);
+                        }
+                    }
                     return Ok(Suggested { selections: Vec::new(), combos });
                 }
                 use pw_auto::supercampaign::ComponentPool;
@@ -141,10 +150,15 @@ impl Core {
                     Some("both") => ComponentPool::Both,
                     _ => return Err(pw_store::StoreError::Invalid("Choose Atom, Power Pool or both.".into())),
                 };
-                let selections = pw_auto::supercampaign::targeted_selections(
+                let mut selections = Vec::new();
+                for text in pw_auto::supercampaign::targeted_selections(
                     own, target, pw_store::now_ms(), count, &used_selections,
                     &|text| compiles(text, pw_fx::Scope::Selection),
-                );
+                ) {
+                    if store.claim_drafts(&[("super-selection", &squash(&text))])? {
+                        selections.push(text);
+                    }
+                }
                 return Ok(Suggested { selections, combos: Vec::new() });
             }
             // A Generate you clicked writes what you asked for, whatever methods campaigns skip.

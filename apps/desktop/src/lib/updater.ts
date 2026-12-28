@@ -32,6 +32,11 @@ export function updateInstallSupported(): boolean {
   return inTauri && !isEnabled('owner');
 }
 
+export async function openReleaseDownloads(): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('open_release_downloads');
+}
+
 /** Looks for a newer release. Returns what was found, or why nothing could be checked. */
 export function checkForUpdate(force = false): Promise<UpdateCheck> {
   if (checking) return checking;
@@ -45,6 +50,7 @@ export function checkForUpdate(force = false): Promise<UpdateCheck> {
 
 async function checkRelease(): Promise<UpdateCheck> {
   if (!inTauri) return { available: false, reason: 'Updates run in the installed app, not the browser preview.' };
+  pending = null;
   const { check } = await import('@tauri-apps/plugin-updater');
   let found: Awaited<ReturnType<typeof check>>;
   try {

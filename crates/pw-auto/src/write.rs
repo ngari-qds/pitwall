@@ -288,16 +288,37 @@ pub async fn write(
             .map(generator::field_brief)
             .collect()
     };
+    let super_idea = superalpha.then(|| {
+        let signature = catalog.operator("self_corr").and_then(|op| op.signature);
+        match signature {
+            Some(signature) => format!("{idea}\nAccount self_corr accepts {} declared parameter(s). Use that signature over any example. reduce_* must operate directly on self_corr or on a value derived from it.", signature.params.len()),
+            None => idea.to_owned(),
+        }
+    });
     let written = crew
         .write(
             if superalpha { "superalpha" } else { "alpha" },
             &spec,
-            idea,
+            super_idea.as_deref().unwrap_or(idea),
             &fields,
             n,
         )
         .await;
     if superalpha {
+        let (used_selections, used_combos) = crate::supercampaign::used_parts(store)?;
+        let used_combos: std::collections::HashSet<_> = used_combos.iter()
+            .map(|combo| crate::combos::skeleton(combo)).collect();
+        let claim = |draft: &WrittenDraft| -> pw_store::Result<bool> {
+            if req.own.is_some() {
+                let selection = crate::supercampaign::squash(draft.selection.as_deref().unwrap_or_default());
+                Ok(!used_selections.contains(&selection)
+                    && store.claim_drafts(&[("super-selection", &selection)])?)
+            } else {
+                let combo = crate::combos::skeleton(draft.combo.as_deref().unwrap_or_default());
+                Ok(!used_combos.contains(&combo)
+                    && store.claim_drafts(&[("super-combo", &combo)])?)
+            }
+        };
         let (drafts, why) = match written {
             Ok(d) => (d, None),
             Err(e) => (Vec::new(), Some(e)),
@@ -307,7 +328,9 @@ pub async fn write(
                 out.dropped += 1;
                 continue;
             };
-            if let Some(draft) = super_draft(store, catalog, req, &selection, &combo, &d.rationale)? {
+            if let Some(draft) = super_draft(store, catalog, req, &selection, &combo, &d.rationale)?
+                && claim(&draft)?
+            {
                 out.drafts.push(draft);
             } else {
                 out.dropped += 1;
@@ -340,7 +363,9 @@ pub async fn write(
                 k += 1;
                 used_selections.push(&o.selection);
                 let why = crate::supercampaign::describe(&pick.selection, &pick.combo, None);
-                if let Some(draft) = super_draft(store, catalog, req, &pick.selection, &pick.combo, &why)? {
+                if let Some(draft) = super_draft(store, catalog, req, &pick.selection, &pick.combo, &why)?
+                    && claim(&draft)?
+                {
                     out.drafts.push(draft);
                 }
             }

@@ -756,8 +756,19 @@ pub fn find_duplicate(
 
 pub fn preflight(store: &Store, catalog: &dyn Catalog, req: &ManualRequest) -> Result<Preflight> {
     let scoped = crate::catalog::ScopedCatalog::new(store, catalog, &req.settings)?;
-    let c = compile(req, &scoped);
-    let full = with_keywords(req.clone(), &scoped);
+    let settings = settings_problems_for(store, &req.settings, req.kind)?;
+    preflight_scoped(store, &scoped, req, settings)
+}
+
+/// A batch with fixed settings can reuse the scoped catalog and its settings checks.
+pub(crate) fn preflight_scoped(
+    store: &Store,
+    scoped: &crate::catalog::ScopedCatalog<'_>,
+    req: &ManualRequest,
+    mut settings_problems: Vec<String>,
+) -> Result<Preflight> {
+    let c = compile(req, scoped);
+    let full = with_keywords(req.clone(), scoped);
     let sent_as: Vec<String> = [
         (&req.expression, &full.expression),
         (
@@ -773,9 +784,8 @@ pub fn preflight(store: &Store, catalog: &dyn Catalog, req: &ManualRequest) -> R
     .filter(|(was, now)| was != now)
     .map(|(_, now)| now.clone())
     .collect();
-    let mut settings_problems = settings_problems_for(store, &req.settings, req.kind)?;
     settings_problems.extend(python_problems(req));
-    let (meaning, sensible) = meaning_of(store, &scoped, req);
+    let (meaning, sensible) = meaning_of(store, scoped, req);
     let mut out = Preflight {
         kind: req.kind,
         simulatable: c.simulatable,
@@ -1641,6 +1651,18 @@ pub async fn fetch_step(
     alpha_id: &str,
     step: ReviewStep,
 ) -> Result<bool> {
+    let wait = if step == ReviewStep::Checks { CHECK_WAIT } else { STEP_WAIT };
+    fetch_step_with_wait(session, store, alpha_id, step, wait).await
+}
+
+/// A short wait lets interactive callers display any checks BRAIN has already returned.
+pub async fn fetch_step_with_wait(
+    session: &SessionManager,
+    store: &Store,
+    alpha_id: &str,
+    step: ReviewStep,
+    wait: Duration,
+) -> Result<bool> {
     let started = Instant::now();
     loop {
         let id = alpha_id.to_string();
@@ -1659,7 +1681,7 @@ pub async fn fetch_step(
                         c.result
                             .as_deref()
                             .is_some_and(|r| r.eq_ignore_ascii_case("PENDING"))
-                    }) && started.elapsed() < CHECK_WAIT =>
+                    }) =>
                 {
                     store.put_checks(alpha_id, &checks)?;
                     Fetch::Wait(Duration::from_secs(5))
@@ -1706,13 +1728,7 @@ pub async fn fetch_step(
                 store.save_review_step(alpha_id, step, &v)?;
                 return Ok(true);
             }
-            Fetch::Wait(d)
-                if started.elapsed() + d
-                    <= if step == ReviewStep::Checks {
-                        CHECK_WAIT
-                    } else {
-                        STEP_WAIT
-                    } =>
+            Fetch::Wait(d) if started.elapsed() + d <= wait =>
             {
                 tokio::time::sleep(d.max(Duration::from_millis(200))).await
             }

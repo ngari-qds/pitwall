@@ -264,6 +264,9 @@ impl Store {
                UNION ALL
                SELECT c.expression, c.created_at FROM candidate c
                JOIN campaign k ON k.id = c.campaign_id WHERE k.kind = 'superalpha'
+               UNION ALL
+               SELECT 'selection: ' || a.selection || char(10) || 'combo: ' || a.combo, a.synced_at
+               FROM alpha a WHERE a.type = 'SUPER' AND a.selection IS NOT NULL AND a.combo IS NOT NULL
              ) ORDER BY at DESC LIMIT ?1",
         )?;
         let rows = stmt

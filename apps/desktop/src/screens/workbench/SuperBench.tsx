@@ -14,6 +14,7 @@ import { insertAt } from './useFxCheck';
 import { useScreenActive } from '../../lib/screenActive';
 import { useSimContext } from '../../lib/simContext';
 import { AlphaActions } from '../../components/AlphaActions';
+import { AiWrite } from '../../components/AiWrite';
 
 type StepId = 'scope' | 'selections' | 'count' | 'combos' | 'run';
 const STEPS: StepId[] = ['scope', 'selections', 'count', 'combos', 'run'];
@@ -396,6 +397,8 @@ function SelectionsStep({
 
   const attrs = (vocab?.attributes ?? []).filter((a) => !filter || a.name.includes(filter.toLowerCase()) || a.help.toLowerCase().includes(filter.toLowerCase()));
   const ok = expansion?.selections.filter((s) => s.ok).length ?? 0;
+  const classFilter = pool === 'atom' ? 'in(classifications, "ATOM")' : pool === 'powerPool'
+    ? 'in(classifications, "POWER_POOL")' : '(in(classifications, "ATOM") || in(classifications, "POWER_POOL"))';
   return (
     <div className="grid gap-4">
       <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
@@ -435,6 +438,14 @@ function SelectionsStep({
               </span>
             </div>
             <Textarea ref={ref} rows={5} className="font-data text-xs" value={templates} onChange={(e) => onTemplates(e.target.value)} spellCheck={false} aria-label="Selection templates" placeholder={'own && category == "{category}"\nown && turnover < 0.3 && self_correlation <= 0.6'} />
+            <details className="mt-2 border-t border-border pt-2">
+              <summary className="cursor-pointer text-xs text-accent-ink">Draft diversified selections with AI</summary>
+              <AiWrite id={`super-selection-${ownership}-${pool}`} kind="superalpha" settings={settings}
+                own={ownership === 'self'} className="mt-2" useLabel="Add selection"
+                brief={`Write short diversification selections. Use ${ownership === 'self' ? 'own' : '!own'} and exactly this classification filter: ${classFilter}. Vary scoring by low production correlation, stable turnover, and different dataset or operator exposure. Use combo 1; selection is the deliverable.`}
+                accept={(d) => Boolean(d.selection && (pool === 'powerPool' || /"ATOM"/.test(d.selection)) && (pool === 'atom' || /"POWER_POOL"/.test(d.selection)))}
+                use={(d) => { if (d.selection) onTemplates([...new Set([...lines(templates), d.selection])].join('\n')); }} />
+            </details>
             {used.length ? (
               <div className="mt-3 grid gap-2">
                 {vars
@@ -819,6 +830,14 @@ function CombosStep({
             </Button>
           </div>
           <Textarea ref={ref} rows={5} className="font-data text-xs" value={combos} onChange={(e) => onCombos(e.target.value)} spellCheck={false} aria-label="Combo expressions" />
+          <details className="mt-2 border-t border-border pt-2">
+            <summary className="cursor-pointer text-xs text-accent-ink">Draft correlation-aware weights with AI</summary>
+            <AiWrite id="super-combo-weights" kind="superalpha" settings={settings}
+              className="mt-2" useLabel="Add weights"
+              brief="Write distinct positive correlation-aware combo expressions. Always pass a positive lookback in days as the second argument of self_corr, and reduce only its correlation matrix. Vary the crowding penalty and weight using inverse volatility, downside variation, and persistent returns. Use a simple short selection. No turnover in the combo."
+              accept={(d) => Boolean(d.combo && /\bself_corr\s*\(/.test(d.combo) && /\breduce_\w+\s*\(/.test(d.combo))}
+              use={(d) => { if (d.combo) onCombos([...new Set([...(combos.trim() === '1' ? [] : lines(combos)), d.combo.replace(/\s*\n\s*/g, ' ')])].join('\n')); }} />
+          </details>
           <div className="mt-3 grid gap-2">
             <p className="font-body text-[11px] font-semibold uppercase tracking-widest text-lo">Examples</p>
             <ul className="grid gap-1">

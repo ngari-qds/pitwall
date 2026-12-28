@@ -165,10 +165,18 @@ pub fn record_scores(store: &pw_store::Store, scope: &crate::spec::ScopeSpec) ->
 
 /// The fields, datasets, groups, templates and operators a scope offers, from the warehouse.
 pub fn load_pool(store: &pw_store::Store, scope: &crate::spec::ScopeSpec) -> pw_store::Result<Pool> {
+    load_pool_for(store, scope, true)
+}
+
+pub(crate) fn load_pool_for(
+    store: &pw_store::Store,
+    scope: &crate::spec::ScopeSpec,
+    with_record: bool,
+) -> pw_store::Result<Pool> {
     let key = scope.key();
     let fields = store.field_pool(&key)?;
     let archetypes = store.archetypes()?;
-    let catalog = crate::catalog::compiler_catalog(store)?.unwrap_or_default();
+    let catalog = store.cached_compiler_catalog(crate::catalog::compiler_catalog)?.unwrap_or_default();
     let neutralizations = store.neutralizations_for(&scope.instrument_type, &scope.region, scope.delay)?;
     let groups = default_groups(&fields, &neutralizations);
     let datasets = store
@@ -178,13 +186,13 @@ pub fn load_pool(store: &pw_store::Store, scope: &crate::spec::ScopeSpec) -> pw_
         .collect();
     let profiles = crate::profiles::profiles(fields.iter(), &crate::profiles::load_overrides(store));
     let learned = crate::profiles::learned(store, &profiles);
-    let record = record_scores(store, scope);
+    let record = if with_record { record_scores(store, scope) } else { HashMap::new() };
     Ok(Pool {
         fields,
         datasets,
         groups,
         archetypes,
-        catalog: Arc::new(catalog),
+        catalog,
         profiles,
         learned,
         record,

@@ -21,6 +21,8 @@ pub enum ListingStatus {
     Listed,
     /// A real ISIN, but not listed on that exchange.
     OtherExchange,
+    /// ISIN and venue resolve, but the listing reports a different ticker.
+    TickerMismatch,
     /// No such ISIN.
     NotFound,
     /// The lookup failed or its answer could not be read.
@@ -32,6 +34,7 @@ impl ListingStatus {
         match self {
             ListingStatus::Listed => "listed",
             ListingStatus::OtherExchange => "otherExchange",
+            ListingStatus::TickerMismatch => "tickerMismatch",
             ListingStatus::NotFound => "notFound",
             ListingStatus::Unchecked => "unchecked",
         }
@@ -95,7 +98,7 @@ pub async fn verify(base: &str, key: Option<&str>, items: &[Lookup]) -> Result<V
                                 l.isin.clone(),
                                 Listing {
                                     isin: l.isin.clone(),
-                                    status: ListingStatus::Listed,
+                                    status: if ticker_ok { ListingStatus::Listed } else { ListingStatus::TickerMismatch },
                                     detail: if ticker_ok {
                                         names
                                     } else {

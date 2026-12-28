@@ -1,3 +1,4 @@
+import { UnsubmittedScreen } from './alphas/UnsubmittedScreen';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, NativeSelect, PageHeader, Panel, Skeleton, Tabs, cn } from '@pitwall/ui';
@@ -397,6 +398,7 @@ export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench 
   const [rows, setRows] = useState<AlphaRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [screenUnsubmitted, setScreenUnsubmitted] = useState(false);
   const [selected, setSelected] = useState<string | null>(() => take<string>('alphas.open'));
   // An alpha opened from elsewhere may be outside the filters: read its own row.
   const [detailRow, setDetailRow] = useState<AlphaRow | null>(null);
@@ -550,21 +552,19 @@ export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench 
   }, [last, rows, matching, queryKey]);
 
   /**
-   * Fetches your submitted alphas as a background job (resumable, shown on the Data screen), live
-   * ones with their daily PnL. Unsubmitted alphas are not fetched; the ones Pitwall simulated are
-   * already here.
+   * Fetches submitted alphas and their live daily PnL as a resumable Queue job.
    */
   async function sync(set: AlphaSet) {
     setSyncing(true);
     try {
       const id = await api.syncQueue({ job: 'alphas', full: false, scope: {}, set });
-      toast(`Fetching your ${set} alphas in the background; the Data screen shows the job.`);
+      toast(`Fetching your ${set} alphas in the background. Track it in Queue.`);
       for (let i = 0; i < 900; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         const job = (await api.dataOverview()).jobs.find((t) => t.id === id);
         if (!job || job.state === 'done' || job.state === 'failed' || job.state === 'cancelled') {
           if (job?.state === 'done') toast.success(job.progress.message || 'Fetched.');
-          else if (job?.state === 'failed') toast.error(job.lastError ?? 'The fetch failed; see the Data screen.');
+          else if (job?.state === 'failed') toast.error(job.lastError ?? 'The fetch failed; see Queue.');
           break;
         }
         load();
@@ -610,6 +610,7 @@ export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench 
         subtitle={syncedUntil ? `Local warehouse · synced ${fmtAgo(Date.parse(syncedUntil))}${coverage}` : 'Local warehouse · not synced yet'}
         actions={
           <>
+            <Button variant="outline" onClick={() => setScreenUnsubmitted(true)}>Screen unsubmitted</Button>
             <Button variant="outline" onClick={() => setShortlists(true)}><Bookmark className="h-4 w-4" aria-hidden="true" /> Shortlists</Button>
             <Button
               variant="ghost"
@@ -626,6 +627,8 @@ export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench 
           </>
         }
       />
+      {screenUnsubmitted ? <UnsubmittedScreen scope={{ region: filter.region, delay: filter.delay, universe: filter.universe }}
+        close={() => setScreenUnsubmitted(false)} openAlpha={(id) => { setScreenUnsubmitted(false); setSelected(id); }} /> : null}
       <ScreenGuide id="alphas" needs={['alphas']} steps={['Filter your alphas (submitted are fetched by default)', 'Open one for its PnL, checks and correlations', 'Submit from its checklist when it passes']} />
       <Card className="grid grid-cols-2 gap-x-3 gap-y-2 p-3 md:grid-cols-4 xl:grid-cols-9">
         <Field label="Type">
@@ -778,7 +781,7 @@ export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench 
         <EmptyState
           icon={<DatabaseZap aria-hidden="true" />}
           title="Fetch your alphas"
-          body="Starts with your submitted alphas, live ones with their daily PnL, as Portfolio needs them. Unsubmitted alphas come when you ask (above, or on the Data screen with dates, type and a minimum Sharpe). API calls only, never simulations."
+          body="Fetch submitted alphas and their live daily PnL for Portfolio. Use Screen unsubmitted for a separate date-bounded fetch and shortlist."
           actionLabel="Fetch submitted alphas"
           onAction={() => sync('submitted')}
         />

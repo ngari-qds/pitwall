@@ -285,8 +285,6 @@ pub struct Core {
     calls: Arc<ApiCallBuffer>,
     governor: Arc<Governor>,
     store: Mutex<Option<(String, Arc<Store>)>>,
-    /// The compiler catalog and when what it learned from BRAIN was last changed.
-    pub(crate) catalog: Mutex<Option<(String, Arc<MemoryCatalog>)>>,
     secrets: Arc<dyn SecretStore>,
     research: crate::research::Research,
     data: crate::data::DataHub,
@@ -339,7 +337,6 @@ impl Core {
             calls,
             governor,
             store: Mutex::new(None),
-            catalog: Mutex::new(None),
             secrets,
             research: crate::research::Research::default(),
             data: crate::data::DataHub::default(),
@@ -444,7 +441,6 @@ impl Core {
 
     /// Drops the cached compiler catalog, so the next check sees newly synced fields.
     pub(crate) async fn forget_catalog(&self) {
-        *self.catalog.lock().await = None;
     }
 
     /// What this install is. `version` is the app's own (tauri.conf.json, the number the updater
@@ -504,7 +500,6 @@ impl Core {
         self.flush_calls().await;
         self.session.sign_out(forget).await?;
         *self.store.lock().await = None;
-        *self.catalog.lock().await = None;
         Ok(self.session.state())
     }
 
@@ -546,7 +541,6 @@ impl Core {
         self.os_notifications
             .store(on, std::sync::atomic::Ordering::Relaxed);
         *slot = Some((cap.user_id().to_string(), store.clone()));
-        *self.catalog.lock().await = None;
         Ok((cap, store))
     }
 
@@ -690,21 +684,12 @@ impl Core {
     /// The compiler's catalog, built once from the stored operators and fields (with data
     /// categories, and what BRAIN refused or said is required in this account's simulations), and
     /// built again once something new was learned from a failed simulation.
-    pub(crate) async fn compiler_catalog(&self, store: &Store) -> CmdResult<Option<Arc<MemoryCatalog>>> {
-        let learned = store.fx_learned_at()?;
-        let mut slot = self.catalog.lock().await;
-        if let Some((at, c)) = slot.as_ref()
-            && *at == learned
-        {
-            return Ok(Some(c.clone()));
-        }
-        let Some(cat) = pw_auto::catalog::compiler_catalog(store)? else {
-            return Ok(None);
-        };
-        let cat = Arc::new(cat);
-        // Learning from older failures may have changed it while it was built.
-        *slot = Some((store.fx_learned_at()?, cat.clone()));
-        Ok(Some(cat))
+    pub(crate) async fn compiler_catalog(&self, store: &Arc<Store>) -> CmdResult<Option<Arc<MemoryCatalog>>> {
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || store.cached_compiler_catalog(pw_auto::catalog::compiler_catalog))
+            .await
+            .map_err(|e| CommandError::new("internal", e.to_string()))?
+            .map_err(CommandError::from)
     }
 
     pub async fn fx_check(&self, args: &FxCheckArgs) -> CmdResult<FxReport> {

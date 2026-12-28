@@ -120,6 +120,7 @@ export const tauriApi: Api = {
   templateCampaign: (request) => invoke('template_campaign', { request }),
   syncAlphas: (full) => invoke('sync_alphas', { full }),
   alphas: (filter) => invoke('alphas_list', { filter }),
+  screenUnsubmitted: (filter) => invoke('screen_unsubmitted', { filter }),
   alphasMatching: (filter) => invoke('alphas_matching', { filter }),
   alphaIntegrity: (alphaId) => invoke('alpha_integrity', { alphaId }),
   alphaChecks: (alphaId) => invoke('alpha_checks', { alphaId }),

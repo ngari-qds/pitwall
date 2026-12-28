@@ -727,6 +727,10 @@ pub fn rung(rung_no: u32, inputs: &[Input], chosen: &Chosen<'_>, spec: &LadderSp
         ..Rung::default()
     };
     let mut seen: HashSet<String> = HashSet::new();
+    let mut checked_sources = HashSet::new();
+    let mut skipped: HashSet<(String, String)> = out.skipped.iter()
+        .map(|skip| (skip.operator.clone(), skip.input.clone())).collect();
+    let fields: std::collections::HashMap<_, _> = pool.fields.iter().map(|field| (field.id.as_str(), field)).collect();
     // (form order, item): every operator's first form before any second one.
     let mut items: Vec<(usize, RungItem)> = Vec::new();
     let ops_profiles = crate::profiles::op_profiles(pool.catalog.as_ref());
@@ -737,8 +741,8 @@ pub fn rung(rung_no: u32, inputs: &[Input], chosen: &Chosen<'_>, spec: &LadderSp
         .filter(|o| !pool.catalog.withheld.contains_key(&o.name))
         .map(|o| o.name.clone())
         .collect();
-    let skip = |out: &mut Rung, op: &str, input: &str, reason: String| {
-        if !out.skipped.iter().any(|s| s.operator == op && s.input == input) {
+    let mut skip = |out: &mut Rung, op: &str, input: &str, reason: String| {
+        if skipped.insert((op.into(), input.into())) {
             out.skipped.push(Skipped {
                 operator: op.to_string(),
                 input: input.to_string(),
@@ -751,7 +755,7 @@ pub fn rung(rung_no: u32, inputs: &[Input], chosen: &Chosen<'_>, spec: &LadderSp
         if text.is_empty() {
             continue;
         }
-        let field = pool.fields.iter().find(|f| f.id == text);
+        let field = fields.get(text).copied();
         let profile = field.and_then(|f| pool.profiles.get(&f.id));
         if let Some(f) = field
             && (f.kind.eq_ignore_ascii_case("GROUP")
@@ -967,6 +971,10 @@ pub fn rung(rung_no: u32, inputs: &[Input], chosen: &Chosen<'_>, spec: &LadderSp
                     made.truncate(1);
                 }
                 for (expr, window, how, order) in made {
+                    if !checked_sources.insert(expr.clone()) {
+                        skip(&mut out, &op.name, text, "the same expression as another operator's form".into());
+                        continue;
+                    }
                     // Made to suit the data, or left out with the reason.
                     let repaired = crate::profiles::repair(&expr, &ops_profiles, &pool.profiles);
                     if let Some(wrong) = repaired.wrong.first() {
@@ -1496,7 +1504,7 @@ pub fn manual_rung(store: &Store, req: &RungRequest) -> pw_store::Result<Rung> {
         delay: s.delay,
         universe: s.universe.clone(),
     };
-    let pool = crate::generator::load_pool(store, &scope)?;
+    let pool = crate::generator::load_pool_for(store, &scope, false)?;
     let inputs: Vec<Input> = if req.wrap.is_empty() {
         req.fields
             .iter()
@@ -1507,24 +1515,10 @@ pub fn manual_rung(store: &Store, req: &RungRequest) -> pw_store::Result<Rung> {
             .collect()
     } else {
         // A strongly negative result is wrapped as its negation.
-        let mut v = Vec::new();
-        for id in &req.wrap {
-            let Ok(t) = store.trial(id) else { continue };
-            if let Some(e) = store.expression_text(&t.expression_id)? {
-                let negative = t
-                    .alpha_id
-                    .as_ref()
-                    .and_then(|a| store.alpha(a).ok())
-                    .and_then(|a| a.in_sample)
-                    .and_then(|s| s.sharpe)
-                    .is_some_and(|s| s < 0.0);
-                v.push(Input {
-                    expression: if negative { negate(&e) } else { e },
-                    parent: Some(id.clone()),
-                });
-            }
-        }
-        v
+        store.ladder_parents(&req.wrap)?.into_iter().map(|(id, expression, negative)| Input {
+            expression: if negative { negate(&expression) } else { expression },
+            parent: Some(id),
+        }).collect()
     };
     let chosen = choose(store, pool.catalog.as_ref(), &req.spec, req.rung)?;
     let mut r = rung(req.rung, &inputs, &chosen, &req.spec, &pool);

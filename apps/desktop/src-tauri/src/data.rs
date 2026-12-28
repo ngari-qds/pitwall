@@ -320,21 +320,15 @@ impl Core {
     /// Queues a sync job (or returns the one already queued for it); the runner picks it up.
     pub async fn sync_queue(&self, job: SyncJob) -> CmdResult<String> {
         let (_, store) = self.gate().await?;
-        // Alphas are fetched by region (or all regions at once): your submitted ones, with daily
-        // PnL for the live ones. Unsubmitted alphas are not fetched; the ones Pitwall simulated
-        // are in your records already.
         let job = match job {
             SyncJob::Alphas(mut o) => {
-                if o.set != pw_sync::AlphaSet::Submitted {
-                    return Err(invalid(
-                        "unsubmitted alphas are no longer fetched (it takes many requests); the alphas Pitwall simulated are already in your records",
-                    ));
+                if o.set != pw_sync::AlphaSet::Submitted && o.filter.created_from.is_none() {
+                    return Err(invalid("Choose a start date for an unsubmitted-alpha scan."));
                 }
-                o.scope = pw_store::alphas::AlphaScope {
-                    region: o.scope.region.clone(),
-                    ..Default::default()
-                };
-                o.filter = pw_sync::AlphaFetchFilter::default();
+                if o.filter.created_from.zip(o.filter.created_before).is_some_and(|(from, until)| from >= until) {
+                    return Err(invalid("The start date must be before the end date."));
+                }
+                if o.set != pw_sync::AlphaSet::Submitted { o.skip_pnl = true; }
                 SyncJob::Alphas(o)
             }
             SyncJob::Pnl(mut p) => {

@@ -879,7 +879,8 @@ pub fn fill(store: &Store, catalog: &dyn Catalog, req: &FillRequest) -> Result<V
     let template = store.archetype(&req.template_id, None)?;
     let count = req.count.clamp(1, MAX_INSTANCES);
     let scope = scope_of(&req.settings);
-    let pool = generator::load_pool(store, &scope)?;
+    let with_record = matches!(&req.fill, Fill::Auto { strategy: DataStrategy::Untapped, .. });
+    let pool = generator::load_pool_for(store, &scope, with_record)?;
     let category_of: HashMap<String, Option<String>> = pool
         .fields
         .iter()
@@ -918,13 +919,13 @@ pub fn fill(store: &Store, catalog: &dyn Catalog, req: &FillRequest) -> Result<V
                 };
                 axes.push((s.name.clone(), vals));
             }
-            let total: usize = axes.iter().map(|(_, v)| v.len().max(1)).product();
+            let total = axes.iter().fold(1_usize, |total, (_, values)| total.saturating_mul(values.len()));
             let take = total.min(count);
             let mut seen = BTreeSet::new();
             let mut out = Vec::new();
             for k in 0..take {
                 // Spread the picks over every combination.
-                let mut index = if take == total { k } else { k * total / take };
+                let mut index = if take == total { k } else { (k as u128 * total as u128 / take as u128) as usize };
                 let mut bindings = BTreeMap::new();
                 for (name, vals) in &axes {
                     bindings.insert(name.clone(), vals[index % vals.len()].clone());
@@ -1056,7 +1057,10 @@ pub fn fill(store: &Store, catalog: &dyn Catalog, req: &FillRequest) -> Result<V
             None => None,
         })
         .collect();
-    drafts.dedup_by(|a, b| a.0 == b.0);
+    let mut unique = BTreeSet::new();
+    drafts.retain(|(expression, _)| unique.insert(
+        pw_fx::canonical(expression).map_or_else(|| expression.clone(), |canonical| canonical.hash),
+    ));
     drafts.truncate(count);
     if drafts.is_empty() {
         return Err(invalid(
@@ -1065,10 +1069,12 @@ pub fn fill(store: &Store, catalog: &dyn Catalog, req: &FillRequest) -> Result<V
     }
 
     let mut out = Vec::new();
+    let scoped = crate::catalog::ScopedCatalog::new(store, catalog, &req.settings)?;
+    let settings = race::settings_problems_for(store, &req.settings, SimulationKind::Regular)?;
     for (expression, bindings) in drafts {
-        let preflight = race::preflight(
+        let preflight = race::preflight_scoped(
             store,
-            catalog,
+            &scoped,
             &ManualRequest {
                 expression: expression.clone(),
                 settings: req.settings.clone(),
@@ -1078,6 +1084,7 @@ pub fn fill(store: &Store, catalog: &dyn Catalog, req: &FillRequest) -> Result<V
                 selection: None,
                 combo: None,
             },
+            settings.clone(),
         )?;
         let fields: Vec<String> = slots
             .iter()

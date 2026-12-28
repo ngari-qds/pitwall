@@ -814,7 +814,7 @@ impl Core {
         let step = ReviewStep::parse(step).ok_or_else(|| invalid("step is checks, self, prod or merged"))?;
         let (_, store) = self.gate().await?;
         self.governor().pace().await;
-        let fetched = race::fetch_step(self.session(), &store, alpha_id, step).await;
+        let fetched = race::fetch_step_with_wait(self.session(), &store, alpha_id, step, std::time::Duration::from_secs(4)).await;
         self.flush_calls().await;
         let ready = fetched.map_err(|e| match e {
             race::RaceError::Session(pw_session::SessionError::Brain(pw_brain::BrainError::RateLimited { .. })) =>
@@ -824,7 +824,7 @@ impl Core {
         if !ready {
             return Err(CommandError::new(
                 "pending",
-                "BRAIN is still computing this; try again in a minute",
+                "BRAIN is still computing this. Available checks have been saved. Refresh shortly.",
             ));
         }
         drop(store);

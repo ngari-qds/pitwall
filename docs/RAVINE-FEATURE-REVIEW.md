@@ -42,9 +42,10 @@ This review covers Ravine’s active pages, routes, research modules, persistent
 
 - **Job results** open from the selected Queue card. Completed results remain visible alongside waiting, held, stopped and failed rows. Ladder batches are grouped by their recorded settings, with a separate run and result view for each rung. Settled jobs can be selected and deleted in bulk.
 - **Catalog selection** provides field type filters and Underutilized checkboxes for datasets and fields using BRAIN's classification in each scope. Candidate generation can sample matching fields without showing the sampled IDs. Two-slot templates support independent catalog choices for both slots.
+- **Unsubmitted screening** in Alphas queues a paced BRAIN fetch with UTC creation dates and minimum Sharpe and fitness. Queue resumes from the last stored date window. The shortlist uses saved passing checks and dataset novelty within each market and delay, and opens each candidate in the existing alpha review.
 - **Research feedback** is saved with the account's experiment records and included in the evidence export. The experiment list can rank by recency, best IS Sharpe or a conservative confidence bound on completion rate. The completion score measures execution reliability.
 
-Open items include longitudinal recommendation ranking from simulation cost and out-of-sample evidence, live verification of the updated Osmosis allocation, and repeated SPC execution and replay under the current rules. Historical allocation replay needs the original point books and matching return series. Direct Community publishing and universe or test-period controls on the SuperAlpha component preview depend on capabilities that have yet to be verified on BRAIN.
+Alpha family scorecards rank scope-specific research by positive out-of-sample results per recorded attempt. USA D1 was dry-run against a local account snapshot, and live ChatGPT and Claude outputs passed structural SPC validation. A fresh competition replay of those drafts still needs BRAIN evidence. Historical allocation replay needs the original point books and matching return series. Direct Community publishing and universe or test-period controls on the SuperAlpha component preview depend on capabilities that have yet to be verified on BRAIN.
 
 ## Integration order
 

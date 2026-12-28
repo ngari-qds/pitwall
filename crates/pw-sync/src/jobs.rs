@@ -395,7 +395,11 @@ pub async fn run_sync_task(
                         s.checkpoint["alphaCursor"] = json!(c);
                         s.progress.done = c.found as u64;
                         s.progress.total = (!c.expected.is_empty()).then(|| c.expected.iter().sum());
-                        s.dirty = true;
+                        // Persist each completed date window so a pause or exit during the next
+                        // BRAIN request resumes after the last committed batch.
+                        s.dirty = store.heartbeat_task(
+                            &task.id, owner, LEASE_MS, Some(&s.progress), Some(&s.checkpoint),
+                        ).is_err();
                     }
                 };
                 let listed = task.checkpoint.get("alphasListed").and_then(Value::as_bool) == Some(true);

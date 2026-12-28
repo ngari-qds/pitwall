@@ -13,6 +13,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { signedUpdaterIdentity } from './updater-artifacts.mjs';
 
 const [repo, tag, version, platform, asset] = process.argv.slice(2);
 if (!repo || !tag || !version || !platform || !asset) {
@@ -35,32 +36,34 @@ try {
   rmSync(dir, { recursive: true, force: true });
 }
 
-/** What a minisign signature says it signed: { file, version } from its trusted comment. */
-function signed(sig) {
-  let text = '';
-  try {
-    text = Buffer.from(sig, 'base64').toString('utf8');
-  } catch {
-    return {};
-  }
-  const line = text.split('\n').find((l) => l.startsWith('trusted comment:')) ?? '';
-  const field = (k) => (line.match(new RegExp(`${k}:([^\\t]+)`)) ?? [])[1]?.trim();
-  return { file: field('file'), version: field('version') };
-}
-
 const problems = [];
 const ok = [];
+const suffixes = {
+  appimage: /\.AppImage(?:\.tar\.gz)?$/,
+  deb: /\.deb$/,
+  rpm: /\.rpm$/,
+  nsis: /-setup\.exe$|\.nsis\.zip$/,
+  msi: /\.msi(?:\.zip)?$/,
+  app: /\.app\.tar\.gz$/,
+};
+const signedNames = {
+  'Pitwall-macos-arm.app.tar.gz': 'Pitwall.app.tar.gz',
+  'Pitwall-macos-intel.app.tar.gz': 'Pitwall.app.tar.gz',
+};
 if (manifest.version !== version) problems.push(`latest.json says version ${manifest.version}, this publish is ${version}`);
 const platforms = manifest.platforms ?? {};
 if (!platforms[platform]) problems.push(`latest.json has no ${platform} entry`);
 for (const [plat, entry] of Object.entries(platforms)) {
   const file = decodeURIComponent(String(entry.url ?? '').split('/').pop() ?? '');
   const onTag = String(entry.url ?? '').includes(`/releases/download/${tag}/`);
-  const s = signed(String(entry.signature ?? ''));
+  const s = signedUpdaterIdentity(String(entry.signature ?? ''));
   const why = [];
   if (!onTag) why.push(`its url is not on ${tag}: ${entry.url}`);
   if (!assets.includes(file)) why.push(`${file} is not attached to ${tag}`);
-  if (s.file !== file) why.push(`its signature is for ${s.file ?? 'an unreadable file'}, not ${file}`);
+  const signedName = signedNames[file] ?? file;
+  if (s.file !== signedName) why.push(`its signature names ${s.file ?? 'an unreadable file'}, expected ${signedName}`);
+  const installer = plat.split('-')[2];
+  if (suffixes[installer] && !suffixes[installer].test(file)) why.push(`its file does not match installer type ${installer}`);
   if (s.version !== manifest.version) why.push(`its signature is for version ${s.version ?? '?'}, not ${manifest.version}`);
   if (plat === platform && file !== asset) why.push(`it points at ${file}, this publish uploaded ${asset}`);
   if (why.length) problems.push(`${plat}: ${why.join('; ')}`);

@@ -22,7 +22,7 @@ export function ResearchRoadmap({ onClose, onNavigate }: { onClose: () => void; 
   const step = steps[index];
   const workspace = SCREENS.find((screen) => screen.id === step.screen)!;
 
-  return <Drawer open wide title="Pitwall roadmap" onClose={onClose} footer={
+  return <Drawer open  title="Pitwall roadmap" onClose={onClose} footer={
     <div className="flex flex-wrap items-center gap-2">
       <Button variant="ghost" size="sm" onClick={onClose}>Skip guide</Button>
       <span className="flex-1" />

@@ -254,7 +254,7 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
       </div>
       {underutilizedDatasets && datasets && !datasets.some((row) => row.underutilized != null) ? <p className="text-xs text-gold-ink">Sync this scope’s datasets in Data to load BRAIN’s Underutilized labels.</p> : null}
       {underutilizedFields && fields?.length && !fields.some((row) => row.underutilized != null) ? <p className="text-xs text-gold-ink">Refresh the dataset’s fields to load labels for this exact scope.</p> : null}
-      <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="grid min-w-0 gap-2">
         <div className="flex min-w-0 gap-1">
           <select aria-label="Dataset" className="ah-focus-ring h-8 min-w-0 flex-1 border border-border bg-s1 px-2 text-xs text-hi" value={selectedDataset} onChange={(e) => { setDataset(e.target.value); setFieldPage(0); }} disabled={!datasets?.length}>
             <option value="">{eligibleDatasets.length ? `Matching datasets (${eligibleDatasets.length})` : 'No matching datasets'}</option>
@@ -264,8 +264,8 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
         </div>
-        <div className="flex min-w-0 gap-2">
-          <Input className="h-8 min-w-0 flex-1 text-xs" placeholder="Search fields" value={query} onChange={(e) => { setQuery(e.target.value); setFieldPage(0); }} aria-label="Search fields" />
+        <div className="flex min-w-0 flex-wrap gap-2">
+          <Input className="h-8 min-w-0 flex-1 basis-40 text-xs" placeholder="Search fields" value={query} onChange={(e) => { setQuery(e.target.value); setFieldPage(0); }} aria-label="Search fields" />
           {kinds.length > 1 ? <select aria-label="Field type" value={kindFilter} onChange={(e) => { setKindFilter(e.target.value); setFieldPage(0); }} className="h-8 rounded border border-border bg-s1 px-1 text-xs">
             <option value="">All types</option>
             {kinds.map((kind) => <option key={kind} value={kind}>{kind === 'MATRIX' ? 'Matrix' : kind === 'VECTOR' ? 'Vector' : 'Group'}</option>)}
@@ -279,7 +279,7 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
             </Button>
           ) : null}
           {allowSample ? (
-            <span className="flex shrink-0 items-center gap-1" title={`Pick this many eligible fields at random (${typedMatches.length} eligible here)`}>
+            <span className="inline-flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1" title={`Pick this many eligible fields at random (${typedMatches.length} eligible here)`}>
               <Button size="sm" variant="outline" className="h-8 shrink-0 px-2 text-xs" disabled={!typedMatches.some((f) => !manualFields.includes(f.id)) || manualFields.length >= MAX_FIELDS} onClick={() => {
                 const pool = [...new Set(typedMatches.map((f) => f.id).filter((id) => !manualFields.includes(id)))];
                 const n = Math.max(1, Math.min(Number(sampleN) || 10, MAX_FIELDS - manualFields.length, pool.length));
@@ -291,7 +291,7 @@ export function MatrixFieldPicker({ scope, value, onChange, kinds = ['MATRIX', '
                 setSampledIds(next);
                 onChange([...manualFields, ...next]);
               }}>Sample</Button>
-              <Input className="h-8 w-14 text-xs" type="number" min={1} max={unbounded ? undefined : MAX_FIELDS} value={sampleN} onChange={(e) => setSampleN(e.target.value.replace(/[^0-9]/g, ''))} aria-label="How many fields to sample" />
+              <Input className="h-8 !w-16 min-w-0 max-w-full shrink-0 text-xs" type="number" min={1} max={unbounded ? undefined : MAX_FIELDS} value={sampleN} onChange={(e) => setSampleN(e.target.value.replace(/[^0-9]/g, ''))} aria-label="How many fields to sample" />
             </span>
           ) : null}
         </div>

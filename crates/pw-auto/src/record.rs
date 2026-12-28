@@ -259,6 +259,8 @@ pub fn record(store: &Store, req: &RecordRequest) -> pw_store::Result<Record> {
     let limited = alphas.len() == LIMIT as usize && !store.alphas(&AlphaFilter {
         offset: Some(LIMIT), limit: Some(1), ..filter
     })?.is_empty();
+    let ids: Vec<_> = alphas.iter().map(|alpha| alpha.alpha_id.as_str()).collect();
+    let mut facts = store.record_settings(&ids)?;
     // Each market's fields, loaded once.
     let mut fields: HashMap<ScopeKey, (HashMap<String, PoolField>, BTreeSet<String>)> = HashMap::new();
     let mut markets: BTreeMap<(String, String, u8, String), Vec<Row>> = BTreeMap::new();
@@ -276,11 +278,7 @@ pub fn record(store: &Store, req: &RecordRequest) -> pw_store::Result<Record> {
             left_out += 1;
             continue;
         };
-        let Ok(alpha) = store.alpha(&row.alpha_id) else {
-            left_out += 1;
-            continue;
-        };
-        let Some(s) = alpha.settings.as_ref() else {
+        let Some((s, os)) = facts.remove(&row.alpha_id) else {
             left_out += 1;
             continue;
         };
@@ -316,7 +314,6 @@ pub fn record(store: &Store, req: &RecordRequest) -> pw_store::Result<Record> {
             .filter_map(|f| known.get(f))
             .filter(|f| !f.kind.eq_ignore_ascii_case("GROUP"))
             .collect();
-        let os = store.alpha_metric(&row.alpha_id, "os")?.and_then(|m| m.sharpe);
         let mut keys: Vec<(&'static str, String)> = vec![
             ("neutralization", s.neutralization.to_ascii_uppercase()),
             ("decay", decay_band(s.decay)),

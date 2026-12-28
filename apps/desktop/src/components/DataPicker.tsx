@@ -209,6 +209,7 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
   const latest = useRef({ key, value, onChange });
   const pendingSamples = useRef(new Map<string, symbol>());
   const sampledByDataset = useRef(new Map<string, string[]>());
+  const loadedByDataset = useRef(new Map<string, ScopeField[]>());
   latest.current = { key, value, onChange };
 
   useEffect(() => {
@@ -217,6 +218,7 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
     setFields(null);
     setDatasetPage(0);
     setFieldPage(0);
+    loadedByDataset.current.clear();
     if (!scope) return;
     api.scopeDatasets(scope).then((rows) => { if (current) setDatasets(rows); }, () => { if (current) setDatasets([]); });
     return () => { current = false; pendingSamples.current.clear(); sampledByDataset.current.clear(); };
@@ -225,7 +227,10 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
   const shownDatasets = useMemo(() => (datasets ?? []).filter((d) =>
     (!value.rules?.underutilizedDatasets || d.underutilized === true) &&
     (!value.categories.length || value.categories.includes(d.category ?? 'other'))), [datasets, value.categories, value.rules?.underutilizedDatasets]);
-  const fieldSource = shownDatasets.filter((d) => !value.datasets.length || value.datasets.includes(d.id)).map((d) => d.id);
+  const fieldSource = useMemo(() => {
+    const chosen = new Set(value.datasets);
+    return shownDatasets.filter((d) => !chosen.size || chosen.has(d.id)).map((d) => d.id);
+  }, [shownDatasets, value.datasets]);
   const fieldKey = fieldSource.join(',');
   useEffect(() => {
     if (!scope || !datasets) return;
@@ -235,7 +240,20 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
     }
     let current = true;
     setFieldPage(0);
-    api.scopeFields(scope, fieldSource).then((rows) => { if (current) setFields(rows); }, () => { if (current) setFields([]); });
+    const missing = fieldSource.filter((id) => !loadedByDataset.current.has(id));
+    const show = () => setFields(fieldSource.flatMap((id) => loadedByDataset.current.get(id) ?? []));
+    if (!missing.length) {
+      show();
+      return;
+    }
+    api.scopeFields(scope, missing).then((rows) => {
+      if (latest.current.key !== key) return;
+      for (const id of missing) loadedByDataset.current.set(id, []);
+      for (const field of rows) {
+        if (field.datasetId != null) loadedByDataset.current.get(field.datasetId)?.push(field);
+      }
+      if (current) show();
+    }, () => { if (current) show(); });
     return () => { current = false; };
   }, [key, fieldKey, datasets]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -248,7 +266,7 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
     };
     if (previous.datasets.includes(id)) {
       pendingSamples.current.delete(id);
-      const mine = new Set([...(sampledByDataset.current.get(id) ?? []), ...(fields ?? []).filter((f) => f.datasetId === id).map((f) => f.id)]);
+      const mine = new Set([...(sampledByDataset.current.get(id) ?? []), ...(loadedByDataset.current.get(id) ?? []).map((f) => f.id)]);
       sampledByDataset.current.delete(id);
       const keep = previous.datasets.filter((x) => x !== id);
       commit({ ...previous, datasets: keep, fields: keep.length ? previous.fields.filter((f) => !mine.has(f)) : [] });
@@ -261,10 +279,10 @@ export function DataPicker({ scope, value, onChange }: { scope: CatalogScope | n
     const request = Symbol(id);
     pendingSamples.current.set(id, request);
     try {
-      const loaded = (fields ?? []).filter((field) => field.datasetId === id);
-      const own = loaded.length ? loaded : await api.scopeFields(scope, [id]);
+      const own = loadedByDataset.current.get(id) ?? await api.scopeFields(scope, [id]);
       const next = latest.current;
       if (pendingSamples.current.get(id) !== request || next.key !== key || !next.value.datasets.includes(id)) return;
+      loadedByDataset.current.set(id, own);
       const eligible = own.filter((field) => rulesAllow(next.value.rules ?? NO_RULES, field));
       const sample = sampleFields(eligible, perDataset);
       sampledByDataset.current.set(id, sample);

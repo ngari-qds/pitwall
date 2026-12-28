@@ -17,6 +17,15 @@ pub fn compiler_catalog(store: &Store) -> pw_store::Result<Option<MemoryCatalog>
     for o in &ops {
         let scopes: Vec<Scope> = o.scopes.iter().filter_map(|s| Scope::from_brain(s)).collect();
         let definition = o.definition.clone().unwrap_or_else(|| format!("{}()", o.name));
+        // BRAIN's catalog leaves K out of the signature, but documents the lookback in its
+        // description and accepts the second argument in saved, active SuperAlphas.
+        let definition = if definition == "self_corr(input)"
+            && o.description.as_deref().is_some_and(|text| text.contains("lookback"))
+        {
+            "self_corr(input, lookback)".into()
+        } else {
+            definition
+        };
         cat.add_named_operator(&o.name, &definition, &scopes, o.category.as_deref());
     }
     for (id, kind, dataset) in fields {

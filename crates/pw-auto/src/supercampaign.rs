@@ -191,7 +191,7 @@ fn band(rng: &mut Rng, attribute: &str, xs: &[f64], fallback: &[f64], whole: boo
     }
 }
 
-fn squash(s: &str) -> String {
+pub fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -256,9 +256,16 @@ pub fn targeted_selections(
     };
     let owner = if own { "own" } else { "!own" };
     let filters = ["", " && turnover < 0.45", " && self_correlation < 0.65", " && turnover < 0.3",
-        " && prod_correlation < 0.65", " && operator_count <= 10", " && dataset_count >= 2"];
+        " && prod_correlation < 0.65", " && operator_count <= 10", " && dataset_count >= 2",
+        " && long_count >= 100 && short_count >= 100", " && datafield_count <= 4",
+        " && self_correlation < 0.7 && prod_correlation < 0.7", " && turnover < 0.5 && dataset_count >= 2",
+        " && long_count >= 40 && short_count >= 40 && turnover < 0.35"];
     let scores = ["1 - self_correlation", "(1 - self_correlation) / (1 + turnover)",
-        "1 - prod_correlation", "(1 - self_correlation) * (1 - prod_correlation)"];
+        "1 - prod_correlation", "(1 - self_correlation) * (1 - prod_correlation)",
+        "(2 - self_correlation - prod_correlation) / (1 + turnover)",
+        "(1 - prod_correlation) / (1 + operator_count)",
+        "(1 - self_correlation) * dataset_count / (1 + datafield_count)",
+        "(2 - self_correlation - prod_correlation) * (1 + dataset_count) / (1 + operator_count)"];
     let variants = filters.len() * scores.len();
     let start = seed.rem_euclid(variants as i64) as usize;
     (0..variants).filter_map(|index| {
@@ -518,14 +525,15 @@ pub fn fresh_options_with(
     let own = s.own.unwrap_or(true);
     let (used_selections, used_combos) = used_parts(store)?;
     let mut rng = Rng::for_wave(seed, wave, "super-fresh");
-    let catalog = crate::catalog::compiler_catalog(store)?.filter(|c| !c.operators.is_empty());
+    let catalog = store.cached_compiler_catalog(crate::catalog::compiler_catalog)?
+        .filter(|c| !c.operators.is_empty());
     let compiles = |text: &str, scope: pw_fx::Scope| -> bool {
         let options = pw_fx::CheckOptions {
             scope,
             ..pw_fx::CheckOptions::default()
         };
         match &catalog {
-            Some(c) => pw_fx::check(text, c, &options).is_simulatable(),
+            Some(c) => pw_fx::check(text, c.as_ref(), &options).is_simulatable(),
             None => pw_fx::check(text, &pw_fx::NoCatalog, &options).is_simulatable(),
         }
     };
@@ -832,7 +840,7 @@ mod tests {
             ..Default::default()
         }).is_simulatable();
         let got = targeted_selections(false, ComponentPool::Both, 0, 40, &HashSet::new(), &check);
-        assert_eq!(got.len(), 28);
+        assert_eq!(got.len(), 40);
         assert_eq!(got.iter().collect::<HashSet<_>>().len(), got.len());
         assert!(got.iter().all(|s| s.starts_with("(!own &&") && s.contains("ATOM") && s.contains("POWER_POOL")));
         let own = targeted_selections(true, ComponentPool::Atom, 0, 10, &HashSet::new(), &check);

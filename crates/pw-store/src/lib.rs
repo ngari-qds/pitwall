@@ -87,6 +87,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0025_osmosis_review.sql"),
     include_str!("../migrations/0026_spc_runs.sql"),
     include_str!("../migrations/0027_catalog_underutilized.sql"),
+    include_str!("../migrations/0028_generated_drafts.sql"),
+    include_str!("../migrations/0029_screening_index.sql"),
 ];
 
 /// A migration starting with this line runs with foreign-key enforcement off (needed to rebuild a
@@ -165,6 +167,7 @@ pub struct Store {
     /// second connection would be another database), where reads use the writer.
     readers: Vec<Mutex<Connection>>,
     next_reader: std::sync::atomic::AtomicUsize,
+    compiler_catalog: Mutex<Option<(String, std::sync::Arc<pw_fx::MemoryCatalog>)>>,
 }
 
 /// Read-only connections for a database file.
@@ -221,6 +224,7 @@ impl Store {
             conn: Mutex::new(conn),
             readers: Vec::new(),
             next_reader: std::sync::atomic::AtomicUsize::new(0),
+            compiler_catalog: Mutex::new(None),
         })
     }
 
@@ -263,6 +267,22 @@ impl Store {
             .pragma_query_value(None, "user_version", |r| r.get(0))?)
     }
 
+    pub fn cached_compiler_catalog(
+        &self,
+        build: impl FnOnce(&Self) -> Result<Option<pw_fx::MemoryCatalog>>,
+    ) -> Result<Option<std::sync::Arc<pw_fx::MemoryCatalog>>> {
+        let mut cached = self.compiler_catalog.lock().unwrap_or_else(PoisonError::into_inner);
+        let revision = self.fx_learned_at()?;
+        if let Some((at, catalog)) = cached.as_ref()
+            && *at == revision
+        {
+            return Ok(Some(catalog.clone()));
+        }
+        let rebuilt = build(self)?.map(std::sync::Arc::new);
+        *cached = rebuilt.as_ref().map(|catalog| (revision, catalog.clone()));
+        Ok(rebuilt)
+    }
+
     /// Reads a value from the `meta` table.
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         use rusqlite::OptionalExtension;
@@ -279,6 +299,39 @@ impl Store {
             [key, value],
         )?;
         Ok(())
+    }
+
+    /// Record independent draft identities together. Another generation may have claimed one
+    /// while this batch was being checked.
+    pub fn claim_drafts(&self, drafts: &[(&str, &str)]) -> Result<bool> {
+        self.tx(|tx| {
+            let mut seen = tx.prepare_cached("SELECT 1 FROM generated_draft WHERE kind = ?1 AND identity = ?2")?;
+            let mut insert = tx.prepare_cached("INSERT INTO generated_draft (kind, identity) VALUES (?1, ?2)")?;
+            for &(kind, identity) in drafts {
+                if seen.exists([kind, identity])? {
+                    return Ok(false);
+                }
+            }
+            for &(kind, identity) in drafts {
+                insert.execute([kind, identity])?;
+            }
+            Ok(true)
+        })
+    }
+
+    pub fn draft_identities(&self, kind: &str) -> Result<Vec<String>> {
+        let db = self.read();
+        let mut select = db.prepare_cached("SELECT identity FROM generated_draft WHERE kind = ?1")?;
+        Ok(select.query_map([kind], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn claim_draft_batch(&self, kind: &str, identities: &[String]) -> Result<Vec<bool>> {
+        self.tx(|tx| {
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO generated_draft (kind, identity) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+            )?;
+            identities.iter().map(|identity| Ok(insert.execute([kind, identity])? > 0)).collect()
+        })
     }
 
     /// Checks the database file for corruption. Returns SQLite's findings; empty means healthy.
@@ -380,6 +433,7 @@ mod tests {
             conn: Mutex::new(conn),
             readers: Vec::new(),
             next_reader: std::sync::atomic::AtomicUsize::new(0),
+            compiler_catalog: Mutex::new(None),
         };
         assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         let conn = store.conn();
