@@ -114,10 +114,11 @@ impl Core {
             );
         }
         if let Ok(result) = &out {
-            if let Some(error) = &result.ai_error {
-                self.notify("ai", "Invent used the rules", error);
-            } else if result.ai_ideas > 0 {
-                self.notify("ai", "Invent research ready", format!("{} AI ideas are ready in Workbench → Invent.", result.ai_ideas));
+            if req.ai && !result.ideas.is_empty() {
+                self.notify("ai", "Invent research ready", format!(
+                    "{} validated ideas · {} from AI · {} from rules. Open Workbench → Invent.",
+                    result.ideas.len(), result.ai_ideas, result.ideas.len() - result.ai_ideas,
+                ));
             }
         }
         self.flush_calls().await;

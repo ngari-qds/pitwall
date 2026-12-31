@@ -79,9 +79,10 @@ impl Core {
                     .diagnostics
                     .iter()
                     .find(|d| d.severity == pw_fx::Severity::Error)
-                    .map(|d| d.message.clone());
+                    .map(|d| d.message.clone())
+                    .or_else(|| superalpha::scope_problem(&expression, pw_fx::Scope::Selection, &r));
                 ExpandedSelection {
-                    ok: r.is_simulatable(),
+                    ok: r.is_simulatable() && error.is_none(),
                     expression,
                     error,
                 }
@@ -123,10 +124,10 @@ impl Core {
                 let catalog = prepared
                     .filter(|catalog| !catalog.operators.is_empty())
                     .ok_or_else(|| pw_store::StoreError::Invalid("Sync the BRAIN operator catalog before generating.".into()))?;
-                let compiles = |text: &str, scope: pw_fx::Scope| pw_fx::check(text, catalog.as_ref(), &pw_fx::CheckOptions {
-                    scope,
-                    ..Default::default()
-                }).is_simulatable();
+                let compiles = |text: &str, scope: pw_fx::Scope| {
+                    let report = pw_fx::check(text, catalog.as_ref(), &pw_fx::CheckOptions { scope, ..Default::default() });
+                    report.is_simulatable() && superalpha::scope_problem(text, scope, &report).is_none()
+                };
                 use pw_auto::supercampaign::squash;
                 let (mut used_selections, mut used_combos) = pw_auto::supercampaign::used_parts(&store)?;
                 used_selections.extend(store.draft_identities("super-selection")?);

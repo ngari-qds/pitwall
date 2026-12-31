@@ -789,6 +789,10 @@ async fn templates_and_ai_switched_off_are_not_used_to_invent() {
         .await
         .unwrap();
     assert_eq!(crew.0.lock().unwrap().len(), 1, "not asked again");
+    let large = pw_auto::invent::InventRequest { count: 100, seed: 49, ..req(false, true) };
+    let filled = pw_auto::invent::invent_with_crew(&store, &catalog, &crew, "Engineer · test", &large).await.unwrap();
+    assert_eq!(filled.ideas.len(), 100, "{:?}", filled.notes);
+    assert!(filled.ideas.iter().all(|idea| idea.preflight.simulatable));
 }
 
 /// "Pitwall chooses" with data you picked: one dataset for a template that wants two, fields picked

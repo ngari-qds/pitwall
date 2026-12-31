@@ -1,8 +1,8 @@
 //! What a SuperAlpha campaign tries (roadmap L8): selections × combos as candidates the engine
 //! queues one at a time. When the spec names none, each wave writes new ones, never one an
 //! earlier SuperAlpha used: selections from the properties BRAIN lets them test (and the data
-//! categories of your live alphas), combos from the alphas' own statistics. A self campaign keeps
-//! every selection to your own alphas (`own && …`); a non-self one has no `own` condition.
+//! documented properties), combos from component statistics. Explicit ownership gates preserve
+//! the selection score and let BRAIN choose the eligible components at simulation time.
 //! Each selection is counted by BRAIN before it is simulated (no simulation spent); one picking
 //! fewer alphas than the minimum is rejected without a simulation.
 
@@ -109,62 +109,6 @@ pub struct Profile {
     pub dates: Vec<String>,
 }
 
-/// Your regular alphas' spread in the campaign's region.
-pub fn profile(store: &Store, spec: &CampaignSpec) -> pw_store::Result<Profile> {
-    let rows = store.alphas(&pw_store::alphas::AlphaFilter {
-        kind: Some("REGULAR".into()),
-        region: Some(spec.scope.region.clone()),
-        limit: Some(5_000),
-        ..pw_store::alphas::AlphaFilter::default()
-    })?;
-    let mut p = Profile::default();
-    let count = |list: &mut Vec<String>, v: &Option<String>| {
-        if let Some(v) = v.as_ref().filter(|v| !v.is_empty()) {
-            list.push(v.clone());
-        }
-    };
-    let (mut neut, mut univ, mut colors) = (Vec::new(), Vec::new(), Vec::new());
-    for r in &rows {
-        if let Some(is) = &r.is {
-            p.turnover.extend(is.turnover);
-            p.long_count.extend(is.long_count);
-            p.short_count.extend(is.short_count);
-        }
-        if let Some(n) = r.operator_count {
-            p.operator_count.push(n as f64);
-        }
-        count(&mut neut, &r.neutralization);
-        count(&mut univ, &r.universe);
-        count(&mut colors, &r.color);
-        if let Some(d) = r.date_submitted.as_deref().and_then(|d| d.get(..10)) {
-            p.dates.push(d.to_string());
-        }
-    }
-    for v in [
-        &mut p.turnover,
-        &mut p.long_count,
-        &mut p.short_count,
-        &mut p.operator_count,
-    ] {
-        v.retain(|x| x.is_finite());
-        v.sort_by(f64::total_cmp);
-    }
-    p.dates.sort();
-    let most_used = |v: Vec<String>| {
-        let mut m: std::collections::BTreeMap<String, usize> = Default::default();
-        for x in v {
-            *m.entry(x.to_ascii_uppercase()).or_default() += 1;
-        }
-        let mut out: Vec<(String, usize)> = m.into_iter().collect();
-        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        out.into_iter().map(|(k, _)| k).collect::<Vec<_>>()
-    };
-    p.neutralizations = most_used(neut);
-    p.universes = most_used(univ);
-    p.colors = most_used(colors);
-    Ok(p)
-}
-
 /// The value at quantile `q` of a sorted list.
 fn quantile(xs: &[f64], q: f64) -> f64 {
     xs[((q.clamp(0.0, 1.0) * (xs.len() - 1) as f64).round() as usize).min(xs.len() - 1)]
@@ -202,19 +146,43 @@ pub fn mentions_own(selection: &str) -> bool {
         .any(|part| part.trim().trim_matches(|c| c == '(' || c == ')') == "own")
 }
 
-/// A selection made self (`own && …`) or non-self (no `own`); `None` when nothing is left.
+/// Apply an ownership gate without converting a ranking score into a boolean.
 pub fn with_own(selection: &str, own: bool) -> Option<String> {
-    let parts: Vec<&str> = selection
-        .split("&&")
-        .map(str::trim)
-        .filter(|p| !p.is_empty() && *p != "own")
-        .collect();
-    match (own, parts.is_empty()) {
-        (true, true) => Some("own".into()),
-        (true, false) => Some(format!("own && {}", parts.join(" && "))),
-        (false, true) => None,
-        (false, false) => Some(parts.join(" && ")),
+    use pw_fx::ast::{BinOp, Expr, ExprKind, StmtKind, UnaryOp};
+    fn gate(expr: &Expr) -> Option<bool> {
+        match &expr.kind {
+            ExprKind::Ident(name) if name == "own" => Some(true),
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                expr,
+            } if matches!(&expr.kind, ExprKind::Ident(name) if name == "own") => Some(false),
+            ExprKind::Binary {
+                op: BinOp::And | BinOp::Mul,
+                lhs,
+                rhs,
+            } => gate(lhs).or_else(|| gate(rhs)),
+            ExprKind::Ternary { cond, otherwise, .. }
+                if matches!(&otherwise.kind, ExprKind::Ident(name) if name == "nan") => gate(cond),
+            _ => None,
+        }
     }
+    let selection = selection.trim();
+    if selection.is_empty() {
+        return own.then(|| "own".into());
+    }
+    let parsed = pw_fx::parse(selection);
+    let StmtKind::Expr(last) = &parsed.program.stmts.last()?.kind else {
+        return None;
+    };
+    if let Some(current) = gate(last) {
+        if current == own && matches!(&last.kind, ExprKind::Ternary { .. }) {
+            return Some(selection.into());
+        }
+        if current != own { return None; }
+    }
+    crate::judge::with_last(selection, |last| {
+        Some(format!("{} ? ({last}) : nan", if own { "own" } else { "!own" }))
+    })
 }
 
 /// Selections and combos earlier SuperAlphas used (any campaign, the Workbench, the lab): a new
@@ -255,26 +223,42 @@ pub fn targeted_selections(
         ComponentPool::Both => format!("({atom} || {power})"),
     };
     let owner = if own { "own" } else { "!own" };
-    let filters = ["", " && turnover < 0.45", " && self_correlation < 0.65", " && turnover < 0.3",
-        " && prod_correlation < 0.65", " && operator_count <= 10", " && dataset_count >= 2",
-        " && long_count >= 100 && short_count >= 100", " && datafield_count <= 4",
-        " && self_correlation < 0.7 && prod_correlation < 0.7", " && turnover < 0.5 && dataset_count >= 2",
-        " && long_count >= 40 && short_count >= 40 && turnover < 0.35"];
-    let scores = ["1 - self_correlation", "(1 - self_correlation) / (1 + turnover)",
-        "1 - prod_correlation", "(1 - self_correlation) * (1 - prod_correlation)",
+    let filters = [
+        "",
+        " && turnover < 0.45",
+        " && self_correlation < 0.65",
+        " && turnover < 0.3",
+        " && prod_correlation < 0.65",
+        " && operator_count <= 10",
+        " && dataset_count >= 2",
+        " && long_count >= 100 && short_count >= 100",
+        " && datafield_count <= 4",
+        " && self_correlation < 0.7 && prod_correlation < 0.7",
+        " && turnover < 0.5 && dataset_count >= 2",
+        " && long_count >= 40 && short_count >= 40 && turnover < 0.35",
+    ];
+    let scores = [
+        "1 - self_correlation",
+        "(1 - self_correlation) / (1 + turnover)",
+        "1 - prod_correlation",
+        "(1 - self_correlation) * (1 - prod_correlation)",
         "(2 - self_correlation - prod_correlation) / (1 + turnover)",
         "(1 - prod_correlation) / (1 + operator_count)",
         "(1 - self_correlation) * dataset_count / (1 + datafield_count)",
-        "(2 - self_correlation - prod_correlation) * (1 + dataset_count) / (1 + operator_count)"];
+        "(2 - self_correlation - prod_correlation) * (1 + dataset_count) / (1 + operator_count)",
+    ];
     let variants = filters.len() * scores.len();
     let start = seed.rem_euclid(variants as i64) as usize;
-    (0..variants).filter_map(|index| {
-        let i = (start + index) % variants;
-        let filter = filters[i % filters.len()];
-        let score = scores[(i % filters.len() + i / filters.len()) % scores.len()];
-        let text = format!("({owner} && {class}{filter}) * ({score})");
-        (!used.contains(&squash(&text)) && check(&text)).then_some(text)
-    }).take(count).collect()
+    (0..variants)
+        .filter_map(|index| {
+            let i = (start + index) % variants;
+            let filter = filters[i % filters.len()];
+            let score = scores[(i % filters.len() + i / filters.len()) % scores.len()];
+            let text = format!("({owner} && {class}{filter}) ? ({score}) : nan");
+            (!used.contains(&squash(&text)) && check(&text)).then_some(text)
+        })
+        .take(count)
+        .collect()
 }
 
 /// A condition on one property, with a value drawn from where your alphas are (or a sensible
@@ -416,30 +400,6 @@ fn arm_of(selection: &str, combo_kind: &str) -> String {
     format!("super|{what}|{combo_kind}")
 }
 
-/// Your best unsubmitted SuperAlphas in the region (by in-sample Sharpe), self or non-self as
-/// chosen: their selections and combos are learned from by moving their numbers.
-fn best_unsubmitted(
-    store: &Store,
-    spec: &CampaignSpec,
-    own: bool,
-) -> pw_store::Result<Vec<(String, String)>> {
-    let rows = store.alphas(&pw_store::alphas::AlphaFilter {
-        kind: Some("SUPER".into()),
-        region: Some(spec.scope.region.clone()),
-        order: pw_store::alphas::AlphaOrder::SharpeDesc,
-        limit: Some(200),
-        ..pw_store::alphas::AlphaFilter::default()
-    })?;
-    Ok(rows
-        .into_iter()
-        .filter(|r| r.date_submitted.is_none())
-        .filter(|r| r.is.as_ref().and_then(|m| m.sharpe).is_some_and(|x| x > 0.0))
-        .filter_map(|r| Some((r.selection?, r.combo?)))
-        .filter(|(sel, _)| !sel.trim().is_empty() && mentions_own(sel) == own)
-        .take(3)
-        .collect())
-}
-
 /// `text` with every number outside quotes moved by one of the factors (whole numbers stay
 /// whole, windows stay at least 1); `None` when nothing moved.
 pub fn moved(text: &str, rng: &mut Rng) -> Option<String> {
@@ -493,9 +453,8 @@ pub fn moved(text: &str, rng: &mut Rng) -> Option<String> {
 /// Selections × combos for one wave. Selections and combos you wrote into the spec are used as
 /// given (made self or non-self as chosen); otherwise new ones are written, never one an earlier
 /// SuperAlpha used (by skeleton: the same fields and operators with other numbers is the same
-/// idea): selections from BRAIN's selection fields, least used first, with bands placed where your
-/// alphas are, each a filter times a score so BRAIN ranks what passes; a few learned from your best
-/// unsubmitted SuperAlphas by moving their numbers; combos from the ingredient grammar
+/// idea): selections from BRAIN's documented fields and fixed research bands, with a score for
+/// ranking candidates. Combos come from the ingredient grammar
 /// ([`crate::combos`]), each checked against the account's operators in the combo scope.
 pub fn fresh_options(
     store: &Store,
@@ -525,17 +484,19 @@ pub fn fresh_options_with(
     let own = s.own.unwrap_or(true);
     let (used_selections, used_combos) = used_parts(store)?;
     let mut rng = Rng::for_wave(seed, wave, "super-fresh");
-    let catalog = store.cached_compiler_catalog(crate::catalog::compiler_catalog)?
+    let catalog = store
+        .cached_compiler_catalog(crate::catalog::compiler_catalog)?
         .filter(|c| !c.operators.is_empty());
     let compiles = |text: &str, scope: pw_fx::Scope| -> bool {
         let options = pw_fx::CheckOptions {
             scope,
             ..pw_fx::CheckOptions::default()
         };
-        match &catalog {
-            Some(c) => pw_fx::check(text, c.as_ref(), &options).is_simulatable(),
-            None => pw_fx::check(text, &pw_fx::NoCatalog, &options).is_simulatable(),
-        }
+        let report = match &catalog {
+            Some(c) => pw_fx::check(text, c.as_ref(), &options),
+            None => pw_fx::check(text, &pw_fx::NoCatalog, &options),
+        };
+        report.is_simulatable() && crate::superalpha::scope_problem(text, scope, &report).is_none()
     };
     let has = |name: &str| {
         catalog
@@ -546,12 +507,11 @@ pub fn fresh_options_with(
         .iter()
         .map(|x| crate::combos::skeleton(x))
         .collect();
-    let mut learned_arms: HashSet<String> = HashSet::new();
     let selections: Vec<String> = if s.selections.is_empty() && off.contains("gen.selections") {
         Vec::new()
     } else if s.selections.is_empty() {
-        let categories = your_categories(store, spec)?;
-        let prof = profile(store, spec)?;
+        let categories = Vec::new();
+        let prof = Profile::default();
         // How often each field was used: earlier selections once, this wave's four times.
         let mut usage: std::collections::HashMap<&str, usize> = Default::default();
         for sel in &used_selections {
@@ -563,17 +523,6 @@ pub fn fresh_options_with(
         let fits = |a: &str| !own || !a.starts_with("author_");
         let mut out: Vec<String> = Vec::new();
         let mut skeletons = selection_skeletons.clone();
-        // A few learned from your best unsubmitted SuperAlphas.
-        for (sel, _) in best_unsubmitted(store, spec, own)? {
-            if let Some(m) = moved(&sel, &mut rng)
-                && !out.contains(&m)
-                && !used_selections.contains(&squash(&m))
-                && compiles(&m, pw_fx::Scope::Selection)
-            {
-                learned_arms.insert(m.clone());
-                out.push(m);
-            }
-        }
         let mut tries = 0;
         while out.len() < FRESH_SELECTIONS && tries < 500 {
             tries += 1;
@@ -602,10 +551,8 @@ pub fn fresh_options_with(
             if conditions.is_empty() {
                 continue;
             }
-            let Some(filter) = with_own(&conditions.join(" && "), own) else {
-                continue;
-            };
-            let selection = format!("({filter}) * {}", selection_score(&mut rng));
+            let owner = if own { "own" } else { "!own" };
+            let selection = format!("({owner} && {}) ? ({}) : nan", conditions.join(" && "), selection_score(&mut rng));
             if !skeletons.insert(crate::combos::skeleton(&selection))
                 || used_selections.contains(&squash(&selection))
                 || !compiles(&selection, pw_fx::Scope::Selection)
@@ -629,49 +576,9 @@ pub fn fresh_options_with(
         vec![("1".to_string(), "equal".to_string())]
     } else if s.combos.is_empty() {
         let used: Vec<String> = used_combos.iter().cloned().collect();
-        let mut out = crate::combos::fresh(&mut rng, FRESH_COMBOS, &used, &has, &|c| {
-            compiles(c, pw_fx::Scope::Combo)
-        });
-        // Reuse a successful weighting mechanism with a new risk or quality adjustment.
-        // Deduplicate against the full record by structure so a new window alone never wins.
-        let mut seen: HashSet<String> = used
-            .iter()
-            .chain(out.iter().map(|(combo, _)| combo))
-            .map(|combo| crate::combos::skeleton(combo))
-            .collect();
-        for (_, base) in best_unsubmitted(store, spec, own)?.into_iter().take(4) {
-            if !crate::combos::correlation_reducers(&base) {
-                continue;
-            }
-            let window = [126, 252, 504][rng.below(3)];
-            for (method, adjustment) in [
-                (
-                    "volatility",
-                    format!("/ (ts_std_dev(learned_stats.returns, {window}) + 0.0001)"),
-                ),
-                (
-                    "quality",
-                    format!("* sigmoid(ts_ir(learned_stats.returns, {window}))"),
-                ),
-                (
-                    "downside",
-                    format!("/ (ts_std_dev(min(learned_stats.returns, 0), {window}) + 0.0001)"),
-                ),
-            ] {
-                let Some(combo) = crate::judge::with_last(&base, |last| {
-                    Some(format!(
-                        "learned_stats = generate_stats(alpha); ({last}) {adjustment}"
-                    ))
-                }) else {
-                    continue;
-                };
-                if compiles(&combo, pw_fx::Scope::Combo) && seen.insert(crate::combos::skeleton(&combo)) {
-                    out.push((combo, format!("learned:{method}")));
-                    break;
-                }
-            }
-        }
-        out
+        crate::combos::fresh(&mut rng, FRESH_COMBOS, &used, &has, &|text| {
+            compiles(text, pw_fx::Scope::Combo)
+        })
     } else {
         s.combos
             .iter()
@@ -683,11 +590,7 @@ pub fn fresh_options_with(
     for selection in &selections {
         for (combo, kind) in &combos {
             out.push(SuperOption {
-                arm: if learned_arms.contains(selection) {
-                    format!("super|learned|{kind}")
-                } else {
-                    arm_of(selection, kind)
-                },
+                arm: arm_of(selection, kind),
                 selection: selection.clone(),
                 combo: combo.clone(),
             });
@@ -798,12 +701,9 @@ mod tests {
         assert!(describe("own", "1", Some(42)).contains("42 alphas"));
         assert_eq!(
             with_own("turnover < 0.3", true).as_deref(),
-            Some("own && turnover < 0.3")
+            Some("own ? (turnover < 0.3) : nan")
         );
-        assert_eq!(
-            with_own("own && turnover < 0.3", false).as_deref(),
-            Some("turnover < 0.3")
-        );
+        assert_eq!(with_own("own && turnover < 0.3", false).as_deref(), None);
         assert_eq!(with_own("own", false), None);
         assert!(mentions_own("own && x < 1") && !mentions_own("turnover < 0.3"));
     }
@@ -835,17 +735,30 @@ mod tests {
 
     #[test]
     fn lab_selections_stay_in_the_selected_pool_and_ownership() {
-        let check = |text: &str| pw_fx::check(text, &pw_fx::NoCatalog, &pw_fx::CheckOptions {
-            scope: pw_fx::Scope::Selection,
-            ..Default::default()
-        }).is_simulatable();
+        let check = |text: &str| {
+            pw_fx::check(
+                text,
+                &pw_fx::NoCatalog,
+                &pw_fx::CheckOptions {
+                    scope: pw_fx::Scope::Selection,
+                    ..Default::default()
+                },
+            )
+            .is_simulatable()
+        };
         let got = targeted_selections(false, ComponentPool::Both, 0, 40, &HashSet::new(), &check);
         assert_eq!(got.len(), 40);
         assert_eq!(got.iter().collect::<HashSet<_>>().len(), got.len());
-        assert!(got.iter().all(|s| s.starts_with("(!own &&") && s.contains("ATOM") && s.contains("POWER_POOL")));
+        assert!(
+            got.iter()
+                .all(|s| s.starts_with("(!own &&") && s.contains("ATOM") && s.contains("POWER_POOL"))
+        );
         let own = targeted_selections(true, ComponentPool::Atom, 0, 10, &HashSet::new(), &check);
         assert_eq!(own.len(), 10);
-        assert!(own.iter().all(|s| s.starts_with("(own &&") && s.contains("ATOM") && !s.contains("POWER_POOL")));
+        assert!(
+            own.iter()
+                .all(|s| s.starts_with("(own &&") && s.contains("ATOM") && !s.contains("POWER_POOL"))
+        );
     }
 
     #[test]
@@ -863,7 +776,7 @@ mod tests {
         assert!(
             first
                 .iter()
-                .all(|o| o.selection.starts_with("(own && ") && o.selection.contains(") * ")),
+                .all(|o| o.selection.starts_with("(own && ") && o.selection.ends_with(": nan")),
             "filters scored"
         );
         // Every combo's weight is positive and none uses turnover.
@@ -909,7 +822,7 @@ mod tests {
         spec.superalpha.combos = vec!["1".into()];
         let mine = fresh_options(&store, &spec, 7, 1).unwrap();
         assert_eq!(mine.len(), 1);
-        assert_eq!(mine[0].selection, "own && color == \"GREEN\"");
+        assert_eq!(mine[0].selection, "own ? (color == \"GREEN\") : nan");
         // Counts are kept for a day.
         assert_eq!(cached_count(&store, &spec, "own").unwrap(), None);
         remember_count(&store, &spec, "own", 40).unwrap();

@@ -211,11 +211,15 @@ impl CrewTools {
                     .map(|d| format!("{}: {}", d.code, d.message))
                     .collect()
             };
+            let mut errors = msgs(pw_fx::Severity::Error);
+            if errors.is_empty() {
+                errors.extend(p.first_error);
+            }
             (
                 p.simulatable,
                 json!({
                     "simulatable": p.simulatable,
-                    "errors": if text.trim().is_empty() { vec![format!("the {name} is empty")] } else { msgs(pw_fx::Severity::Error) },
+                    "errors": errors,
                     "warnings": msgs(pw_fx::Severity::Warning),
                 }),
             )

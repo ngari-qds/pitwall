@@ -51,6 +51,67 @@ pub struct Vocabulary {
     pub max_concurrent: u32,
 }
 
+/// Scope names defined by BRAIN, independent of datasets and the operator catalog.
+pub fn scope_problem(source: &str, scope: pw_fx::Scope, report: &pw_fx::Report) -> Option<String> {
+    if !matches!(scope, pw_fx::Scope::Selection | pw_fx::Scope::Combo) {
+        return None;
+    }
+    let fields = &report.analysis.as_ref()?.fields;
+    let vocabulary = vocabulary();
+    let documented = |name: &str| {
+        vocabulary.attributes.iter().any(|property| property.name == name)
+            || matches!(
+                name,
+                "datasets"
+                    | "name"
+                    | "competitions"
+                    | "datacategory_count"
+                    | "author_yield_rate"
+                    | "author_quarter_yield_rate"
+                    | "author_tenure"
+                    | "author_activity"
+                    | "author_self_correlation"
+                    | "author_prod_correlation"
+                    | "author_sharpe"
+                    | "author_turnover"
+                    | "author_fitness"
+                    | "author_returns_to_drawdown"
+            )
+    };
+    if let Some(field) = fields.iter().find(|field| match scope {
+        pw_fx::Scope::Selection => field.name != "nan" && !documented(&field.name),
+        pw_fx::Scope::Combo => !matches!(field.name.as_str(), "alpha" | "nan" | "inf"),
+        _ => false,
+    }) {
+        return Some(format!("`{}` is not a BRAIN {scope:?} input.", field.name));
+    }
+    {
+        use pw_fx::ast::{ExprKind, StmtKind};
+        let mut unsupported = None;
+        for statement in pw_fx::parse(source).program.stmts {
+            if let StmtKind::Assign { value, .. } | StmtKind::Expr(value) = statement.kind {
+                value.walk(&mut |expr| {
+                    if scope == pw_fx::Scope::Combo && let ExprKind::Member { field, .. } = &expr.kind
+                        && !vocabulary.stats.contains(&field.name.as_str())
+                        && field.name != "pnl" {
+                        unsupported.get_or_insert_with(|| format!("`{}` is not a BRAIN combo statistic.", field.name));
+                    }
+                    if scope == pw_fx::Scope::Selection
+                        && let ExprKind::Call { callee, args } = &expr.kind
+                        && callee.name == "in"
+                        && let [property, class] = args.as_slice()
+                        && matches!(&property.value.kind, ExprKind::Ident(name) if name == "classifications")
+                        && !matches!(&class.value.kind, ExprKind::Str { value, .. } if matches!(value.as_str(), "ATOM" | "POWER_POOL"))
+                    {
+                        unsupported.get_or_insert_with(|| "BRAIN classifications require ATOM or POWER_POOL.".into());
+                    }
+                });
+            }
+        }
+        unsupported
+    }
+}
+
 const fn a(
     name: &'static str,
     kind: &'static str,
@@ -483,6 +544,29 @@ pub async fn count_selections(
         .filter(|s| !s.is_empty())
         .take(MAX_COUNTS)
     {
+        let checked = pw_fx::check(
+            selection,
+            &pw_fx::NoCatalog,
+            &pw_fx::CheckOptions {
+                scope: pw_fx::Scope::Selection,
+                ..Default::default()
+            },
+        );
+        if let Some(message) = scope_problem(selection, pw_fx::Scope::Selection, &checked).or_else(|| {
+            checked
+                .diagnostics
+                .iter()
+                .find(|d| d.severity == pw_fx::Severity::Error)
+                .map(|d| d.message.clone())
+        }) {
+            out.push(SelectionCount {
+                selection: selection.into(),
+                count: None,
+                usable: false,
+                message,
+            });
+            continue;
+        }
         // Bounded: each selection gets COUNT_TIMEOUT, all of them COUNT_DEADLINE; what is left
         // is answered with why, never waited for.
         if started.elapsed() >= COUNT_DEADLINE {
@@ -582,6 +666,43 @@ pub fn grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_invented_selection_fields_classifications_and_combo_members() {
+        for (scope, expression, invalid) in [
+            (pw_fx::Scope::Selection, "own && invented_sharpe > 2", true),
+            (
+                pw_fx::Scope::Selection,
+                "own && in(classifications, \"BEST\")",
+                true,
+            ),
+            (
+                pw_fx::Scope::Selection,
+                "own && in(classifications, \"ATOM\") && turnover < 0.4",
+                false,
+            ),
+            (
+                pw_fx::Scope::Combo,
+                "s = generate_stats(alpha); s.invented_ratio",
+                true,
+            ),
+            (pw_fx::Scope::Combo, "s = generate_stats(alpha); s.returns", false),
+        ] {
+            let report = pw_fx::check(
+                expression,
+                &pw_fx::NoCatalog,
+                &pw_fx::CheckOptions {
+                    scope,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                scope_problem(expression, scope, &report).is_some(),
+                invalid,
+                "{expression}"
+            );
+        }
+    }
 
     fn vars(pairs: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
         pairs

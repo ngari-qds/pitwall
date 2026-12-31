@@ -121,6 +121,7 @@ pub(crate) fn check_part(
     };
     let report = pw_fx::check(source, catalog, &options);
     let count = |sev: pw_fx::Severity| report.diagnostics.iter().filter(|d| d.severity == sev).count();
+    let scope_problem = crate::superalpha::scope_problem(source, scope, &report);
     let first_error = if source.trim().is_empty() {
         Some(format!("the {part} expression is empty"))
     } else {
@@ -129,12 +130,13 @@ pub(crate) fn check_part(
             .iter()
             .find(|d| d.severity == pw_fx::Severity::Error)
             .map(|d| format!("{part}: {}: {}", d.code, d.message))
+            .or_else(|| scope_problem.clone())
     };
     (
         PartCheck {
             part: part.into(),
-            simulatable: report.is_simulatable() && !source.trim().is_empty(),
-            errors: count(pw_fx::Severity::Error),
+            simulatable: report.is_simulatable() && !source.trim().is_empty() && scope_problem.is_none(),
+            errors: count(pw_fx::Severity::Error) + usize::from(scope_problem.is_some()),
             warnings: count(pw_fx::Severity::Warning),
             first_error,
         },

@@ -79,6 +79,20 @@ fn spread(mut v: Vec<f64>) -> Option<String> {
 /// this region and delay (how many, their categories, turnover, Sharpe and operator counts, the
 /// neutralizations they use) and, for SuperAlphas, the selections and combos tried before.
 pub fn auto_brief(store: &Store, req: &WriteRequest) -> crate::race::Result<String> {
+    if req.kind == "superalpha" {
+        let vocabulary = crate::superalpha::vocabulary();
+        let properties = vocabulary
+            .attributes
+            .iter()
+            .map(|field| field.name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Ok(format!(
+            "Design independent SuperAlpha experiments using BRAIN selection properties: {properties}. Use an ownership gate only as requested. Rank using different combinations of coverage, complexity, turnover and correlation, and vary the weighting mechanism. Valid generate_stats members include {}. Use named operators only in their allowed scope.",
+            vocabulary.stats.join(", ")
+        ));
+    }
+
     let s = &req.settings;
     let live = store.alphas(&pw_store::alphas::AlphaFilter {
         kind: Some("REGULAR".into()),
@@ -148,35 +162,10 @@ pub fn auto_brief(store: &Store, req: &WriteRequest) -> crate::race::Result<Stri
     if !cats.is_empty() {
         facts.push(format!("Data categories they use most: {}.", cats.join(", ")));
     }
-    let text = if req.kind == "superalpha" {
-        let (sels, combos) = crate::supercampaign::used_parts(store)?;
-        let mut tried: Vec<String> = sels.into_iter().take(12).collect();
-        tried.sort();
-        let mut tried_combos: Vec<String> = combos.into_iter().take(6).collect();
-        tried_combos.sort();
-        format!(
-            "No idea was written: decide yourself. Design SuperAlphas from these live alphas that would hold up out of sample:              select a diversified subset (spread over data categories, low self and production correlation, turnover in a sensible              band, not only the highest Sharpe) and weight it in a way that does not chase recent returns (for example by              risk-adjusted returns over a long window, or by stability). Each draft is a different selection idea and a different              weighting. What is there: {} {}{}",
-            facts.join(" "),
-            if tried.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "Selections tried before (write new ones): {}. ",
-                    tried.join(" | ")
-                )
-            },
-            if tried_combos.is_empty() {
-                String::new()
-            } else {
-                format!("Combos tried before: {}.", tried_combos.join(" | "))
-            },
-        )
-    } else {
-        format!(
-            "No idea was written: decide yourself. Write alphas that would diversify these live alphas: other data categories              and other mechanisms than theirs, each draft a different economic idea, with turnover and operator counts in a              sensible range. What is there: {}",
-            facts.join(" ")
-        )
-    };
+    let text = format!(
+        "No idea was written: decide yourself. Write alphas that would diversify these live alphas: other data categories              and other mechanisms than theirs, each draft a different economic idea, with turnover and operator counts in a              sensible range. What is there: {}",
+        facts.join(" ")
+    );
     Ok(text)
 }
 
@@ -196,9 +185,15 @@ fn super_draft(
     match req.super_goal.as_deref() {
         Some("combo") if !crate::combos::diversifying_program(combo) => return Ok(None),
         Some("atom" | "powerPool" | "both") if !selection.contains("&&") => return Ok(None),
-        Some("atom") if !selection.contains("\"ATOM\"") || selection.contains("\"POWER_POOL\"") => return Ok(None),
-        Some("powerPool") if !selection.contains("\"POWER_POOL\"") || selection.contains("\"ATOM\"") => return Ok(None),
-        Some("both") if !(selection.contains("\"ATOM\"") && selection.contains("\"POWER_POOL\"")) => return Ok(None),
+        Some("atom") if !selection.contains("\"ATOM\"") || selection.contains("\"POWER_POOL\"") => {
+            return Ok(None);
+        }
+        Some("powerPool") if !selection.contains("\"POWER_POOL\"") || selection.contains("\"ATOM\"") => {
+            return Ok(None);
+        }
+        Some("both") if !(selection.contains("\"ATOM\"") && selection.contains("\"POWER_POOL\"")) => {
+            return Ok(None);
+        }
         _ => {}
     }
     let selection = match req.own {
@@ -257,7 +252,9 @@ pub async fn write(
         crew: crew_label.to_string(),
         error: None,
     };
-    if let Some(why) = crew_label.strip_prefix("rules") {
+    if req.kind != "superalpha"
+        && let Some(why) = crew_label.strip_prefix("rules")
+    {
         let why = why.trim().trim_matches(['(', ')']);
         out.error = Some(if why.is_empty() {
             "no AI provider is connected (Settings → AI & crew)".into()
@@ -301,7 +298,8 @@ pub async fn write(
     let super_idea = superalpha.then(|| {
         let operators = ["generate_stats", "self_corr", "if_else", "reduce_sum", "reduce_max", "reduce_avg", "ts_std_dev", "ts_mean", "ts_median", "ts_ir", "ts_zscore", "ts_max", "abs", "sqrt", "exp", "rank", "sigmoid", "log", "tanh"];
         let available: Vec<_> = operators.into_iter().filter(|name| catalog.operator(name).is_some_and(|op| op.scopes.contains(&pw_fx::Scope::Combo))).collect();
-        format!("{idea}\nFor these patterns use only these account COMBO operators: {}. self_corr always takes its input and a positive integer window. Reduce only the correlation matrix or a transformation of it.", available.join(", "))
+        let properties = crate::superalpha::vocabulary().attributes.into_iter().map(|property| property.name).collect::<Vec<_>>();
+        format!("{idea}\nSelection properties: {}. Use documented predicates, including in(classifications, \"ATOM\") and in(classifications, \"POWER_POOL\"). Return the score when the filters pass and nan otherwise using the ternary operator. COMBO operators: {}. self_corr requires a positive integer window. Reduce only its correlation matrix or a transformation of it.", properties.join(", "), available.join(", "))
     });
     let written = crew
         .write(
@@ -314,8 +312,10 @@ pub async fn write(
         .await;
     if superalpha {
         let (used_selections, used_combos) = crate::supercampaign::used_parts(store)?;
-        let used_combos: std::collections::HashSet<_> = used_combos.iter()
-            .map(|combo| crate::combos::skeleton(combo)).collect();
+        let used_combos: std::collections::HashSet<_> = used_combos
+            .iter()
+            .map(|combo| crate::combos::skeleton(combo))
+            .collect();
         let claim = |draft: &WrittenDraft| -> pw_store::Result<bool> {
             if req.own.is_some() {
                 let selection = crate::supercampaign::squash(draft.selection.as_deref().unwrap_or_default());
@@ -323,8 +323,7 @@ pub async fn write(
                     && store.claim_drafts(&[("super-selection", &selection)])?)
             } else {
                 let combo = crate::combos::skeleton(draft.combo.as_deref().unwrap_or_default());
-                Ok(!used_combos.contains(&combo)
-                    && store.claim_drafts(&[("super-combo", &combo)])?)
+                Ok(!used_combos.contains(&combo) && store.claim_drafts(&[("super-combo", &combo)])?)
             }
         };
         let (drafts, why) = match written {
@@ -346,25 +345,57 @@ pub async fn write(
         }
         // Nothing usable from the AI: selections from BRAIN's selection fields, placed where your
         // alphas are, then combos from the ingredient grammar, each pair checked the same way.
-        if out.drafts.is_empty() {
+        if out.drafts.len() < n {
             let reason = why.unwrap_or_else(|| {
                 format!(
-                    "the AI Engineer wrote {} pair(s), and none passed the checks",
-                    drafts.len()
+                    "The AI Engineer supplied {} checked pairs for {n} requested",
+                    out.drafts.len()
                 )
             });
             let seed = pw_store::now_ms();
             if req.super_goal.as_deref() == Some("combo") {
-                let has = |name: &str| catalog.operator(name).is_some_and(|op| op.scopes.contains(&pw_fx::Scope::Combo));
-                let used: Vec<_> = used_combos.iter().cloned().chain(store.draft_identities("super-combo")?).collect();
-                let check = |formula: &str| crate::combos::diversifying_program(formula)
-                    && pw_fx::check(formula, catalog, &pw_fx::CheckOptions { scope: pw_fx::Scope::Combo, ..Default::default() }).is_simulatable();
+                let has = |name: &str| {
+                    catalog
+                        .operator(name)
+                        .is_some_and(|op| op.scopes.contains(&pw_fx::Scope::Combo))
+                };
+                let used: Vec<_> = used_combos
+                    .iter()
+                    .cloned()
+                    .chain(store.draft_identities("super-combo")?)
+                    .collect();
+                let check = |formula: &str| {
+                    crate::combos::diversifying_program(formula)
+                        && pw_fx::check(
+                            formula,
+                            catalog,
+                            &pw_fx::CheckOptions {
+                                scope: pw_fx::Scope::Combo,
+                                ..Default::default()
+                            },
+                        )
+                        .is_simulatable()
+                };
                 let mut rng = crate::rng::Rng::for_wave(seed, 0, "ai-combo-fallback");
-                for combo in crate::combos::fresh_diversifying(&mut rng, n, &used, &has, &check) {
-                    if let Some(draft) = super_draft(store, catalog, req, "1", &combo, "Rules-generated risk and correlation weight")?
-                        && claim(&draft)? { out.drafts.push(draft); }
+                for combo in
+                    crate::combos::fresh_diversifying(&mut rng, n - out.drafts.len(), &used, &has, &check)
+                {
+                    if let Some(draft) = super_draft(
+                        store,
+                        catalog,
+                        req,
+                        "1",
+                        &combo,
+                        "Rules-generated risk and correlation weight",
+                    )? && claim(&draft)?
+                    {
+                        out.drafts.push(draft);
+                    }
                 }
-                out.error = Some(format!("{reason}. Rules supplied {} checked alternatives.", out.drafts.len()));
+                out.error = Some(format!(
+                    "{reason}. Rules supplied {} checked alternatives.",
+                    out.drafts.len()
+                ));
                 return Ok(out);
             }
             if let Some(target) = match req.super_goal.as_deref() {
@@ -373,13 +404,46 @@ pub async fn write(
                 Some("both") => Some(crate::supercampaign::ComponentPool::Both),
                 _ => None,
             } {
-                let used = used_selections.iter().cloned().chain(store.draft_identities("super-selection")?).collect();
-                let check = |selection: &str| pw_fx::check(selection, catalog, &pw_fx::CheckOptions { scope: pw_fx::Scope::Selection, ..Default::default() }).is_simulatable();
-                for selection in crate::supercampaign::targeted_selections(req.own.unwrap_or(true), target, seed, n, &used, &check) {
-                    if let Some(draft) = super_draft(store, catalog, req, &selection, "1", "Rules-generated selection for the chosen component pool")?
-                        && claim(&draft)? { out.drafts.push(draft); }
+                let used = used_selections
+                    .iter()
+                    .cloned()
+                    .chain(store.draft_identities("super-selection")?)
+                    .collect();
+                let check = |selection: &str| {
+                    pw_fx::check(
+                        selection,
+                        catalog,
+                        &pw_fx::CheckOptions {
+                            scope: pw_fx::Scope::Selection,
+                            ..Default::default()
+                        },
+                    )
+                    .is_simulatable()
+                };
+                for selection in crate::supercampaign::targeted_selections(
+                    req.own.unwrap_or(true),
+                    target,
+                    seed,
+                    n - out.drafts.len(),
+                    &used,
+                    &check,
+                ) {
+                    if let Some(draft) = super_draft(
+                        store,
+                        catalog,
+                        req,
+                        &selection,
+                        "1",
+                        "Rules-generated selection for the chosen component pool",
+                    )? && claim(&draft)?
+                    {
+                        out.drafts.push(draft);
+                    }
                 }
-                out.error = Some(format!("{reason}. Rules supplied {} checked alternatives.", out.drafts.len()));
+                out.error = Some(format!(
+                    "{reason}. Rules supplied {} checked alternatives.",
+                    out.drafts.len()
+                ));
                 return Ok(out);
             }
             let options = crate::supercampaign::fresh_options_with(store, &spec, seed, 0, false)?;
@@ -569,14 +633,8 @@ mod brief_tests {
             store.upsert_alpha(&a, None).unwrap();
         }
         let brief = auto_brief(&store, &req("superalpha", "")).unwrap();
-        assert!(
-            brief.contains("decide yourself") && brief.contains("4 live regular alpha(s)"),
-            "{brief}"
-        );
-        assert!(
-            brief.contains("Turnover (quartiles)") && brief.contains("Sharpe (quartiles)"),
-            "{brief}"
-        );
+        assert!(brief.contains("selection properties") && brief.contains("generate_stats"));
+        assert!(!brief.contains("4 live regular alpha(s)"));
         let regular = auto_brief(&store, &req("alpha", "")).unwrap();
         assert!(regular.contains("diversify these live alphas"), "{regular}");
         // An empty idea is no longer refused: without a provider it says so instead.

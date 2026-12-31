@@ -145,8 +145,21 @@ pub(crate) fn spec_of(req: &InventRequest) -> CampaignSpec {
 
 /// Drafts up to `count` ideas for the request's scope.
 pub fn invent(store: &Store, catalog: &dyn Catalog, req: &InventRequest) -> crate::race::Result<Vec<Idea>> {
+    invent_excluding(store, catalog, req, &std::collections::HashSet::new())
+}
+
+fn invent_excluding(
+    store: &Store,
+    catalog: &dyn Catalog,
+    req: &InventRequest,
+    excluded: &std::collections::HashSet<String>,
+) -> crate::race::Result<Vec<Idea>> {
     let spec = spec_of(req);
-    let pool = generator::load_pool_for(store, &spec.scope, req.strategy == crate::spec::DataStrategy::Untapped)?;
+    let pool = generator::load_pool_for(
+        store,
+        &spec.scope,
+        req.strategy == crate::spec::DataStrategy::Untapped,
+    )?;
     // Operators your latest simulations used are drawn less, so ideas keep finding new ones.
     let recent = store.recent_expressions(400)?;
     let history = History {
@@ -154,7 +167,7 @@ pub fn invent(store: &Store, catalog: &dyn Catalog, req: &InventRequest) -> crat
         ..History::default()
     };
     let proposals = generator::wave(&spec, &pool, &history, req.seed, 1, &HashMap::new(), &mut |h| {
-        store.request_seen(h).unwrap_or(false)
+        excluded.contains(h) || store.request_seen(h).unwrap_or(false)
     });
     let mut out = Vec::with_capacity(proposals.len());
     let scoped = crate::catalog::ScopedCatalog::new(store, catalog, &req.settings)?;
@@ -170,7 +183,9 @@ pub fn invent(store: &Store, catalog: &dyn Catalog, req: &InventRequest) -> crat
             combo: None,
         };
         let preflight = crate::race::preflight_scoped(store, &scoped, &request, settings.clone())?;
-        let operators = crate::dossier::operators_used(&p.expression).into_iter().collect();
+        let operators = crate::dossier::operators_used(&p.expression)
+            .into_iter()
+            .collect();
         let (kind, source) = match p.arm.split('|').next().unwrap_or_default().strip_prefix("g:") {
             Some(id) => (
                 crate::grammar::Shape::from_id(id)
@@ -205,9 +220,11 @@ pub async fn invent_with_crew(
     crew_label: &str,
     req: &InventRequest,
 ) -> crate::race::Result<Invented> {
+    let wanted = req.count.clamp(1, MAX_IDEAS);
     let ai_wanted = if req.ai && !crew_label.starts_with("rules") {
         req.ai_count
             .unwrap_or(req.count)
+            .min(wanted)
             .min(crate::spec::AI_DRAFTS_MAX * 2)
     } else {
         0
@@ -232,51 +249,77 @@ pub async fn invent_with_crew(
             .collect();
         // Templates switched off are not used at all, not even as the Engineer's context.
         let templates: &[pw_store::knowledge::Archetype] = if req.templates { &pool.archetypes } else { &[] };
-        let drafts = crew.propose("invent", &spec, templates, &fields, ai_wanted).await;
-        let by = crew.answered_by();
-        if let Some(reason) = by.strip_prefix("rules (") {
-            out.ai_error = Some(reason.trim_end_matches(')').to_string());
-        } else if drafts.is_empty() {
-            out.ai_error = Some(format!(
-                "the AI Engineer ({by}) answered without any draft, and so did Pitwall's quick model when asked again; if you chose a small model as the General model or the Engineer's, choose a larger one in Settings → AI & crew"
-            ));
+        for attempt in 0..12 {
+            if out.ideas.len() >= ai_wanted {
+                break;
+            }
+            let batch = (ai_wanted - out.ideas.len()).min(20);
+            let thread = if attempt == 0 {
+                "invent".into()
+            } else {
+                format!("invent batch {}", attempt + 1)
+            };
+            let drafts = crew.propose(&thread, &spec, templates, &fields, batch).await;
+            let by = crew.answered_by();
+            if let Some(reason) = by.strip_prefix("rules (") {
+                out.ai_error = Some(reason.trim_end_matches(')').to_string());
+            } else if drafts.is_empty() {
+                out.ai_error = Some(format!(
+                    "The AI Engineer ({by}) returned no drafts. Rules will fill the remaining places where the selected scope allows."
+                ));
+            }
+            let seen = out
+                .ideas
+                .iter()
+                .map(|idea: &Idea| idea.expression.clone())
+                .collect::<Vec<_>>();
+            let (kept, dropped) = ideas_from_drafts(store, catalog, req, &drafts, &seen)?;
+            out.ai_dropped += dropped;
+            let mut fresh = claim_ideas(store, kept, ai_wanted - out.ideas.len())?;
+            let made_progress = !fresh.is_empty();
+            out.ideas.append(&mut fresh);
+            if !made_progress {
+                break;
+            }
         }
-        let (kept, dropped) = ideas_from_drafts(store, catalog, req, &drafts, &[])?;
-        out.ai_ideas = kept.len();
-        out.ai_dropped = dropped;
-        out.ideas = kept;
+        out.ai_ideas = out.ideas.len();
     }
-    let ai_on = ai_wanted > 0;
-    let rest = req.count.saturating_sub(out.ideas.len());
-    // With a role chosen, the AI Engineer drafts them all — the rules fill in only when the Engineer
-    // is off, or when it produced nothing at all (a provider failure, so you are not left
-    // empty-handed), never to pad out a run it already answered.
-    if (!ai_on || out.ideas.is_empty()) && (rest > 0 || out.ideas.is_empty()) {
+    let mut excluded = store
+        .draft_identities("regular-generation")?
+        .into_iter()
+        .collect::<std::collections::HashSet<_>>();
+    for attempt in 0..6 {
+        let rest = wanted - out.ideas.len();
+        if rest == 0 {
+            break;
+        }
         let mut rules_req = req.clone();
-        rules_req.count = rest.max(1);
-        let seen: std::collections::HashSet<String> =
-            out.ideas.iter().map(|i| i.expression.clone()).collect();
-        let mut ideas: Vec<Idea> = invent(store, catalog, &rules_req)?
-            .into_iter()
-            .filter(|i| !seen.contains(&i.expression))
-            .collect();
-        out.ideas.append(&mut ideas);
-    } else if ai_on && rest > 0 {
+        rules_req.count = (rest * 2).clamp(24, MAX_IDEAS);
+        rules_req.seed = req.seed.wrapping_add(attempt * 104729);
+        let candidates = invent_excluding(store, catalog, &rules_req, &excluded)?;
+        if candidates.is_empty() && attempt >= 2 {
+            break;
+        }
+        excluded.extend(
+            candidates
+                .iter()
+                .filter_map(|idea| idea.preflight.request_hash.clone()),
+        );
+        out.ideas.append(&mut claim_ideas(store, candidates, rest)?);
+    }
+    if out.ideas.len() < wanted {
+        out.notes.push(format!("Found {} of {wanted} fresh valid candidates. Broaden the fields, structures or methods to increase the search space.", out.ideas.len()));
+    } else if req.ai && out.ai_ideas < wanted {
         out.notes.push(format!(
-            "the Engineer drafted {} of the {} you asked for; the rules were not used — breed again, or raise the Engineer's model in Settings → AI & crew for more.",
-            out.ideas.len(),
-            req.count,
+            "{} AI drafts and {} deterministic drafts passed validation.",
+            out.ai_ideas,
+            wanted - out.ai_ideas
         ));
     }
-    let identities: Vec<_> = out.ideas.iter().map(|idea| {
-        idea.preflight.request_hash.clone().unwrap_or_else(|| idea.expression.clone())
-    }).collect();
-    let fresh = store.claim_draft_batch("regular-generation", &identities)?;
-    out.ideas = out.ideas.into_iter().zip(fresh).filter_map(|(idea, is_fresh)| is_fresh.then_some(idea)).collect();
     if out.ideas.is_empty() {
         let spec = spec_of(req);
         let pool = generator::load_pool_for(store, &spec.scope, false)?;
-        out.notes = generator::why_nothing(&spec, &pool);
+        out.notes.extend(generator::why_nothing(&spec, &pool));
         if out.notes.is_empty() {
             out.notes.push(
                 "Every idea these choices allow was simulated before or failed the checks: add structures, kinds of idea or data."
@@ -285,6 +328,36 @@ pub async fn invent_with_crew(
         }
     }
     Ok(out)
+}
+
+fn claim_ideas(store: &Store, ideas: Vec<Idea>, limit: usize) -> crate::race::Result<Vec<Idea>> {
+    let mut claimed = Vec::new();
+    let mut remaining = ideas
+        .into_iter()
+        .filter(|idea| idea.preflight.simulatable && idea.preflight.duplicate.is_none());
+    while claimed.len() < limit {
+        let batch: Vec<_> = remaining.by_ref().take(limit - claimed.len()).collect();
+        if batch.is_empty() {
+            break;
+        }
+        let keys: Vec<_> = batch
+            .iter()
+            .map(|idea| {
+                idea.preflight
+                    .request_hash
+                    .clone()
+                    .unwrap_or_else(|| idea.expression.clone())
+            })
+            .collect();
+        let fresh = store.claim_draft_batch("regular-generation", &keys)?;
+        claimed.extend(
+            batch
+                .into_iter()
+                .zip(fresh)
+                .filter_map(|(idea, fresh)| fresh.then_some(idea)),
+        );
+    }
+    Ok(claimed)
 }
 
 /// The Engineer's drafts that pass every check, as ideas, and how many were dropped. `seen` are
