@@ -508,7 +508,7 @@ mod tests {
         let fallback = spc::design_prompt(&idea, None, None).0;
         let fitted = fit_studio_prompt(&fallback.prompt_text, &contract).unwrap();
         assert!(fitted.contains(&idea));
-        assert!(fitted.contains("Confirm the exact primary ordinary share, ticker, ISIN and MIC"));
+        assert!(fitted.contains(spc::LISTING_RULE));
         assert!(fitted.ends_with(spc::OUTPUT_FORMAT));
     }
 
