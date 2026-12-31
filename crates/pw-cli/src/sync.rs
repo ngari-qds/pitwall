@@ -94,6 +94,7 @@ pub async fn run(env: &Env, cmd: &SyncCommand) -> Res {
             scope,
             status,
             limit,
+            alpha_ids,
             refresh,
             sets,
             max_requests,
@@ -101,6 +102,7 @@ pub async fn run(env: &Env, cmd: &SyncCommand) -> Res {
         } => {
             let job = SyncJob::Pnl(PnlSyncOptions {
                 limit: *limit,
+                alpha_ids: alpha_ids.clone(),
                 scope: scope.alpha_scope(status.as_ref()),
                 refresh: *refresh,
                 sets: sets.clone(),

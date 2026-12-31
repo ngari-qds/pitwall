@@ -16,6 +16,9 @@ import { SuperBench } from './workbench/SuperBench';
 import { TemplateStudio } from './workbench/TemplateStudio';
 import { ScreenGuide } from '../components/ScreenGuide';
 import { ConcurrencyChip } from '../components/Concurrency';
+import { ChinaLab } from './workbench/ChinaLab';
+import { invoke } from '@tauri-apps/api/core';
+import { inTauri } from '../ipc';
 
 /**
  * Write · check · simulate · submit. Each alpha type has its own bench: a regular alpha is one
@@ -26,11 +29,23 @@ import { ConcurrencyChip } from '../components/Concurrency';
  */
 export function Workbench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () => void; onOpenMissions?: () => void }) {
   const [mode, setMode] = useRemembered<WorkbenchMode>(DRAFT_KEYS.mode, 'alpha');
-  const [spcReview, setSpcReview] = useState<string | null>(null);
+  const [spcReview, setSpcReview] = useState<{ id: string } | null>(null);
+  const [studioVisited, setStudioVisited] = useState(false);
+  const [chinaAccess, setChinaAccess] = useState(false);
   const [focusTemplate, setFocusTemplate] = useState<string | null>(null);
   // A locked feature's bench is absent from this build; fall back to the regular alpha if a
   // remembered mode points at one.
-  const activeMode: WorkbenchMode = isEnabled(mode) ? mode : 'alpha';
+  const activeMode: WorkbenchMode = isEnabled(mode) && (mode !== 'china-lab' || chinaAccess) ? mode : 'alpha';
+  useEffect(() => {
+    if (!inTauri || !isEnabled('china-lab')) return;
+    let current = true;
+    void invoke<boolean>('china_lab_access').then((allowed) => { if (current) setChinaAccess(allowed); }, () => undefined);
+    return () => { current = false; };
+  }, []);
+  const studioActive = activeMode === 'spc-research';
+  useEffect(() => {
+    if (studioActive) setStudioVisited(true);
+  }, [studioActive]);
 
   // Another screen may open something here while the Workbench is showing.
   useEffect(() => {
@@ -68,6 +83,7 @@ export function Workbench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () =>
           { value: 'harvest', label: 'Harvest', icon: Sprout },
           { value: 'spc', label: 'SPC prompts', icon: MessageSquareQuote },
           ...(isEnabled('spc-research') ? [{ value: 'spc-research' as const, label: 'SPC Research Studio', icon: Sparkles }] : []),
+          ...(isEnabled('china-lab') && chinaAccess ? [{ value: 'china-lab' as const, label: 'China Factor Lab', icon: FunctionSquare }] : []),
         ]}
       />
       <div className="min-h-0 flex-1">
@@ -86,8 +102,13 @@ export function Workbench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () =>
       {activeMode === 'python' ? <PythonBench onOpenQueue={onOpenQueue} /> : null}
       {activeMode === 'decorrelate' ? <DecorrelateBench onOpenQueue={onOpenQueue} /> : null}
       {activeMode === 'harvest' ? <HarvestBench /> : null}
-      {activeMode === 'spc' ? <SpcBench onReadiness={isEnabled('spc-research') ? (id) => { setSpcReview(id); setMode('spc-research'); } : undefined} /> : null}
-      {activeMode === 'spc-research' && isEnabled('spc-research') ? <SpcResearch initialId={spcReview} /> : null}
+      {activeMode === 'china-lab' && chinaAccess && isEnabled('china-lab') ? <ChinaLab /> : null}
+      {activeMode === 'spc' ? <SpcBench onReadiness={isEnabled('spc-research') ? (id) => { setSpcReview({ id }); setMode('spc-research'); } : undefined} /> : null}
+      {isEnabled('spc-research') && (studioActive || studioVisited) ? (
+        <div hidden={!studioActive} className="h-full min-h-0">
+          <SpcResearch openRequest={spcReview} />
+        </div>
+      ) : null}
       {activeMode === 'templates' ? <TemplateStudio onOpenQueue={onOpenQueue} onOpenMissions={onOpenMissions} focus={focusTemplate} onEdit={(expression) => sendToWorkbench({ expression })} /> : null}
       </div>
     </div>

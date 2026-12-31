@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useDestination } from '../lib/useDestination';
 import { Badge, EmptyState, PageHeader, Select, Tabs } from '@pitwall/ui';
 import { Activity, FlaskConical, Grid3x3, LineChart, ListChecks, Network, Scale, Trophy, Waves } from 'lucide-react';
 import toast from '../lib/toast';
@@ -31,6 +32,11 @@ const short = (label: string) => label.replace('EQUITY·', '').replace(/·(\d)$/
  */
 export function Portfolio() {
   const [stored, setTab] = useRemembered<Tab>('portfolio.tab', 'pyramids');
+  const [destination] = useDestination('portfolio');
+  useEffect(() => {
+    if (destination?.id === 'families') setTab('map');
+    if (destination?.id === 'competitions') setTab('competitions');
+  }, [destination, setTab]);
   const tab: Tab = TABS.includes(stored) ? stored : 'pyramids';
   const [scopes, setScopes] = useState<OsmosisScope[] | null>(null);
   const [scopeLabel, setScopeLabel] = useRemembered<string>('portfolio.scope', '');

@@ -5,7 +5,7 @@ import { remember } from './kept';
 // What the Workbench is editing, kept between visits and restarts, and a way for other screens to
 // open something in it (an alpha's code, a SuperAlpha's parts, a template's instance).
 
-export type WorkbenchMode = 'alpha' | 'python' | 'super' | 'templates' | 'invent' | 'decorrelate' | 'spc' | 'spc-research' | 'ladder' | 'harvest';
+export type WorkbenchMode = 'alpha' | 'python' | 'super' | 'templates' | 'invent' | 'decorrelate' | 'spc' | 'spc-research' | 'ladder' | 'harvest' | 'china-lab';
 
 export const DRAFT_KEYS = {
   mode: 'workbench.mode',
@@ -13,6 +13,21 @@ export const DRAFT_KEYS = {
   selection: 'workbench.super.selection',
   combo: 'workbench.super.combo',
 } as const;
+
+let chinaLabTarget: string | undefined;
+
+export function openChinaLab(alphaId: string) {
+  chinaLabTarget = alphaId;
+  remember(DRAFT_KEYS.mode, 'china-lab');
+  window.dispatchEvent(new Event('pw:china-lab-target'));
+  window.dispatchEvent(new CustomEvent('pw:navigate', { detail: 'workbench' }));
+}
+
+export function takeChinaLabTarget() {
+  const id = chinaLabTarget;
+  chinaLabTarget = undefined;
+  return id;
+}
 
 function put(key: string, value: unknown) {
   try {

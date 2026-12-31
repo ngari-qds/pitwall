@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::provider::{AiError, Provider};
-use crate::types::{ChatRequest, ChatResponse, ModelInfo, Part, Role, Stop, Turn, Usage};
+use crate::types::{ChatRequest, ChatResponse, Effort, ModelInfo, Part, Role, Stop, Turn, Usage};
 
 pub const DEFAULT_BASE: &str = "https://api.anthropic.com/";
 const API_VERSION: &str = "2023-06-01";
@@ -104,6 +104,11 @@ impl ClaudeProvider {
         }
         if r.thinking && model.adaptive_thinking() {
             body["thinking"] = json!({"type": "adaptive"});
+        } else if !r.thinking
+            && !matches!(r.effort, Some(Effort::Xhigh | Effort::Max))
+            && model.supports(&["thinking", "types", "disabled"]).unwrap_or(model.id == "claude-sonnet-5")
+        {
+            body["thinking"] = json!({"type": "disabled"});
         }
         let mut output = Map::new();
         if let Some(e) = r.effort
@@ -513,6 +518,15 @@ mod tests {
         assert_eq!(b["system"][0]["cache_control"]["type"], "ephemeral");
         let bare = p.body(&req, &model(Value::Null));
         assert!(bare.get("thinking").is_none() && bare.get("output_config").is_none());
+
+        let mut replay = req;
+        replay.thinking = false;
+        replay.effort = Some(Effort::Low);
+        let mut sonnet = full;
+        sonnet.id = "claude-sonnet-5".into();
+        assert_eq!(p.body(&replay, &sonnet)["thinking"], json!({"type": "disabled"}));
+        sonnet.capabilities["thinking"]["types"]["disabled"] = json!({"supported": false});
+        assert!(p.body(&replay, &sonnet).get("thinking").is_none());
     }
 
     #[test]

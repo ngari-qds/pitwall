@@ -190,6 +190,7 @@ pub async fn ladder(env: &Env, cmd: &LadderCommand) -> Res {
                 wrap: wrap.clone(),
                 spec,
                 rung: *rung,
+                baseline: false,
             };
             let r = pw_auto::ladder::manual_rung(store, &req).map_err(err)?;
             let mut s = format!(

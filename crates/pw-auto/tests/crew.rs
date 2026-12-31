@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 struct Scripted {
     answers: Mutex<HashMap<String, Value>>,
     calls: Mutex<Vec<String>>,
+    requests: Mutex<Vec<ChatRequest>>,
+    search_enabled: bool,
 }
 
 impl Scripted {
@@ -37,6 +39,9 @@ impl Provider for Scripted {
     fn is_local(&self) -> bool {
         false
     }
+    fn web_search(&self, _: &ModelInfo) -> bool {
+        self.search_enabled
+    }
     async fn models(&self) -> Result<Vec<ModelInfo>, AiError> {
         Ok(vec![ModelInfo {
             id: "test-model".into(),
@@ -48,6 +53,7 @@ impl Provider for Scripted {
         }])
     }
     async fn chat(&self, r: &ChatRequest, _: &ModelInfo) -> Result<ChatResponse, AiError> {
+        self.requests.lock().unwrap().push(r.clone());
         let role = r
             .system
             .split("ROLE: ")
@@ -79,11 +85,43 @@ impl Provider for Scripted {
             usage: Usage {
                 input_tokens: 100,
                 output_tokens: 50,
+                web_searches: u64::from(self.search_enabled && r.web_search.is_some()),
                 ..Usage::default()
             },
             model: "test-model".into(),
         })
     }
+}
+
+#[tokio::test]
+async fn spc_replay_uses_the_same_model_and_prompt_with_a_smaller_search_and_output_budget() {
+    let (_dir, store) = store();
+    let provider = Arc::new(Scripted { search_enabled: true, ..Scripted::default() });
+    provider.answer("the model the SPC competition runs a consultant's prompt on", json!({"positions": [
+        {"company_name":"SAP SE","ticker":"SAP","isin":"DE0007164600","mic":"XETR","confidence_score":0.5,"investment_horizon":30,"return_prediction":0.04}
+    ]}));
+    let crew = AiCrew::connect(provider.clone(), store, AiSettings::default()).await.unwrap();
+    let prompt = "Find dated evidence of earnings revisions.";
+    let models = crew.spc_models();
+    let choice = models.iter().find(|choice| choice.model == "test-model").unwrap();
+    let selected = Some((choice.provider.as_str(), choice.model.as_str()));
+    let first = crew.spc_run_on(prompt, true, selected, false).await.unwrap();
+    let second = crew.spc_run_on(prompt, true, selected, true).await.unwrap();
+    assert_eq!((first.model, first.text, first.searches), (second.model, second.text, second.searches));
+    let requests = provider.requests.lock().unwrap();
+    let [first, replay] = requests.as_slice() else { panic!("Expected two requests") };
+    assert_eq!(first.model, replay.model);
+    assert_eq!(first.web_search.unwrap().max_uses, 16);
+    assert_eq!(replay.web_search.unwrap().max_uses, 6);
+    assert!(replay.max_tokens < first.max_tokens);
+    assert_eq!(replay.effort, Some(pw_ai::Effort::Low));
+    assert!(!replay.thinking);
+    assert!(replay.system.contains(pw_auto::prompts::SPC_REPLAY_LIMITS));
+    let user = |r: &ChatRequest| match &r.turns[0].parts[0] {
+        Part::Text { text } => serde_json::from_str::<Value>(text).unwrap(),
+        _ => panic!("Expected a text prompt"),
+    };
+    assert_eq!(user(first)["prompt"], user(replay)["prompt"]);
 }
 
 fn store() -> (tempfile::TempDir, Arc<Store>) {

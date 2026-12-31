@@ -87,8 +87,11 @@ pub struct RetryReport {
 /// default so the website keeps room.
 pub const CONCURRENCY_DEFAULT: u32 = 4;
 pub const CONCURRENCY_MAX: u32 = 8;
-/// SuperAlphas never multi-simulate and run longer: BRAIN runs at most 3 at once.
+/// Without a GLB SuperAlpha, up to three regional SuperAlphas may run.
 pub const SUPER_CONCURRENCY: u32 = 3;
+pub const GLOBAL_SUPER_CONCURRENCY: u32 = 1;
+/// A GLB SuperAlpha can run alongside one SuperAlpha from another region.
+pub const REGIONAL_SUPER_WITH_GLOBAL: u32 = 1;
 /// Region-agnostic alphas (region `ALL`): BRAIN runs at most 2 at once.
 pub const AGNOSTIC_CONCURRENCY: u32 = 2;
 /// Campaigns that may have simulations in the queue at once (the others wait their turn).
@@ -115,15 +118,19 @@ const OBSERVED_FOR_MS: i64 = 5 * 60_000;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Concurrency {
+    pub account_limit: u32,
     /// Your setting: requests at once.
     pub limit: u32,
     /// What the queue keeps to now: the setting, or less for a while after BRAIN said its limit
     /// was full (the website shares the same slots).
     pub effective: u32,
     pub super_limit: u32,
+    pub global_super_limit: u32,
+    pub regional_super_with_global_limit: u32,
     pub agnostic_limit: u32,
     pub in_flight: u32,
     pub super_in_flight: u32,
+    pub global_super_in_flight: u32,
     pub agnostic_in_flight: u32,
     /// Campaigns that may simulate at once; the others wait for a turn.
     pub lanes: u32,
@@ -139,6 +146,31 @@ pub struct Concurrency {
     /// Every BRAIN request waits this long still (BRAIN answered 429); filled in by the app.
     #[serde(default)]
     pub brain_paused_secs: Option<u64>,
+}
+
+struct InFlight {
+    total: u32,
+    super_alphas: u32,
+    global_super: u32,
+    agnostic: u32,
+}
+
+fn simulation_usage(conn: &rusqlite::Connection) -> Result<InFlight> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(batch_key LIKE 'Super|%'), 0),
+                COALESCE(SUM(batch_key LIKE 'Super|%|GLB|%'), 0),
+                COALESCE(SUM(batch_key LIKE 'Regular|%|ALL|%'), 0)
+         FROM queue_job WHERE state IN ('sending', 'sent', 'orphaned')",
+        [],
+        |row| {
+            Ok(InFlight {
+                total: row.get(0)?,
+                super_alphas: row.get(1)?,
+                global_super: row.get(2)?,
+                agnostic: row.get(3)?,
+            })
+        },
+    )?)
 }
 
 /// The concurrency settings you choose; every way of simulating uses them.
@@ -341,26 +373,24 @@ impl Store {
     /// Requests with BRAIN now (sending, sent, or interrupted while sending), and the limits.
     pub fn concurrency(&self) -> Result<Concurrency> {
         let limit = self.concurrency_limit()?;
-        let (in_flight, super_in_flight, agnostic_in_flight): (u32, u32, u32) = self.read().query_row(
-            "SELECT COUNT(*), COALESCE(SUM(batch_key LIKE 'Super|%'), 0),
-                    COALESCE(SUM(batch_key LIKE 'Regular|%|ALL|%'), 0)
-             FROM queue_job WHERE state IN ('sending', 'sent', 'orphaned')",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
+        let usage = simulation_usage(&self.read())?;
         let observed = self.observed_cap()?;
         Ok(Concurrency {
+            account_limit: CONCURRENCY_MAX,
             limit,
             effective: observed.map_or(limit, |(cap, _)| cap.min(limit)),
             super_limit: self
                 .meta_u32(SUPER_KEY, SUPER_CONCURRENCY, SUPER_CONCURRENCY)?
                 .min(limit),
+            global_super_limit: GLOBAL_SUPER_CONCURRENCY,
+            regional_super_with_global_limit: REGIONAL_SUPER_WITH_GLOBAL,
             agnostic_limit: self
                 .meta_u32(AGNOSTIC_KEY, AGNOSTIC_CONCURRENCY, AGNOSTIC_CONCURRENCY)?
                 .min(limit),
-            in_flight,
-            super_in_flight,
-            agnostic_in_flight,
+            in_flight: usage.total,
+            super_in_flight: usage.super_alphas,
+            global_super_in_flight: usage.global_super,
+            agnostic_in_flight: usage.agnostic,
             lanes: self.meta_u32(LANES_KEY, LANES_DEFAULT, LANES_MAX)?,
             agents_tune: self.meta(AGENTS_KEY)?.as_deref() == Some("true"),
             observed_until: observed.map(|(_, until)| until),
@@ -491,31 +521,70 @@ impl Store {
         allow_super: bool,
         allow_agnostic: bool,
     ) -> Result<Option<Job>> {
+        self.tx(|tx| Self::claim_ready(tx, now, allow_super, allow_super, allow_agnostic))
+    }
+
+    /// Reserves an eligible slot and claims its job in the same transaction.
+    pub fn claim_next_for_dispatch(&self, now: i64) -> Result<Option<Job>> {
+        let limits = self.concurrency()?;
+        if limits.in_flight >= limits.effective {
+            return Ok(None);
+        }
         self.tx(|tx| {
-            let row = tx
-                .query_row(
+            let usage = simulation_usage(tx)?;
+            if usage.total >= limits.effective {
+                return Ok(None);
+            }
+            let regional = usage.super_alphas.saturating_sub(usage.global_super);
+            let super_room = usage.super_alphas < limits.super_limit;
+            let allow_regional = super_room
+                && (usage.global_super == 0
+                    || (usage.global_super == limits.global_super_limit
+                        && regional < limits.regional_super_with_global_limit));
+            let allow_global = super_room
+                && usage.global_super < limits.global_super_limit
+                && regional <= limits.regional_super_with_global_limit;
+            Self::claim_ready(
+                tx,
+                now,
+                allow_regional,
+                allow_global,
+                usage.agnostic < limits.agnostic_limit,
+            )
+        })
+    }
+
+    fn claim_ready(
+        tx: &rusqlite::Transaction<'_>,
+        now: i64,
+        allow_regional_super: bool,
+        allow_global_super: bool,
+        allow_agnostic: bool,
+    ) -> Result<Option<Job>> {
+        let row = tx
+            .query_row(
                     &format!(
                         "SELECT {JOB_COLUMNS} FROM queue_job WHERE state = 'queued' AND not_before <= ?1
-                           AND (?2 OR batch_key NOT LIKE 'Super|%')
-                           AND (?3 OR batch_key NOT LIKE 'Regular|%|ALL|%')
+                           AND (?2 OR batch_key NOT LIKE 'Super|%' OR batch_key LIKE 'Super|%|GLB|%')
+                           AND (?3 OR batch_key NOT LIKE 'Super|%|GLB|%')
+                           AND (?4 OR batch_key NOT LIKE 'Regular|%|ALL|%')
                            AND NOT EXISTS ({STOPPED_CAMPAIGN_TRIAL})
                            AND NOT EXISTS ({PAUSED_EXPERIMENT_TRIAL})
                          ORDER BY priority DESC, created_at, id LIMIT 1"
                     ),
-                    params![now, allow_super, allow_agnostic],
-                    job_row,
-                )
-                .optional()?;
-            let Some(row) = row else { return Ok(None) };
-            let mut job = finish(row)?;
-            tx.execute(
-                "UPDATE queue_job SET state = 'sending', attempts = attempts + 1, updated_at = ?2 WHERE id = ?1",
-                params![job.id, now],
-            )?;
-            job.state = "sending".into();
-            job.attempts += 1;
-            Ok(Some(job))
-        })
+                params![now, allow_regional_super, allow_global_super, allow_agnostic],
+                job_row,
+            )
+            .optional()?;
+        let Some(row) = row else { return Ok(None) };
+        let mut job = finish(row)?;
+        tx.execute(
+            "UPDATE queue_job SET state = 'sending', attempts = attempts + 1, updated_at = ?2 WHERE id = ?1",
+            params![job.id, now],
+        )?;
+        job.state = "sending".into();
+        job.attempts += 1;
+        Ok(Some(job))
     }
 
     /// Pauses or releases sends for a manual experiment, while allowing existing BRAIN calls to finish.

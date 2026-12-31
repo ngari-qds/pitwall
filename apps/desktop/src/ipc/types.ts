@@ -164,6 +164,8 @@ export interface UnsubmittedScreenResult {
 }
 
 export interface RepairPlan {
+  action?: 'china' | 'negate' | 'repair' | 'unverified' | 'ineligible';
+  signControl?: { expression: string; settings: SimSettings } | null;
   failures: { check: CheckRow; diagnosis: string; fieldResearch: boolean;
     variants: { name: string; why: string; expression: string; settings: SimSettings }[] }[];
   inlineExpression: string | null;
@@ -2743,15 +2745,20 @@ export interface PublicPage {
 }
 
 export type CommunityKind = 'question' | 'tip' | 'idea' | 'discussion' | 'feedback';
+export interface CommunityChart {
+  original: [number, number, number];
+  variant: [number, number, number];
+}
 export interface CommunityDraft {
   id: string;
   kind: CommunityKind;
   title: string;
   body: string;
   updatedAt: number;
+  chart?: CommunityChart | null;
 }
 export type CommunityEdit =
-  | { type: 'save'; id: string | null; kind: CommunityKind; title: string; body: string }
+  | { type: 'save'; id: string | null; kind: CommunityKind; title: string; body: string; evidence?: string; chart?: CommunityChart | null }
   | { type: 'delete'; id: string };
 
 export interface SpcOverview {
@@ -2771,6 +2778,7 @@ export interface SpcOverview {
 
 export interface SpcRemoteCoverage {
   reviewed: number;
+  activeSubmissions: number;
   usableSamples: number;
   legacySamples: number;
   legacyActive: number;
@@ -2808,18 +2816,20 @@ export interface StopReport {
   holdUntil: number | null;
 }
 
-/** How many requests may be with BRAIN at once: one setting every way of simulating uses. BRAIN
- * runs 8 at once for your account in all (the website and the API share them), SuperAlphas at most
- * 3 and region-agnostic alphas at most 2. */
+/** Requests Pitwall tracks, with the shared account cap and the scope-specific queue limits. */
 export interface Concurrency {
+  accountLimit: number;
   /** Your setting: requests at once (1–8, default 4). */
   limit: number;
   /** What the queue keeps to now: less than the setting for a while after BRAIN said its slots were full. */
   effective: number;
   superLimit: number;
+  globalSuperLimit: number;
+  regionalSuperWithGlobalLimit: number;
   agnosticLimit: number;
   inFlight: number;
   superInFlight: number;
+  globalSuperInFlight: number;
   agnosticInFlight: number;
   /** Campaigns that simulate at once; the others wait their turn. */
   lanes: number;

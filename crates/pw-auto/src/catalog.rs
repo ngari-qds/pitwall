@@ -7,6 +7,15 @@ use pw_store::Store;
 /// Operators and fields stored locally, with each field's dataset and category. `None` when the
 /// catalog has never been synced.
 pub fn compiler_catalog(store: &Store) -> pw_store::Result<Option<MemoryCatalog>> {
+    load_compiler_catalog(store, true)
+}
+
+/// Build a compiler view using only existing catalog entries and saved refusals.
+pub fn read_only_compiler_catalog(store: &Store) -> pw_store::Result<Option<MemoryCatalog>> {
+    load_compiler_catalog(store, false)
+}
+
+fn load_compiler_catalog(store: &Store, learn_refusals: bool) -> pw_store::Result<Option<MemoryCatalog>> {
     let ops = store.operators(true)?;
     let fields = store.all_fields()?;
     if ops.is_empty() && fields.is_empty() {
@@ -38,7 +47,9 @@ pub fn compiler_catalog(store: &Store) -> pw_store::Result<Option<MemoryCatalog>
         });
     }
     // What BRAIN said in this account's own failed simulations, including ones from before.
-    let _ = crate::refusals::learn_from_history(store);
+    if learn_refusals {
+        let _ = crate::refusals::learn_from_history(store);
+    }
     add_refusals(&mut cat, &store.fx_refusals()?);
     add_params(&mut cat, &store.fx_params()?);
     add_quoting(&mut cat, &store.fx_quoting()?);

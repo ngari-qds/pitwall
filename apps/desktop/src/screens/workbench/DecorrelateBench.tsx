@@ -9,6 +9,7 @@ import { AlphaActions } from '../../components/AlphaActions';
 import { MatrixFieldPicker } from './PythonBench';
 import { FieldSetPicker } from '../../components/FieldSetPicker';
 import { Drawer } from '../../components/Drawer';
+import { ExperimentEvidence } from '../../components/ExperimentEvidence';
 
 type Method = DecorrelateVariant['method'] | 'ratios' | 'exposures' | 'timing';
 
@@ -94,6 +95,8 @@ function Segmented<T extends string>({ value, options, onChange, label }: { valu
  * correlation, turnover, drawdown and BRAIN checks with the original alpha.
  */
 export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) {
+  const [evidence, setEvidence] = useState<{ original: string; candidate: string } | null>(null);
+  const [showIncomplete, setShowIncomplete] = useState(false);
   const [alphaId, setAlphaId] = useRemembered('workbench.decorrelate.alpha', '');
   const [goal, setGoal] = useRemembered<ReworkGoal>('workbench.decorrelate.goal', 'correlation');
   const [method, setMethod] = useRemembered<Method>('workbench.decorrelate.method', 'rewrite');
@@ -491,15 +494,18 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
                   </tr>
                 </thead>
                 <tbody>
-                  {!cmp?.rows.length ? (
-                    <tr><td colSpan={goal === 'correlation' ? 9 : 7} className="px-3 py-4 text-lo">Nothing simulated for this alpha and goal yet: tick variants and simulate them.</td></tr>
+                  {!cmp?.rows.some((row) => showIncomplete || row.alphaId) ? (
+                    <tr><td colSpan={goal === 'correlation' ? 9 : 7} className="px-3 py-4 text-lo">No completed results. Include pending and failed runs to see the full history.</td></tr>
                   ) : null}
-                  {cmp?.rows.map((r) => (
+                  {cmp?.rows.filter((r) => showIncomplete || r.alphaId).map((r) => (
                     <tr key={r.trialId} className={cn('border-t border-border', better(r) && 'bg-success/10')}>
                       <td className="px-3 py-1.5">
                         <span className="grid min-w-0 gap-0.5">
                           <span className="block min-w-0 truncate font-data text-[11px] text-hi" title={r.expression}>{r.expression}</span>
-                          <AlphaActions alphaId={r.alphaId} expression={r.expression} passes={better(r) && !!r.passesBars && r.checked === true && !r.failedChecks?.length} submit={r.state === 'done'} turnover={r.turnover} returns={r.returns} drawdown={r.drawdown} />
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+                            <AlphaActions alphaId={r.alphaId} expression={r.expression} passes={better(r) && !!r.passesBars && r.checked === true && !r.failedChecks?.length} submit={r.state === 'done'} turnover={r.turnover} returns={r.returns} drawdown={r.drawdown} />
+                            {r.alphaId && o?.alphaId ? <Button className="shrink-0" size="sm" variant="outline" onClick={() => setEvidence({ original: o.alphaId, candidate: r.alphaId! })}>Compare P&L</Button> : null}
+                          </div>
                         </span>
                       </td>
                       <td className="px-2 py-1.5 text-md">{r.state}</td>
@@ -557,6 +563,7 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
               </table>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-3 py-2">
+              <Checkbox label="Include pending and failed" checked={showIncomplete} onChange={(e) => setShowIncomplete(e.target.checked)} />
               <span className="min-w-0 flex-1 truncate text-[11px] text-lo" title="Green rows beat the original at 80% of its Sharpe or more">{goal === 'turnover' ? 'Green: trades less, drawdown below returns.' : goal === 'drawdown' ? 'Green: drawdown below returns.' : 'Green: less correlated with your live alphas.'}</span>
               <Button size="sm" variant={uncheckedPassing ? 'accent' : 'ghost'} loading={busy === 'checks'} disabled={!uncheckedPassing} onClick={runChecks} title="Run BRAIN's own checks on every variant that passes the other bars, to see which checks each fails">
                 <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> BRAIN checks ({uncheckedPassing})
@@ -585,6 +592,9 @@ export function DecorrelateBench({ onOpenQueue }: { onOpenQueue?: () => void }) 
         ) : null}
       </Card>
 
+      {evidence ? <Drawer open title="Compare alpha performance" onClose={() => setEvidence(null)}>
+        <ExperimentEvidence compact original={evidence.original} candidate={evidence.candidate} />
+      </Drawer> : null}
       <Drawer
         open={browse && method === 'field' && tab === 'variants' && !!scope}
         title="Replacement fields"

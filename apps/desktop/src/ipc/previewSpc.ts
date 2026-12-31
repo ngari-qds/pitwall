@@ -138,7 +138,7 @@ export function previewSpc(gate: () => void): SpcApi {
   return {
     async spcRemoteCoverage() {
       gate();
-      return { reviewed: 0, usableSamples: 0, legacySamples: 0, legacyActive: 0, missingSamples: 0, unrecognizedSamples: 0, uniqueInstruments: 0, unclassifiedInstruments: 0, segments: {} };
+      return { reviewed: 0, activeSubmissions: 0, usableSamples: 0, legacySamples: 0, legacyActive: 0, missingSamples: 0, unrecognizedSamples: 0, uniqueInstruments: 0, unclassifiedInstruments: 0, segments: {} };
     },
     async spcOverview(): Promise<SpcOverview> {
       gate();

@@ -283,10 +283,50 @@ async fn bad_answers_get_one_repair_then_fail_and_refusals_surface() {
             category: Some("general_harms".into())
         }
     );
-    let err = agent::run(&provider, model, &s, "x", &pw_ai::NoTools, &pw_ai::NoLog)
+    let run = agent::run(&provider, model, &s, "x", &pw_ai::NoTools, &pw_ai::NoLog)
         .await
-        .unwrap_err();
-    assert_eq!(err, AiError::Budget(10_000));
+        .unwrap();
+    assert_eq!(run.output, json!({"drafts": []}));
+    assert_eq!(run.usage.total(), 11_000, "keep actual provider usage");
+}
+
+#[tokio::test]
+async fn truncated_grounded_output_gets_one_compact_retry_on_the_same_model() {
+    let reply = |stop, text, searches| json!({"model": "test", "stop_reason": stop,
+        "usage": {"input_tokens": 100, "output_tokens": 100, "server_tool_use": {"web_search_requests": searches}},
+        "content": [{"type": "text", "text": text}]});
+    let cut = reply("max_tokens", r#"{"drafts":["#, 3);
+    let done = reply("end_turn", r#"{"drafts":[]}"#, 1);
+    let (base, seen) = serve(vec![(200, cut), (200, done)]).await;
+    let provider = ClaudeProvider::with_base("test-key", &base).unwrap().without_fallbacks();
+    let mut model = models::pick(&provider.models().await.unwrap(), None).unwrap().clone();
+    model.capabilities = json!({"server_tools": {"web_search": {"supported": true}}});
+    let mut s = spec();
+    s.tools.clear();
+    s.web_search = Some(pw_ai::WebSearch { max_uses: 4 });
+    let run = agent::run(&provider, &model, &s, "x", &pw_ai::NoTools, &pw_ai::NoLog).await.unwrap();
+    assert_eq!(run.calls, 2);
+    assert_eq!(run.usage.web_searches, 4);
+    assert_eq!(run.answer_searches, 1);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.bodies[0]["model"], seen.bodies[1]["model"]);
+    assert_eq!(seen.bodies[0]["tools"], seen.bodies[1]["tools"]);
+    assert_eq!(seen.bodies[0]["messages"], seen.bodies[1]["messages"]);
+    assert!(seen.bodies[1]["system"][0]["text"].as_str().unwrap().contains("Finish promptly"));
+}
+
+#[tokio::test]
+async fn an_unfinished_turn_cannot_start_another_request_after_the_budget() {
+    let paused = json!({"model": "m", "stop_reason": "pause_turn",
+        "usage": usage(10_000, 20), "content": []});
+    let (base, seen) = serve(vec![(200, paused)]).await;
+    let provider = ClaudeProvider::with_base("test-key", &base).unwrap().without_fallbacks();
+    let listed = provider.models().await.unwrap();
+    let model = models::pick(&listed, None).unwrap();
+    let error = agent::run(&provider, model, &spec(), "x", &pw_ai::NoTools, &pw_ai::NoLog)
+        .await.unwrap_err();
+    assert_eq!(error, AiError::Budget(10_000));
+    assert_eq!(seen.lock().unwrap().bodies.len(), 1);
 }
 
 /// A searching agent: the search goes in as a server tool and no format is forced; a paused turn

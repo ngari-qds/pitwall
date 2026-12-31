@@ -181,7 +181,7 @@ pub struct CheckinConfig {
 }
 
 impl Core {
-    fn owner_home(&self) -> CmdResult<&Path> {
+    pub(crate) fn owner_home(&self) -> CmdResult<&Path> {
         if pw_auto::features::is_locked("owner") {
             return Err(CommandError::new(
                 "locked",

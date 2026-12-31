@@ -8,6 +8,7 @@ use std::collections::HashSet;
 mod studio;
 
 use pw_auto::Crew;
+use pw_auto::crew::SpcRun;
 use pw_auto::spc_prompts::{self as spc, Checked, Coverage};
 use pw_store::spc_prompts::{SpcInstrument, SpcPrompt, SpcPromptDraft, SpcRunOrigin, SpcRunRecord};
 use serde::Serialize;
@@ -536,31 +537,85 @@ impl Core {
     /// Runs a prompt with the AI Engineer standing in for the competition's model, checks the
     /// output locally and keeps it with the model that gave it.
     pub async fn spc_run(&self, id: String, search: bool, selected: Option<(String, String)>) -> CmdResult<SpcView> {
+        let listings = std::env::var("PITWALL_OPENFIGI_URL").unwrap_or_else(|_| pw_auto::spc_listings::OPENFIGI.into());
+        self.spc_run_using(id, search, selected, &listings).await
+    }
+
+    pub(crate) async fn spc_run_using(&self, id: String, search: bool, selected: Option<(String, String)>, listings: &str) -> CmdResult<SpcView> {
+        let (_, store) = self.gate().await?;
+        let prompt = store.spc_prompt(&id)?;
+        let selected = selected.as_ref().map(|(provider, model)| (provider.as_str(), model.as_str()));
+        let run = self.spc_sample(&prompt, search, selected, false).await?;
+        self.keep_spc_sample_using(&store, &prompt, run, listings).await
+    }
+
+    async fn spc_sample(&self, prompt: &SpcPrompt, search: bool, selected: Option<(&str, &str)>, replay: bool) -> CmdResult<SpcRun> {
         let (cap, store) = self.gate().await?;
         self.ensure_crew(cap.user_id(), &store, false).await;
-        let prompt = store.spc_prompt(&id)?;
         let crew = self.research().crew.clone();
         if search && selected.is_none() && !crew.spc_can_search() {
             return Err(invalid("Choose a connected model with web search, or paste an externally generated sample."));
         }
-        let run = crew
-            .spc_run_on(&prompt.prompt_text, search, selected.as_ref().map(|(provider, model)| (provider.as_str(), model.as_str())))
+        crew.spc_run_on(&prompt.prompt_text, search, selected, replay)
             .await
-            .map_err(ai_error)?;
+            .map_err(ai_error)
+    }
+
+    async fn keep_spc_sample(&self, store: &pw_store::Store, prompt: &SpcPrompt, run: SpcRun) -> CmdResult<SpcView> {
+        let listings = std::env::var("PITWALL_OPENFIGI_URL").unwrap_or_else(|_| pw_auto::spc_listings::OPENFIGI.into());
+        self.keep_spc_sample_using(store, prompt, run, &listings).await
+    }
+
+    async fn keep_spc_sample_using(&self, store: &pw_store::Store, prompt: &SpcPrompt, run: SpcRun, base: &str) -> CmdResult<SpcView> {
+        use pw_auto::spc_listings::{ListingStatus, Lookup, verify};
+        let checked = spc::check_output(&run.text);
+        let candidates: Vec<_> = checked.positions.iter().filter(|p| p.confidence_score != 0.0).collect();
+        if candidates.is_empty() {
+            let detail = checked.problems.first().map(String::as_str).unwrap_or("the output needs positions with nonzero confidence");
+            return Err(invalid(format!("This run produced no usable positions ({detail}). Previous samples are still saved.")));
+        }
+        let lookups: Vec<_> = candidates.iter().map(|p| Lookup {
+            isin: p.isin.clone(), ticker: p.ticker.clone(), mic: p.mic.clone(),
+        }).collect();
+        let results = verify(base, self.openfigi_key().as_deref(), &lookups).await
+            .map_err(|error| CommandError::new("network", format!("Listing verification could not complete. {error}")))?;
+        let mut listings = std::collections::HashMap::new();
+        let mut excluded = Vec::new();
+        let mut survivors = Vec::new();
+        for (position, listing) in candidates.into_iter().zip(results) {
+            if listing.status == ListingStatus::Listed {
+                listings.insert(position.isin.clone(), listing.detail);
+                survivors.push(position);
+            } else {
+                excluded.push(format!("{} {} ({})", position.ticker, position.mic, listing.status.as_str()));
+            }
+        }
+        if survivors.is_empty() {
+            return Err(invalid(format!("OpenFIGI could not verify the ISIN, ticker and venue together for any position. Previous samples are still saved. {}", excluded.join(", "))));
+        }
+        let output = serde_json::to_string_pretty(&survivors).map_err(|error| invalid(error.to_string()))?;
         let family = spc::model_family(&run.provider, &run.model);
         let version: String = run.model.chars().take(100).collect();
         let mut v = self
-            .spc_record(&store, &prompt, &run.text, Some(&family), Some(&version), SpcRunOrigin {
+            .spc_record(store, prompt, &output, Some(&family), Some(&version), SpcRunOrigin {
                 prompt_text: &prompt.prompt_text, provider: Some(&run.provider),
                 searched: Some(run.searched), searches: Some(run.searches),
-            })
+            }, &listings)
             .await?;
         v.last_run = Some(RunInfo {
             searched: run.searched,
             searches: run.searches,
         });
-        if search && run.searches == 0 && let Some(check) = v.check.as_mut() {
+        if run.searched && run.searches == 0 && let Some(check) = v.check.as_mut() {
             check.warnings.push("The provider reported no web searches. Verify current evidence before using this sample.".into());
+        }
+        if let Some(check) = v.check.as_mut() {
+            if !excluded.is_empty() {
+                check.warnings.push(format!("Excluded unverified listings: {}.", excluded.join(", ")));
+            }
+            if !checked.problems.is_empty() {
+                check.warnings.push(format!("Invalid rows were excluded. {}", checked.problems[0]));
+            }
         }
         self.notify("ai", "SPC research run finished", "Review the output and validation in Workbench → SPC prompts.");
         Ok(v)
@@ -582,7 +637,7 @@ impl Core {
             .filter(|v| !v.is_empty());
         self.spc_record(&store, &prompt, &output, model.as_deref(), version.as_deref(), SpcRunOrigin {
             prompt_text: &prompt.prompt_text, provider: None, searched: None, searches: None,
-        })
+        }, &Default::default())
             .await
     }
 
@@ -599,6 +654,7 @@ impl Core {
         model: Option<&str>,
         version: Option<&str>,
         origin: SpcRunOrigin<'_>,
+        verified_listings: &std::collections::HashMap<String, String>,
     ) -> CmdResult<SpcView> {
         let checked = spc::check_output(text);
         // How much of the previous output this one repeats.
@@ -622,6 +678,10 @@ impl Core {
             }
         }
         for instrument in &mut instruments {
+            if let Some(detail) = verified_listings.get(&instrument.isin) {
+                instrument.listing = Some("listed".into());
+                instrument.listing_detail = Some(detail.clone());
+            }
             if instrument.sector.is_none() && let Some(known) = sectors.get(&instrument.isin)
                 && known.len() == 1
             {
@@ -651,8 +711,12 @@ impl Core {
         self.flush_calls().await;
         let mut rows = rows.map_err(CommandError::from)?;
         for row in &mut rows.results {
-            if spc::is_legacy_sample(&row["sampleOutput"]) && let Some(fields) = row.as_object_mut() {
-                fields.insert("legacySample".into(), Value::Bool(true));
+            let legacy = spc::is_legacy_sample(&row["sampleOutput"]);
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert("legacySample".into(), Value::Bool(legacy));
+                if let Some(sample) = fields.get_mut("sampleOutput") && !sample.is_string() && !sample.is_null() {
+                    *sample = Value::String(sample.to_string());
+                }
             }
         }
         Ok(json!({"count": rows.count, "results": rows.results, "form": self.spc_live_form().await?}))

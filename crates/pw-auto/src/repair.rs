@@ -123,14 +123,33 @@ pub struct RepairPlan {
     pub inline_expression: Option<String>,
     pub settings: Option<Settings>,
     pub history: HistoryCheck,
+    pub action: &'static str,
+    pub sign_control: Option<RepairVariant>,
 }
 
 pub fn plan(store: &Store, catalog: &dyn Catalog, alpha_id: &str) -> pw_store::Result<RepairPlan> {
     let alpha = store.alpha(alpha_id)?;
     let source = alpha.regular.as_ref().and_then(|code| code.code.as_deref());
+    let sharpe = alpha.in_sample.as_ref().and_then(|s| s.sharpe);
+    let returns = alpha.in_sample.as_ref().and_then(|s| s.returns);
+    let negative = returns.is_some_and(|value| value < 0.0) || sharpe.is_some_and(|value| value < 0.0);
+    let positive = returns.is_some_and(|value| value > 0.0) && sharpe.is_some_and(|value| value > 0.0);
+    let china = alpha.settings.as_ref().is_some_and(|s| s.region == "CHN");
+    let eligible = alpha.status.as_deref() == Some("UNSUBMITTED")
+        || sharpe.is_some_and(|value| value.abs() >= 1.58);
+    let action = if china && !positive { "china" } else if !eligible { "ineligible" } else if negative { "negate" } else if positive { "repair" } else { "unverified" };
     let settings = alpha.settings.filter(|settings| settings.language.eq_ignore_ascii_case("FASTEXPR"));
+    let sign_control = if action == "negate" {
+        source.zip(settings.as_ref()).and_then(|(source, settings)| {
+            let expression = crate::judge::with_last(source, |last| Some(format!("-({last})")))?;
+            let scoped = crate::catalog::ScopedCatalog::new(store, catalog, settings).ok()?;
+            pw_fx::check(&expression, &scoped, &Default::default()).is_simulatable().then(|| RepairVariant {
+                name: "Simulate the inverse".into(), why: "Check the realized inverse before repairing its submission checks.".into(), expression, settings: settings.clone(),
+            })
+        })
+    } else { None };
     let mut failures = Vec::new();
-    for check in store.alpha_checks(alpha_id)?.into_iter().filter(|c| c.result.as_deref() == Some("FAIL")) {
+    for check in store.alpha_checks(alpha_id)?.into_iter().filter(|c| action == "repair" && matches!(c.result.as_deref(), Some("FAIL" | "WARN" | "WARNING"))) {
         let name = check.name.to_ascii_uppercase();
         let mut methods = Vec::new();
         let mut changes = Vec::new();
@@ -144,6 +163,7 @@ pub fn plan(store: &Store, catalog: &dyn Catalog, alpha_id: &str) -> pw_store::R
                 ("Industry ranks", "Test whether within-industry relative scores generalize across the eligible names.", "group_rank({x}, industry)"),
                 ("Sector residual", "Remove sector-level exposure that can be concentrated in one part of the universe.", "group_neutralize({x}, sector)"),
                 ("Bound extremes before ranking", "Reduce the influence of a few tail observations on the smaller universe.", "rank(winsorize({x}, std=3))"),
+                ("Partial industry neutralization", "Test whether removing part of the industry component retains the signal across slices.", "0.5 * {x} + 0.5 * group_neutralize({x}, industry)"),
             ]);
             changes.push(("Concentration cap", "Reduce the maximum weight of individual securities."));
             "The signal failed in a different market slice. Compare coverage and exposure by size, group and liquidity, and retest on both slices."
@@ -160,6 +180,7 @@ pub fn plan(store: &Store, catalog: &dyn Catalog, alpha_id: &str) -> pw_store::R
                 ("Short smoothing", "Reduce day-to-day noise while retaining a short reaction horizon.", "ts_mean({x}, 5)"),
                 ("Two-week trend", "See whether the slower part of the signal carries the return.", "ts_decay_linear({x}, 10)"),
                 ("Limit daily changes", "Check whether smaller day-to-day position changes retain the edge.", "hump({x}, hump=0.01)"),
+                ("Median filter", "Test whether isolated outlier days cause unnecessary position changes.", "ts_median({x}, 5)"),
             ]);
             changes.push(("More simulation decay", "Retest with smoother positions and compare the return and turnover together."));
             "Measure the cost of trading faster against the return it adds. Fitness can also fail because the underlying return or Sharpe is weak."
@@ -170,6 +191,12 @@ pub fn plan(store: &Store, catalog: &dyn Catalog, alpha_id: &str) -> pw_store::R
             ]);
             changes.push(("Less simulation decay", "Allow the same signal to update faster."));
             "The signal trades too infrequently. Check when the data actually updates and whether carry-forward hides newer information."
+        } else if name.contains("SHARPE") && ["2_YEAR", "2YEAR", "TWO_YEAR", "2Y"].iter().any(|marker| name.contains(marker)) {
+            methods.extend([
+                ("Control with slower updates", "Test a small turnover reduction against an untouched two-year evaluation window.", "ts_mean({x}, 5)"),
+                ("Control with robust ranks", "Check whether the weak window is driven by a few extreme cross-sectional observations.", "rank({x})"),
+            ]);
+            "Compare the latest two years against earlier observations. Inspect gaps, flat stretches, and changes in the signs of annual returns before tuning."
         } else if name.contains("SHARPE") || name.contains("RETURN") || name.contains("MARGIN") || name.contains("DRAWDOWN") {
             field_research = true;
             methods.extend([
@@ -218,7 +245,7 @@ pub fn plan(store: &Store, catalog: &dyn Catalog, alpha_id: &str) -> pw_store::R
         failures.push(Failure { check, diagnosis: diagnosis.into(), variants, field_research });
     }
     let series = store.series(alpha_id, pw_sync::pnl::PNL)?;
-    Ok(RepairPlan { failures, inline_expression: settings.as_ref().and_then(|_| source.and_then(inline)), settings, history: history(series.as_ref(), 6) })
+    Ok(RepairPlan { failures, action, sign_control, inline_expression: (action == "repair").then(|| settings.as_ref().and_then(|_| source.and_then(inline))).flatten(), settings, history: history(series.as_ref(), 6) })
 }
 
 #[cfg(test)]

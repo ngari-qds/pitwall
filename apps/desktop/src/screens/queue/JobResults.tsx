@@ -10,11 +10,12 @@ const PAGE = 40;
 const metric = (value: number | null) => value != null && Number.isFinite(value) ? value.toFixed(2) : '—';
 const progressLabel = (value: string) => titleCaseJob(value.replaceAll('_', ' '));
 
-export function QueueJobResults({ target, process, task, onAlpha }: {
+export function QueueJobResults({ target, process, task, onAlpha, onRepair }: {
   target: { id: string; task: boolean };
   process?: SimulationProcess;
   task?: Task;
   onAlpha: (id: string) => void;
+  onRepair: (id: string) => void;
 }) {
   const [page, setPage] = useState(0);
   const [rows, setRows] = useState<ManualTrial[] | null>(null);
@@ -65,6 +66,7 @@ export function QueueJobResults({ target, process, task, onAlpha }: {
           <tbody>{rows.slice(0, PAGE).map((row) => <tr className="border-t border-border" key={row.id}>
             <td className="min-w-0 px-1 py-1.5 sm:px-2">
               {row.alphaId ? <button type="button" className="ah-focus-ring block max-w-full truncate text-accent-ink" onClick={() => onAlpha(row.alphaId!)}>{row.alphaId}</button> : null}
+              {row.alphaId ? <button type="button" className="ah-focus-ring text-[10px] text-md underline" onClick={() => onRepair(row.alphaId!)}>Repair</button> : null}
               <div className="truncate font-data text-lo" title={row.expression}>{row.expression}</div>
               {row.error?.message ? <p className="truncate text-danger-ink" title={row.error.message}>{row.error.message}</p> : null}
             </td>

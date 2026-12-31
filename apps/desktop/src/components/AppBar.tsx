@@ -1,10 +1,11 @@
 import { cn } from '@pitwall/ui';
-import { Bell, BookOpen, ChevronUp, Database, FlaskConical, Gauge, Layers, ListOrdered, PieChart, Rocket, Search, Settings as SettingsIcon, ShieldCheck, Timer, UserRound, type LucideIcon } from 'lucide-react';
+import { Activity, Bell, BookOpen, ChevronUp, Database, FlaskConical, Gauge, Layers, ListOrdered, PieChart, Rocket, Search, Settings as SettingsIcon, ShieldCheck, Timer, Wrench, type LucideIcon } from 'lucide-react';
 import type { ActiveSession, HomeSummary } from '../ipc';
 import { fmtDuration, fmtInt } from '../lib/format';
 import { useNow } from '../lib/useSession';
-import { openSettings } from '../lib/intent';
+import { openSettings, openWorkspace, WORKSPACE_SHORTCUTS } from '../lib/intent';
 import { Logo } from './Logo';
+import { AccountDoodle } from './AccountDoodle';
 
 export type Screen = 'home' | 'missions' | 'workbench' | 'research' | 'queue' | 'alphas' | 'portfolio' | 'data' | 'settings';
 
@@ -21,7 +22,7 @@ export const SCREENS: { id: Screen; label: string; key: string; icon: LucideIcon
 ];
 
 /** The remaining share of BRAIN's reported quota. A neutral ring represents an unknown limit. */
-function QuotaRing({ quota }: { quota: HomeSummary['quota'] | undefined }) {
+function QuotaRing({ quota, account }: { quota: HomeSummary['quota'] | undefined; account: string }) {
   const pct = quota?.limit ? Math.max(0, Math.min(100, (100 * quota.remaining) / quota.limit)) : 0;
   const tone = quota?.remaining === 0 ? 'text-danger' : quota?.reserve != null && quota.remaining < quota.reserve ? 'text-gold' : 'text-accent';
   return <span className={cn('relative grid h-8 w-8 shrink-0 place-items-center', tone)} title={quota ? `${fmtInt(quota.remaining)} simulations left${quota.limit ? ` of ${fmtInt(quota.limit)}` : ''}` : 'Simulation quota has not been reported'}>
@@ -29,7 +30,7 @@ function QuotaRing({ quota }: { quota: HomeSummary['quota'] | undefined }) {
       <circle cx="18" cy="18" r="15" fill="none" stroke="var(--c-border-hi)" strokeWidth="2" />
       {quota?.limit ? <circle cx="18" cy="18" r="15" pathLength="100" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="2.5" strokeDasharray={`${pct} 100`} /> : null}
     </svg>
-    <UserRound className="h-3.5 w-3.5 text-md" aria-hidden="true" />
+    <AccountDoodle account={account} className="h-4 w-4" />
   </span>;
 }
 
@@ -79,22 +80,28 @@ export function AppBar({ screen, onNavigate, onSearch, session, quota, preview, 
         </button>
       </div>
       <nav aria-label="Workspaces" className="grid min-h-0 flex-1 auto-rows-min content-start gap-1 px-2 py-2">
-        {SCREENS.filter(({ id }) => id !== 'settings').map(({ id, label, icon: Icon }, index) => {
+        {SCREENS.filter(({ id }) => id !== 'settings').map(({ id, label, icon: Icon, group }, index, links) => {
           const active = screen === id;
-          const divider = index > 0 && ['missions', 'workbench', 'portfolio', 'settings'].includes(id);
-          return <div key={id} className={cn('grid', divider && 'mt-1 border-t border-border pt-1')}><button type="button" onClick={() => onNavigate(id)} aria-label={label}
+          const divider = index > 0 && links[index - 1].group !== group;
+          return <div key={id} className="grid">
+            {index > 0 ? <span aria-hidden="true" className={cn('block border-t', divider ? 'mb-1 mt-1 border-border-hi' : 'mx-3 border-border/60')} /> : null}
+            <button type="button" onClick={() => onNavigate(id)} aria-label={label}
             aria-current={active ? 'page' : undefined} title={label}
             className={cn('ah-focus-ring flex items-center gap-2.5 rounded-sm border-l-2 py-2 text-left text-[13px] font-semibold transition-colors [@media(min-height:850px)]:py-2.5',
               collapsed ? 'justify-center' : 'px-2.5', active ? 'border-accent bg-s3 text-hi' : 'border-transparent text-md hover:bg-s2 hover:text-hi')}>
             <Icon className={cn('h-4 w-4 shrink-0', active ? 'text-accent' : 'text-md')} aria-hidden="true" />
             {!collapsed ? <span className="truncate">{label}</span> : null}
-          </button></div>;
+          </button>
+          {id === 'alphas' ? <button type="button" aria-label="Alpha Repair" title="Alpha Repair" onClick={() => openWorkspace('repair')}
+            className={cn('ah-focus-ring flex items-center gap-2.5 rounded-sm py-1.5 text-left text-xs text-md hover:bg-s2 hover:text-hi', collapsed ? 'justify-center' : 'px-3')}>
+            <Wrench className="h-4 w-4" aria-hidden="true" />{collapsed ? null : 'Alpha Repair'}
+          </button> : null}</div>;
         })}
       </nav>
       <div className={cn('shrink-0 border-t border-border p-2', collapsed && 'px-1')}>
         <details className="group relative">
-          <summary aria-label="Account and settings" className={cn('ah-focus-ring flex cursor-pointer list-none items-center gap-2 rounded-md p-1.5 hover:bg-s2 [&::-webkit-details-marker]:hidden', collapsed && 'justify-center')}>
-            <QuotaRing quota={quota} />
+          <summary aria-label={`${session.userId}, ${quota ? `${fmtInt(quota.remaining)} simulations left` : 'quota pending'}, account and settings`} className={cn('ah-focus-ring flex cursor-pointer list-none items-center gap-2 rounded-md p-1.5 hover:bg-s2 [&::-webkit-details-marker]:hidden', collapsed && 'justify-center')}>
+            <QuotaRing quota={quota} account={session.userId} />
             {!collapsed ? <>
               <span className="grid min-w-0 flex-1">
                 <span className="truncate text-xs font-semibold">{session.userId}</span>
@@ -106,6 +113,16 @@ export function AppBar({ screen, onNavigate, onSearch, session, quota, preview, 
           <div className={cn('absolute bottom-full z-30 mb-2 grid w-52 gap-1 rounded-md border border-border bg-s1 p-2 shadow-elevated', collapsed && 'left-0')}>
             <span className="truncate px-2 py-1 text-xs text-md" title={session.email}>{session.email}</span>
             <SessionPill session={session} />
+            <button type="button" className="ah-focus-ring flex items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-hi hover:bg-s2" onClick={(event) => {
+              const menu = event.currentTarget.closest('details'); if (menu) menu.open = false;
+              window.dispatchEvent(new Event('pw:problems'));
+            }}><Activity className="h-3.5 w-3.5 text-md" />System Health</button>
+            <details className="px-2 py-1 text-xs text-md"><summary className="cursor-pointer">Workspace shortcuts</summary>
+              {(['compare', 'health', 'families', 'competitions'] as const).map((id) => <button key={id} type="button" className="block w-full rounded px-2 py-1.5 text-left text-hi hover:bg-s2" onClick={(event) => {
+                const menu = event.currentTarget.closest('details.group') as HTMLDetailsElement | null;
+                if (menu) menu.open = false; openWorkspace(id);
+              }}>{WORKSPACE_SHORTCUTS[id].label}</button>)}
+            </details>
             {([{ label: 'Settings', icon: SettingsIcon, section: 'session' }, { label: 'Notifications', icon: Bell, section: 'notifications' }, { label: 'Appearance', icon: BookOpen, section: 'appearance' }] as const).map(({ label, icon: Icon, section }) =>
               <button key={section} type="button" onClick={(event) => {
                 const menu = event.currentTarget.closest('details');

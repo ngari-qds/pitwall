@@ -176,6 +176,7 @@ async fn a_mission_runs_pauses_resumes_and_finishes_within_its_budget() {
         .unwrap();
     assert_eq!(outcome, RunOutcome::Interrupted);
     assert_eq!(store.task(&tasks[0]).unwrap().state, TaskState::Paused);
+    assert_eq!(store.mission(&mission).unwrap().status, RunStatus::Paused);
     let used_before = store.campaign(&campaign.id).unwrap().sims_used;
     assert!((8..24).contains(&used_before), "{used_before}");
 
@@ -186,8 +187,12 @@ async fn a_mission_runs_pauses_resumes_and_finishes_within_its_budget() {
         Governor::new(GovernorConfig::default()),
         Arc::new(RuleCrew),
     );
+    // A database from an older build can already have a paused task under a running mission.
+    store.set_mission_status(&mission, RunStatus::Running, None).unwrap();
     engine.recover().unwrap();
+    assert_eq!(store.mission(&mission).unwrap().status, RunStatus::Paused);
     engine.resume_mission(&mission).unwrap();
+    assert_eq!(store.mission(&mission).unwrap().status, RunStatus::Running);
     let ran = tokio::time::timeout(Duration::from_secs(120), engine.run_queued(&stop))
         .await
         .expect("the campaign finishes")
@@ -197,6 +202,7 @@ async fn a_mission_runs_pauses_resumes_and_finishes_within_its_budget() {
 
     let done = store.campaign(&campaign.id).unwrap();
     assert_eq!(done.status, RunStatus::Completed, "{:?}", done.stop_reason);
+    assert_eq!(store.mission(&mission).unwrap().status, RunStatus::Completed);
     assert!(done.sims_used <= 24, "{} simulations", done.sims_used);
     assert_eq!(store.task(&tasks[0]).unwrap().state, TaskState::Done);
 

@@ -389,6 +389,27 @@ fn candidate_finish((mut c, fields, settings, stage, metrics): RawCandidate) -> 
     Ok(c)
 }
 
+/// A mission follows its campaigns when the last runnable campaign pauses or the first resumes.
+/// Leave draft and terminal missions under their explicit lifecycle transitions.
+fn sync_mission_pause(conn: &rusqlite::Connection, id: Option<&str>, now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE mission SET status = CASE status WHEN 'running' THEN 'paused' ELSE 'running' END,
+                updated_at = ?2
+         WHERE (?1 IS NULL OR id = ?1) AND deleted_at IS NULL AND (
+             (status = 'paused' AND EXISTS (
+                 SELECT 1 FROM campaign c WHERE c.mission_id = mission.id
+                    AND c.deleted_at IS NULL AND c.status = 'running'))
+             OR (status = 'running' AND EXISTS (
+                 SELECT 1 FROM campaign c WHERE c.mission_id = mission.id
+                    AND c.deleted_at IS NULL AND c.status = 'paused')
+                 AND NOT EXISTS (
+                 SELECT 1 FROM campaign c WHERE c.mission_id = mission.id
+                    AND c.deleted_at IS NULL AND c.status IN ('running', 'draft'))))",
+        params![id, now],
+    )?;
+    Ok(())
+}
+
 impl Store {
     // ── Missions ─────────────────────────────────────────────────────────────────────────────────
 
@@ -699,20 +720,45 @@ impl Store {
             status,
             RunStatus::Completed | RunStatus::Stopped | RunStatus::Failed
         );
-        let n = self.conn().execute(
-            "UPDATE campaign SET status = ?2, stop_reason = COALESCE(?3, stop_reason), updated_at = ?4,
+        self.tx(|tx| {
+            let n = tx.execute(
+                "UPDATE campaign SET status = ?2, stop_reason = COALESCE(?3, stop_reason), updated_at = ?4,
                 started_at = CASE WHEN ?5 THEN COALESCE(started_at, ?4) ELSE started_at END,
                 finished_at = CASE WHEN ?6 THEN ?4 ELSE finished_at END
              WHERE id = ?1 AND deleted_at IS NULL AND (status <> 'stopped' OR ?2 = 'stopped')
                AND (?2 = 'stopped' OR NOT EXISTS (
                    SELECT 1 FROM mission m WHERE m.id = campaign.mission_id
                    AND (m.status = 'stopped' OR m.deleted_at IS NOT NULL)))",
-            params![id, status.as_str(), stop_reason, now, started, finished],
+                params![id, status.as_str(), stop_reason, now, started, finished],
+            )?;
+            let mission: Option<String> = tx.query_row(
+                "SELECT mission_id FROM campaign WHERE id = ?1", [id], |row| row.get(0)
+            ).optional()?.ok_or_else(|| StoreError::NotFound(format!("campaign {id}")))?;
+            if n > 0 && let Some(mission) = mission {
+                sync_mission_pause(tx, Some(&mission), now)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Recover a campaign whose task was paused before the runner saved the campaign state.
+    pub fn pending_campaign_pauses(&self) -> Result<Vec<String>> {
+        let conn = self.read();
+        let mut query = conn.prepare(
+            "SELECT c.id FROM campaign c JOIN task t ON t.id = c.task_id
+             LEFT JOIN mission m ON m.id = c.mission_id
+             WHERE c.status = 'running' AND c.deleted_at IS NULL AND t.state = 'paused'
+               AND (m.id IS NULL OR (m.status IN ('running', 'paused') AND m.deleted_at IS NULL))",
         )?;
-        if n == 0 {
-            self.campaign(id)?;
-        }
-        Ok(())
+        Ok(query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn reconcile_mission_pauses(&self) -> Result<()> {
+        sync_mission_pause(&self.conn(), None, now_ms())
+    }
+
+    pub fn reconcile_mission_pause(&self, id: &str) -> Result<()> {
+        sync_mission_pause(&self.conn(), Some(id), now_ms())
     }
 
     pub fn set_campaign_task(&self, id: &str, task_id: &str) -> Result<()> {

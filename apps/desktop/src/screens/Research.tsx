@@ -18,6 +18,8 @@ import { useScreenActive } from '../lib/screenActive';
 import { Drawer } from '../components/Drawer';
 import { WebResearch } from './research/WebResearch';
 import { CommunityNotes } from './research/CommunityNotes';
+import { ExperimentEvidence } from '../components/ExperimentEvidence';
+import { useDestination } from '../lib/useDestination';
 
 type Tab = 'plan' | 'trials' | 'integrity' | 'log';
 const NEW = '@new';
@@ -29,6 +31,7 @@ const NEW = '@new';
  * in the unfiled inbox until an idea claims them.
  */
 export function Research() {
+  const [destination, setDestination] = useDestination('research');
   const [overview, setOverview] = useState<LedgerOverview | null>(null);
   const [selected, setSelected] = useRemembered<string | null>(KEYS.selected, null);
   const [view, setView] = useState<HypothesisView | null>(null);
@@ -143,6 +146,7 @@ export function Research() {
     <div className="flex h-full min-h-0 flex-col gap-3">
       <PageHeader title="Research" subtitle="Hypotheses written before simulating, every try counted, held-out periods sealed, decisions with reasons"
         actions={<div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" onClick={() => setDestination(destination ? null : { id: 'compare' })}>{destination ? 'Research ledger' : 'Experiment Compare'}</Button>
           <Button size="sm" variant="outline" onClick={() => setWebOpen(true)}>Web research</Button>
           <Button size="sm" variant="outline" onClick={() => setCommunityOpen(true)}>Community drafts</Button>
         </div>} />
@@ -150,8 +154,9 @@ export function Research() {
         <WebResearch />
       </Drawer>
       <Drawer open={communityOpen} title="Community drafts" onClose={() => setCommunityOpen(false)}>
-        <CommunityNotes />
+        {communityOpen ? <CommunityNotes research={view} /> : null}
       </Drawer>
+      {destination?.id === 'compare' ? <div className="min-h-0 flex-1 overflow-auto"><ExperimentEvidence key={destination.alphaId ?? 'compare'} original={destination.alphaId} /></div> : <>
       <ScreenGuide id="research" steps={['Write a hypothesis before simulating', 'Seal its plan and held-out period', 'Simulate under it, then decide with the integrity numbers']} />
       <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[18rem_minmax(0,1fr)] 2xl:grid-cols-[22rem_minmax(0,1fr)]">
         <Card className="flex min-h-0 flex-col p-4">
@@ -264,7 +269,7 @@ export function Research() {
             />
           ) : null}
         </div>
-      </div>
+      </div></>}
     </div>
   );
 }

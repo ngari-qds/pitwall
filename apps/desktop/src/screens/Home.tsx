@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Callout, Card, ErrorState, PageHeader, SkeletonBox, cn } from '@pitwall/ui';
 import { ArrowRight, Rocket } from 'lucide-react';
-import { api, type ActiveSession, type HomeSummary, type ManualTrial, type OnboardingState, type QueueOverview, type ResearchOverview, type StrategyOverview } from '../ipc';
+import { api, type ActiveSession, type Concurrency, type HomeSummary, type ManualTrial, type OnboardingState, type QueueOverview, type ResearchOverview, type StrategyOverview } from '../ipc';
 import { fmtAgo, fmtInt } from '../lib/format';
-import { openAlpha, openData, openMissions, openQueue, openSettings } from '../lib/intent';
+import { openAlpha, openData, openMissions, openQueue } from '../lib/intent';
 import { useNow } from '../lib/useSession';
 import type { Screen } from '../components/AppBar';
 import { SOURCE_LABEL, processTitle } from './Queue';
@@ -11,6 +11,7 @@ import { pyramidStatus } from './portfolio/PyramidsTab';
 import { StartPanel } from './home/StartPanel';
 import { Welcome } from './home/Welcome';
 import { useScreenActive } from '../lib/screenActive';
+import { BrainSlots, brainSlotsTitle, useBrainSlots } from '../components/BrainSlots';
 
 const today = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 const two = (x: number | null | undefined) => (x == null || !Number.isFinite(x) ? '—' : x.toFixed(2));
@@ -110,7 +111,7 @@ function Dashboard({ summary, now, onNavigate }: { summary: HomeSummary | undefi
     api.strategyOverview().then(setStrategy).catch(() => undefined);
   }, []);
 
-  const c = queue?.concurrency;
+  const c = useBrainSlots();
   return (
     <>
       <section className="grid shrink-0 grid-cols-3 gap-2 lg:grid-cols-6" aria-label="Today at a glance">
@@ -123,13 +124,11 @@ function Dashboard({ summary, now, onNavigate }: { summary: HomeSummary | undefi
               hint={summary.quota ? `${summary.quota.limit ? `of ${fmtInt(summary.quota.limit)} · ` : ''}reported ${fmtAgo(summary.quota.reportedAt, now)}` : 'known after the first simulation'}
               onClick={() => openQueue('api')}
             />
-            <Tile
-              label="BRAIN slots"
-              value={c ? `${c.inFlight}/${c.effective}` : '—'}
-              tone={c && c.effective < c.limit ? 'danger' : 'hi'}
-              hint={c ? (c.effective < c.limit ? `held below ${c.limit} after BRAIN said full` : `your setting ${c.limit} of 8 · ${c.lanes} campaign(s) at once`) : 'requests with BRAIN now'}
-              onClick={() => openSettings('simulation')}
-            />
+            <div className="min-w-0 border border-border bg-s1 px-3 py-2 shadow-card" title={c ? brainSlotsTitle(c) : undefined}>
+              <p className="truncate font-body text-[10px] font-semibold uppercase tracking-widest text-lo">BRAIN slots</p>
+              <p className={cn('font-data text-xl leading-tight', c && c.effective < c.limit ? 'text-gold-ink' : 'text-hi')}>{c ? `${c.inFlight}/${c.effective}` : '—'}</p>
+              <p className="truncate text-[11px] text-lo">{c ? `In use / Pitwall cap · ${c.accountLimit} shared` : 'Requests tracked by Pitwall'}</p>
+            </div>
             <Tile
               label="Queued"
               value={fmtInt(summary.queue.simsQueued)}
@@ -166,7 +165,7 @@ function Dashboard({ summary, now, onNavigate }: { summary: HomeSummary | undefi
       </section> : null}
       <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto lg:grid-cols-3 lg:overflow-visible">
         <StartPanel onNavigate={onNavigate} />
-        <NowCard queue={queue} recent={recent} />
+        <NowCard queue={queue} recent={recent} concurrency={c} />
         <QuarterCard strategy={strategy} onNavigate={onNavigate} />
       </div>
     </>
@@ -185,19 +184,8 @@ function CardTitle({ title, eyebrow, action }: { title: string; eyebrow: string;
   );
 }
 
-function Slots({ used, cap, limit }: { used: number; cap: number; limit: number }) {
-  return (
-    <span className="flex gap-0.5" aria-label={`${used} of ${cap} requests with BRAIN`}>
-      {Array.from({ length: 8 }, (_, i) => (
-        <span key={i} className={cn('h-2.5 w-4', i < used ? 'bg-accent' : i < cap ? 'border border-accent/60' : i < limit ? 'border border-dashed border-gold' : 'border border-border')} />
-      ))}
-    </span>
-  );
-}
-
 /** What is with BRAIN now, by where it came from, and the latest results. */
-function NowCard({ queue, recent }: { queue: QueueOverview | null; recent: ManualTrial[] }) {
-  const c = queue?.concurrency;
+function NowCard({ queue, recent, concurrency }: { queue: QueueOverview | null; recent: ManualTrial[]; concurrency: Concurrency | null }) {
   const activeProcesses = (queue?.processes ?? []).filter((process) => process.running || process.waiting);
   const sources = (queue?.sources ?? []).filter((s) => s.active > 0);
   return (
@@ -211,15 +199,7 @@ function NowCard({ queue, recent }: { queue: QueueOverview | null; recent: Manua
           </Button>
         }
       />
-      <div className="mb-2 flex shrink-0 flex-wrap items-center gap-2 text-[11px] text-md">
-        {c ? <Slots used={c.inFlight} cap={c.effective} limit={c.limit} /> : null}
-        {c ? (
-          <span>
-            {c.inFlight} of {c.effective} slot(s) in use{c.superInFlight ? ` · ${c.superInFlight} super` : ''}
-            {c.agnosticInFlight ? ` · ${c.agnosticInFlight} region-agnostic` : ''}
-          </span>
-        ) : null}
-      </div>
+      {concurrency ? <div className="mb-2 shrink-0"><BrainSlots concurrency={concurrency} /></div> : null}
       {sources.length ? (
         <div className="mb-2 flex shrink-0 flex-wrap gap-1">
           {sources.map((s) => (

@@ -6,12 +6,16 @@ const locked = (process.env.PITWALL_LOCK ?? '')
   .split(',')
   .map((s) => s.trim().toLowerCase())
   .filter(Boolean);
+if ((!process.env.PITWALL_CHINA_LAB_OWNER?.trim() || locked.includes('owner')) && !locked.includes('china-lab')) {
+  locked.push('china-lab');
+}
 
 // Each lockable feature's screen module(s) and the named exports they must stub, so a locked
 // feature's code is excluded from the bundle entirely rather than shipped and hidden.
 // Each lockable feature's screen module(s), matched on the import specifier's tail, and the named
 // exports the stub must provide.
 const LOCKED_MODULES: Record<string, { module: string; exports: string[] }[]> = {
+  'china-lab': [{ module: 'ChinaLab', exports: ['ChinaLab'] }],
   "spc-research": [{ module: "SpcResearch", exports: ["SpcResearch"] }],
   ladder: [
     { module: 'LadderBench', exports: ['LadderBench'] },

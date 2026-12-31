@@ -172,6 +172,7 @@ export function SpcBench({ competition = false, onReadiness }: { competition?: b
   }
 
   const { ai } = useCrew();
+  const searching = search;
   const executionModels = o?.executionModels ?? [];
   const eligibleModels = executionModels.filter((choice) => !searching || choice.canSearch);
   const providers = [...new Set(eligibleModels.map((choice) => choice.provider))].sort();
@@ -200,7 +201,6 @@ export function SpcBench({ competition = false, onReadiness }: { competition?: b
   const checkedListings = rows.some((r) => r.listing);
   const wrongListings = rows.filter((row) => row.listing === 'otherExchange' || row.listing === 'tickerMismatch').length;
   const tooFew = !!current && ['rules', 'ai'].includes(current.prompt.source) && (check?.positions.length ?? 0) < 3;
-  const searching = search;
   const steps = [
     { id: 'prompt', title: 'Prompt', summary: current ? `${current.chars.toLocaleString()} / 10,000 characters` : 'write or generate one', done: !!current },
     { id: 'run', title: 'Run & check', summary: check ? (check.problems.length ? `${check.problems.length} problem(s)` : `${check.positions.length} positions pass`) : 'not run yet', disabled: !current, done: !!check && !check.problems.length },

@@ -58,6 +58,7 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
   const [rungTrials, setRungTrials] = useRemembered<string[]>('workbench.ladder.trials', []);
   // A rung built or judged while you were elsewhere is here when you come back.
   const [judged] = useRemembered<TrialJudged[] | null>('workbench.ladder.judged', null);
+  const [parentIds, setParentIds] = useRemembered<string[]>('workbench.ladder.parents', []);
   const building = useJob('ladder.rung');
   const judging = useJob('ladder.judge');
   const [standing, setStanding] = useState<OperatorStanding | null>(null);
@@ -102,6 +103,7 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
       await runJob('ladder.rung', () => api.ladderRung({ settings, fields, wrap, spec: effective, rung: number, baseline }), (r) => {
         remember('workbench.ladder.rung', r);
         remember('workbench.ladder.judged', null);
+        remember('workbench.ladder.parents', []);
         // The new rung's own simulations are judged next, not the previous rung's.
         remember('workbench.ladder.trials', []);
         remember('workbench.ladder.tab', 'expressions');
@@ -206,6 +208,11 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
     return ranked;
   }, [judged]);
   const best = shown.slice(0, Math.max(1, effective.topK));
+  const pickedIds = useMemo(() => new Set(parentIds), [parentIds]);
+  const picked = parentIds.length ? shown.filter((row) => pickedIds.has(row.trialId)) : [];
+  const parents = picked.length ? picked : best;
+  const parentCount = parents.length;
+  const nextParentIds = new Set(parents.map((row) => row.trialId));
   const pageSize = 60;
   const rowCount = tab === 'results' ? shown.length : tab === 'left' ? (rung?.skipped.length ?? 0) : (rung?.items.length ?? 0);
   const pageCount = Math.max(1, Math.ceil(rowCount / pageSize));
@@ -298,16 +305,19 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
             <Button size="sm" variant="outline" loading={judging} disabled={!rungTrials.length || judging} onClick={judge} title="Judge by absolute Sharpe, then higher sign-adjusted fitness and lower turnover within each Sharpe band">
               <Scale className="h-3.5 w-3.5" aria-hidden="true" /> Judge {rungTrials.length || ''}
             </Button>
-            <Button size="sm" variant="outline" disabled={!best.length || !rung || building} loading={building && !!judged} onClick={() => build(best.map((b) => b.trialId), (rung?.rung ?? 0) + 1)} title={target ? `The target is reached; wrap the best ${best.length} to test further` : `Wrap each of the best ${best.length}`}>
-              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" /> Wrap the best {best.length || ''}
+            <Button size="sm" variant="outline" disabled={!parentCount || !rung || building || judging} loading={building && !!judged} onClick={() => rung && build(parents.map((parent) => parent.trialId), rung.rung + 1)}>
+              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" /> {picked.length ? 'Wrap selected' : 'Wrap the best'} {parentCount || ''}
             </Button>
             {onOpenQueue ? <Button size="sm" variant="ghost" onClick={onOpenQueue}>Queue</Button> : null}
           </span>
         </div>
-        {best.length ? <details className="shrink-0 text-xs text-md">
-          <summary className="cursor-pointer">Next rung parents in rank order</summary>
-          <ol className="ml-5 list-decimal">{best.map((parent) => <li key={parent.trialId}><code className="break-all">{parent.signedExpression ?? parent.expression}</code></li>)}</ol>
-        </details> : null}
+        {parentCount ? <div className="flex shrink-0 flex-wrap items-start gap-2 text-xs text-md">
+          <details className="min-w-0 flex-1">
+            <summary className="cursor-pointer">Next rung parents · {picked.length ? 'manual selection' : 'ranked results'}</summary>
+            <ol className="ml-5 max-h-28 list-decimal overflow-y-auto">{parents.map((parent) => <li key={parent.trialId}><code className="break-all">{parent.signedExpression ?? parent.expression}</code></li>)}</ol>
+          </details>
+          {picked.length ? <Button size="sm" variant="ghost" disabled={building} onClick={() => setParentIds([])}>Use ranked results</Button> : null}
+        </div> : null}
         {rung?.notes.length ? <Callout tone="accent" className="shrink-0 text-xs">{rung.notes.join(' · ')}</Callout> : null}
         {target && target.reversed ? (
           <Callout tone="gold" className="shrink-0 text-xs">
@@ -386,6 +396,7 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
                   <tr>
                     <th className="w-8 px-2 py-1 font-normal">#</th>
                     <th className="px-2 py-1 font-normal">Expression</th>
+                    <th className="w-12 px-1 py-1 text-center font-normal" title="Choose which results to wrap in the next rung">Wrap</th>
                     <th className="w-16 px-2 py-1 text-right font-normal" aria-sort="descending" title="Absolute Sharpe. Negative results are ranked as their negation.">Sharpe</th>
                     <th className="w-16 px-2 py-1 text-right font-normal" title="Fitness with the sign applied for negated results">Fitness</th>
                     <th className="w-20 px-2 py-1 text-right font-normal">Turnover</th>
@@ -395,9 +406,17 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
                 </thead>
                 <tbody>
                   {shown.slice(from, to).map((j, index) => (
-                    <tr key={j.trialId} className={cn('border-t border-border', best.includes(j) && 'bg-accent/5')}>
+                    <tr key={j.trialId} className={cn('border-t border-border', nextParentIds.has(j.trialId) && 'bg-accent/5')}>
                       <td className="px-2 py-1 font-data text-lo">{from + index + 1}</td>
                       <td className="truncate px-2 py-1 font-data text-hi" title={j.expression ?? ''}>{j.expression ?? j.trialId}</td>
+                      <td className="px-1 py-1 text-center">
+                        <input type="checkbox" checked={pickedIds.has(j.trialId)} disabled={building || judging}
+                          aria-label={`Wrap result ${from + index + 1}: ${j.expression ?? j.trialId}`}
+                          onChange={(event) => {
+                            const checked = event.target.checked;
+                            setParentIds((ids) => checked ? [...ids, j.trialId] : ids.filter((id) => id !== j.trialId));
+                          }} />
+                      </td>
                       <td className="px-2 py-1 text-right font-data" title={j.reversed ? `As simulated: ${fmt(j.sharpe)}` : undefined}>{fmt(Math.abs(j.sharpe))}</td>
                       <td className="px-2 py-1 text-right font-data" title={j.reversed ? `As simulated: ${fmt(j.fitness)}` : undefined}>{fmt(rankingFitness(j))}</td>
                       <td className="px-2 py-1 text-right font-data">{j.turnover == null ? '—' : `${Math.round(j.turnover * 100)}%`}</td>

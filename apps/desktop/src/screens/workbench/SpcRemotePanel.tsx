@@ -87,9 +87,10 @@ export function SpcRemotePanel({ version = 0 }: { version?: number }) {
       {coverage ? (
         <Callout title={coverage.usableSamples ? `${Object.keys(coverage.segments).length} / 5 segments from current-format samples` : 'Current-format coverage unavailable'} tone={Object.keys(coverage.segments).length >= 5 ? 'success' : 'accent'}>
           {Object.keys(coverage.segments).length > 0 ? <p>{Object.entries(coverage.segments).map(([name, prompts]) => `${name} (${prompts})`).join(' · ')}</p> : null}
-          <p>{coverage.usableSamples} usable current-format samples across {coverage.reviewed} submissions · {coverage.uniqueInstruments} instruments · {coverage.unclassifiedInstruments} without a known sector.</p>
-          <p>{coverage.legacySamples} legacy samples excluded from the comparison · {coverage.legacyActive} active on BRAIN.</p>
-          <p>Other eligible entries had {coverage.missingSamples} missing samples and {coverage.unrecognizedSamples} samples the current checks could not read.</p>
+          <p>{coverage.reviewed} BRAIN submissions · {coverage.activeSubmissions} active with positive weight · {coverage.usableSamples} count toward this estimate.</p>
+          <p>{coverage.uniqueInstruments} distinct instruments · {coverage.unclassifiedInstruments} without a confirmed sector classification.</p>
+          <p>{coverage.legacySamples} legacy samples excluded from comparison · {coverage.legacyActive} active with positive weight.</p>
+          <p>Other active entries had {coverage.missingSamples} missing samples and {coverage.unrecognizedSamples} samples that did not pass the current format checks.</p>
         </Callout>
       ) : null}
       {error ? <Callout tone="danger">{error}</Callout> : null}

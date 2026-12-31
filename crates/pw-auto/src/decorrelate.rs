@@ -524,6 +524,16 @@ fn rewrites(
         .filter(|g| catalog.field(g).is_some())
         .collect();
     if !groups.is_empty() {
+        if vocab.lists("group_neutralize") {
+            for g in groups.iter().take(2) {
+                add(
+                    format!("0.5 * ({f}) + 0.5 * group_neutralize(({f}), {g})"),
+                    "group",
+                    format!("Partial {g} neutralization"),
+                    "Take out half the peer mean and compare it with the unchanged signal and fully neutralized control.".into(),
+                );
+            }
+        }
         for (i, op) in shuffled(vocab.ops(Role::Group), seed)
             .iter()
             .take(PER_KIND)
@@ -721,7 +731,7 @@ pub fn variants(
 /// Removes one operator occurrence while preserving its first positional input and the rest
 /// of the program. The caller checks the result against the scope catalog.
 fn ablations(expression: &str) -> Vec<Rewrite> {
-    use pw_fx::ast::{ExprKind, StmtKind};
+    use pw_fx::ast::{BinOp, ExprKind, StmtKind};
     if crate::features::is_locked("advanced-alpha") {
         return Vec::new();
     }
@@ -736,18 +746,26 @@ fn ablations(expression: &str) -> Vec<Rewrite> {
             StmtKind::Error => continue,
         };
         value.walk(&mut |node| {
-            let ExprKind::Call { callee, args } = &node.kind else { return; };
-            let Some(arg) = args.first().filter(|arg| arg.name.is_none()) else { return; };
-            if variants.len() >= 64 { return; }
-            let mut changed = expression.to_owned();
-            let operand = pw_fx::printer::format_expr(&arg.value);
-            changed.replace_range(node.span.start..node.span.end, &format!("({operand})"));
-            variants.push((
-                changed,
-                "ablation",
-                format!("Remove {} at column {}", callee.name, callee.span.start + 1),
-                "Measure how this occurrence contributes to the signal and its correlation.".into(),
-            ));
+            let mut add = |branch: String, label: String| {
+                if variants.len() >= 64 { return; }
+                let mut changed = expression.to_owned();
+                changed.replace_range(node.span.start..node.span.end, &format!("({branch})"));
+                variants.push((changed, "ablation", label,
+                    "Measure how this branch contributes to the signal and its correlation.".into()));
+            };
+            match &node.kind {
+                ExprKind::Call { callee, args } => {
+                    if let Some(arg) = args.first().filter(|arg| arg.name.is_none()) {
+                        add(pw_fx::printer::format_expr(&arg.value), format!("Remove {} at position {}", callee.name, callee.span.start + 1));
+                    }
+                }
+                ExprKind::Binary { op: op @ (BinOp::Add | BinOp::Sub), lhs, rhs } => {
+                    add(pw_fx::printer::format_expr(lhs), format!("Drop the right term at position {}", node.span.start + 1));
+                    let right = pw_fx::printer::format_expr(rhs);
+                    add(if *op == BinOp::Sub { format!("-({right})") } else { right }, format!("Drop the left term at position {}", node.span.start + 1));
+                }
+                _ => {}
+            }
         });
     }
     variants
@@ -1046,6 +1064,25 @@ pub fn plan_for(
         }
     }
     if let Some(s) = &original.settings {
+        if goal == Goal::Correlation && ["rank", "bucket", "densify", "group_neutralize"]
+            .iter().all(|op| catalog.operator(op).is_some() && catalog.withheld(op).is_none())
+        {
+            let scope = pw_store::catalog::ScopeKey::new(&s.instrument_type, &s.region, s.delay, &s.universe);
+            let scoped_fields = store.fields_in_scope(&scope)?;
+            let mut seen: BTreeSet<_> = variants.iter().filter_map(|v| pw_fx::canonical(&v.expression).map(|c| c.hash)).collect();
+            for (field, label) in [("cap", "Size-matched peer spread"), ("adv20", "Liquidity-matched peer spread")] {
+                if !scoped_fields.iter().any(|(id, kind, _)| id == field && kind.eq_ignore_ascii_case("matrix")) { continue; }
+                let Some(expression) = crate::judge::with_last(&original.expression, |last| Some(format!(
+                    "group_neutralize(({last}), densify(bucket(rank({field}), range=\"0,1,0.2\")))"
+                ))) else { continue };
+                let checked = pw_fx::check(&expression, catalog, &Default::default());
+                if checked.fit_to_draft() && checked.canonical.is_some_and(|c| seen.insert(c.hash)) {
+                    variants.push(Variant { expression, kind: "group".into(), change: label.into(),
+                        why: format!("Subtract the mean among peers in each {field} quintile. This adds {field} as a matrix input."),
+                        settings: None, method: "rewrite".into() });
+                }
+            }
+        }
         let offered = store.neutralizations_for(&s.instrument_type, &s.region, s.delay)?;
         for (settings, change, why) in goal_settings(s, goal, &offered) {
             variants.push(Variant {
@@ -1396,10 +1433,15 @@ mod tests {
     #[test]
     fn ablation_changes_one_occurrence_and_preserves_assignments() {
         let variants = ablations("x = rank(close); rank(x) + rank(volume)");
-        assert_eq!(variants.len(), 3);
-        assert_eq!(variants[0].0, "x = (close); rank(x) + rank(volume)");
-        assert_eq!(variants[1].0, "x = rank(close); (x) + rank(volume)");
-        assert_eq!(variants[2].0, "x = rank(close); rank(x) + (volume)");
+        let expressions: BTreeSet<_> = variants.iter().map(|variant| variant.0.as_str()).collect();
+        assert_eq!(expressions, BTreeSet::from([
+            "x = (close); rank(x) + rank(volume)",
+            "x = rank(close); (x) + rank(volume)",
+            "x = rank(close); rank(x) + (volume)",
+            "x = rank(close); (rank(x))",
+            "x = rank(close); (rank(volume))",
+        ]));
+        assert!(ablations("close - open").iter().any(|variant| variant.0 == "(-(open))"));
     }
 
     fn account() -> pw_fx::MemoryCatalog {

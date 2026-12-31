@@ -1794,6 +1794,9 @@ pub enum SyncCommand {
         status: Option<String>,
         #[arg(long)]
         limit: Option<u32>,
+        /// Fetch a specific saved alpha. Repeat to choose a bounded comparison set.
+        #[arg(long = "alpha-id")]
+        alpha_ids: Vec<String>,
         #[arg(long)]
         refresh: bool,
         /// BRAIN's other record sets too: yearly-stats, turnover. Comma-separated.

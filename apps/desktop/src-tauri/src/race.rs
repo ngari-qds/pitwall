@@ -610,14 +610,17 @@ impl Core {
 
     pub async fn queue_overview(&self, compact: bool) -> CmdResult<QueueOverview> {
         let (_, store) = self.gate().await?;
+        let quota = self.governor().quota();
+        let mut concurrency = store.concurrency()?;
+        concurrency.brain_paused_secs = quota.paused_secs;
         Ok(QueueOverview {
             counts: store.queue_counts()?,
             jobs: store.jobs(&[], 60)?.into_iter().map(JobView::from).collect(),
             trials: if compact { Vec::new() } else { store.manual_trials(100)? },
-            quota: self.governor().quota(),
+            quota,
             runner: self.race_hub().status(),
             api: store.api_stats_since(pw_store::now_ms() - 3_600_000)?,
-            concurrency: store.concurrency()?,
+            concurrency,
             active: if compact { Vec::new() } else { store.queue_trials(None, true, 300)? },
             processes: store.simulation_processes()?,
             sources: store.queue_sources()?,

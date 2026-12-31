@@ -365,15 +365,7 @@ async fn send_one(
     }
     // One setting for everything: requests at once (less for a while after BRAIN said its limit
     // was full, since the website shares the slots), SuperAlphas and region-agnostic alphas apart.
-    let c = store.concurrency()?;
-    if c.in_flight >= c.effective {
-        return Ok(false);
-    }
-    let job = match store.claim_next_limited(
-        now_ms(),
-        c.super_in_flight < c.super_limit,
-        c.agnostic_in_flight < c.agnostic_limit,
-    )? {
+    let job = match store.claim_next_for_dispatch(now_ms())? {
         Some(j) => j,
         None => return Ok(false),
     };

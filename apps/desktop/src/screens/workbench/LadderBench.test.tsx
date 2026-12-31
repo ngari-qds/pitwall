@@ -24,17 +24,31 @@ function result(trialId: string, overrides: Partial<TrialJudged> = {}): TrialJud
   };
 }
 
-function renderSavedResults(results: TrialJudged[]) {
+function renderSavedResults(results: TrialJudged[], parents: string[] = []) {
   const storage = new Map([
     ['pw.workbench.ladder.tab', JSON.stringify('results')],
     ['pw.workbench.ladder.judged', JSON.stringify(results)],
     ['pw.workbench.ladder.spec', JSON.stringify({ topK: 1 })],
+    ['pw.workbench.ladder.parents', JSON.stringify(parents)],
   ]);
   vi.stubGlobal('window', { localStorage: { getItem: (key: string) => storage.get(key) ?? null } });
   return renderToStaticMarkup(<LadderBench />);
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('wraps the marked results even when they fall outside the automatic top K', () => {
+  const html = renderSavedResults([
+    result('automatic', { sharpe: 3 }),
+    result('manual-a', { sharpe: 2 }),
+    result('manual-b', { sharpe: -1.5, reversed: true, signedExpression: '-manual-b' }),
+    result('untrusted', { sharpe: 9, unreliable: 'Flat recent PnL' }),
+  ], ['manual-b', 'untrusted', 'manual-a']);
+
+  expect(html).toContain('Wrap selected 2');
+  expect(html).toContain('Use ranked results');
+  expect(html.match(/<ol[^>]*>(.*?)<\/ol>/)?.[1]).toBe('<li><code class="break-all">manual-a</code></li><li><code class="break-all">-manual-b</code></li>');
+});
 
 it('ranks trusted alphas by absolute Sharpe and marks the first row for Wrap the best 1', () => {
   const html = renderSavedResults([

@@ -7,6 +7,7 @@ import { AppBar, SCREENS, type Screen } from './components/AppBar';
 import { Backdrop } from './components/Backdrop';
 import { CommandPalette } from './components/CommandPalette';
 import { WindowBar } from './components/WindowBar';
+import { BrainSlotProvider } from './components/BrainSlots';
 import { WindowGuard } from './components/WindowGuard';
 import { showNotice } from './lib/notices';
 import { Gate, LicenseGate, noteSessionActive } from './screens/Gate';
@@ -53,22 +54,24 @@ export function App() {
     );
   }
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {inTauri || session.state === 'active' ? <WindowBar collapsed={collapsed} onToggle={licensed && session.state === 'active' ? () => setCollapsed(!collapsed) : undefined} /> : null}
-      <div className="min-h-0 flex-1">
-      {session.state !== 'active' ? (
-        <Gate session={session} />
-      ) : !license ? (
-        <Gate session={{ state: 'restoring' }} />
-      ) : licensed ? (
-        <Shell session={session} preview={info?.preview ?? false} collapsed={collapsed} />
-      ) : (
-        <LicenseGate status={license} onChange={setLicense} />
-      )}
+    <BrainSlotProvider enabled={licensed && session.state === 'active'}>
+      <div className="flex h-full min-h-0 flex-col">
+        {inTauri || session.state === 'active' ? <WindowBar collapsed={collapsed} onToggle={licensed && session.state === 'active' ? () => setCollapsed(!collapsed) : undefined} /> : null}
+        <div className="min-h-0 flex-1">
+          {session.state !== 'active' ? (
+            <Gate session={session} />
+          ) : !license ? (
+            <Gate session={{ state: 'restoring' }} />
+          ) : licensed ? (
+            <Shell session={session} preview={info?.preview ?? false} collapsed={collapsed} />
+          ) : (
+            <LicenseGate status={license} onChange={setLicense} />
+          )}
+        </div>
+        <IssueCenter />
+        <WindowGuard />
       </div>
-      <IssueCenter />
-      <WindowGuard />
-    </div>
+    </BrainSlotProvider>
   );
 }
 
@@ -229,7 +232,7 @@ function Shell({ session, preview, collapsed }: { session: Extract<SessionState,
                 <Suspense fallback={<p className="p-4 text-sm text-lo" role="status">Opening {SCREENS.find((s) => s.id === id)?.label ?? 'screen'}…</p>}>
                 {id === 'home' ? <Home session={session} summary={summary} error={error} onRetry={refresh} onNavigate={setScreen} /> : null}
                 {id === 'missions' ? <MissionControl /> : null}
-                {id === 'workbench' ? <Workbench onOpenQueue={() => setScreen('queue')} onOpenMissions={() => setScreen('missions')} /> : null}
+                {id === 'workbench' ? <Workbench key={session.userId} onOpenQueue={() => setScreen('queue')} onOpenMissions={() => setScreen('missions')} /> : null}
                 {id === 'research' ? <Research /> : null}
                 {id === 'queue' ? <Queue /> : null}
                 {id === 'alphas' ? <Alphas key={session.userId} accountId={session.userId} syncedUntil={summary?.alphasSyncedUntil} pnl={summary?.pnl} onSynced={refresh} onOpenWorkbench={() => setScreen('workbench')} /> : null}

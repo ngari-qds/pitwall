@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useDestination } from '../lib/useDestination';
+import { DataHealth } from './data/DataHealth';
 import { Badge, Button, Callout, Card, Checkbox, ErrorState, PageHeader, Skeleton, Tabs, cn } from '@pitwall/ui';
 import { ArrowLeftRight, Database, Gem, History, Layers, LayoutGrid, Rocket, Search, Sigma, Trophy } from 'lucide-react';
 import { api, errorMessage, type DataOverview, type ScopeStatus, type SyncJob } from '../ipc';
@@ -19,7 +21,7 @@ import { Transfer } from './data/Transfer';
 import { ScreenGuide } from '../components/ScreenGuide';
 import { useScreenActive } from '../lib/screenActive';
 
-type Tab = 'overview' | 'datasets' | 'operators' | 'changes' | 'transfer' | 'scopes' | 'search' | 'untapped' | 'record';
+type Tab = 'overview' | 'datasets' | 'operators' | 'changes' | 'transfer' | 'scopes' | 'search' | 'untapped' | 'record' | 'health';
 
 /**
  * The Data screen: what this account may use (as BRAIN reports it), how much of the catalog and of
@@ -30,6 +32,8 @@ type Tab = 'overview' | 'datasets' | 'operators' | 'changes' | 'transfer' | 'sco
 export function Data({ onOpenWorkbench, accountId = 'preview' }: { onOpenWorkbench?: () => void; accountId?: string } = {}) {
   const screenActive = useScreenActive();
   const [storedTab, setTab] = useRemembered<Tab>('data.tab', 'overview');
+  const [destination] = useDestination('data');
+  useEffect(() => { if (destination?.id === 'health') setTab('health'); }, [destination, setTab]);
   const tab = storedTab === ('jobs' as string) ? 'overview' : storedTab;
   useEffect(() => {
     const open = () => {
@@ -145,6 +149,7 @@ export function Data({ onOpenWorkbench, accountId = 'preview' }: { onOpenWorkben
         tabs={[
           { value: 'overview', label: 'Overview', icon: LayoutGrid },
           { value: 'scopes', label: 'Scopes', icon: Database, badge: missing ? <Badge variant="gold">{missing}</Badge> : undefined },
+          { value: 'health', label: 'Data Health', icon: History },
           { value: 'datasets', label: 'Datasets', icon: Layers },
           { value: 'search', label: 'Search', icon: Search },
           { value: 'untapped', label: 'Untapped', icon: Gem },
@@ -169,6 +174,7 @@ export function Data({ onOpenWorkbench, accountId = 'preview' }: { onOpenWorkben
         <FieldSearch key={searched?.at ?? 0} initialQuery={searched?.query ?? ''} scopes={data.scopes} onSyncFields={(s: ScopeStatus) => runJob({ job: 'catalog', scopes: [s.scope], fields: true, mode: { kind: 'all' }, datasets: [] })} />
       ) : null}
       {tab === 'scopes' && data ? <ScopeGrid data={data} busy={busy} onRun={runJob} /> : null}
+      {tab === 'health' && data ? <DataHealth scopes={data.scopes} onSync={(s) => runJob({ job: 'catalog', scopes: [s.scope], fields: true, mode: { kind: 'all' }, datasets: [] })} /> : null}
       {tab === 'datasets' ? <Datasets /> : null}
       {tab === 'operators' ? <Operators /> : null}
       {tab === 'untapped' || tab === 'record' ? (

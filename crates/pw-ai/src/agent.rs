@@ -24,7 +24,8 @@ pub struct AgentSpec {
     pub max_tokens: u32,
     pub effort: Effort,
     pub thinking: bool,
-    /// Input plus output tokens across the whole run.
+    /// Input plus output tokens available for starting and continuing requests. Provider-side
+    /// tools can take the final request over this threshold before usage is reported.
     pub token_budget: u64,
     /// Let the agent search the web where its provider can ([`Provider::web_search`]); it is
     /// left out, without failing, where the provider cannot.
@@ -109,6 +110,8 @@ pub struct AgentRun {
     pub usage: Usage,
     pub calls: u32,
     pub tool_calls: u32,
+    /// Searches in the conversation that produced the answer, excluding discarded attempts.
+    pub answer_searches: u64,
 }
 
 const PREVIEW: usize = 2_000;
@@ -163,6 +166,8 @@ pub async fn run(
     let mut tool_calls = 0u32;
     let mut rounds = 0usize;
     let mut repairs = 0;
+    let mut compact = false;
+    let mut answer_searches = 0u64;
     let mut last_preview = preview(input);
     let call_limit = spec.max_tool_rounds.saturating_add(4);
     loop {
@@ -173,15 +178,24 @@ pub async fn run(
         if remaining == 0 {
             return Err(AiError::Budget(spec.token_budget));
         }
+        let low_budget = calls > 0 && remaining < spec.token_budget / 2;
+        // A provider continuation can bind signed thinking blocks to the original request.
+        // Keep its system, effort and thinking settings stable when replaying native history.
+        let native_history = turns.iter().any(|turn| turn.raw.is_some());
+        let concise = (compact || low_budget) && !native_history;
         let request = ChatRequest {
             model: model.id.clone(),
-            system: system.clone(),
+            system: if concise {
+                format!("{system}\n\nFinish promptly. Return the smallest complete JSON answer the schema and task allow. Keep evidence requirements and use concise field values.")
+            } else {
+                system.clone()
+            },
             turns: turns.clone(),
             tools: spec.tools.clone(),
             output_schema: searching.is_none().then(|| spec.output_schema.clone()),
-            max_tokens: spec.max_tokens.min(u32::try_from(remaining).unwrap_or(u32::MAX)),
-            effort: Some(spec.effort),
-            thinking: spec.thinking,
+            max_tokens: model.cap_output(spec.max_tokens).min(u32::try_from(remaining).unwrap_or(u32::MAX)),
+            effort: Some(if concise { Effort::Low } else { spec.effort }),
+            thinking: spec.thinking && !concise,
             web_search: searching,
         };
         let resp = match provider.chat(&request, model).await {
@@ -202,6 +216,8 @@ pub async fn run(
         };
         calls += 1;
         usage.add(&resp.usage);
+        let searches_before_response = answer_searches;
+        answer_searches = answer_searches.saturating_add(resp.usage.web_searches);
         sink.record(&CallRecord {
             provider: provider.name().to_string(),
             model: if resp.model.is_empty() {
@@ -215,17 +231,16 @@ pub async fn run(
             response_preview: response_preview(&resp),
             ok: true,
         });
-        if usage.total() > spec.token_budget {
-            return Err(AiError::Budget(spec.token_budget));
-        }
         match &resp.stop {
             Stop::Refusal { category } => {
                 return Err(AiError::Refused {
                     category: category.clone(),
                 });
             }
-            Stop::MaxTokens => return Err(AiError::Truncated),
             Stop::ToolUse => {
+                if usage.total() >= spec.token_budget {
+                    return Err(AiError::Budget(spec.token_budget));
+                }
                 rounds += 1;
                 // The rounds are spent: the model is told to answer with what it has (one grace
                 // round, whose tool calls are refused), and only then does the run fail.
@@ -280,10 +295,11 @@ pub async fn run(
             Stop::PauseTurn => {
                 turns.push(resp.turn());
             }
-            Stop::EndTurn | Stop::Other(_) => {
+            Stop::EndTurn | Stop::MaxTokens | Stop::Other(_) => {
                 let text = resp.text();
                 let checked = schema::parse_json(&text)
                     .and_then(|v| schema::validate(&spec.output_schema, &v).map(|()| v));
+                let truncated = resp.stop == Stop::MaxTokens;
                 match checked {
                     Ok(output) => {
                         return Ok(AgentRun {
@@ -298,9 +314,21 @@ pub async fn run(
                             usage,
                             calls,
                             tool_calls,
+                            answer_searches,
                         });
                     }
+                    Err(_) if truncated && !compact && usage.total() < spec.token_budget => {
+                        // Retry from the last complete turn. A cut-off tool call or JSON fragment
+                        // cannot safely be appended to provider history.
+                        compact = true;
+                        answer_searches = searches_before_response;
+                        last_preview = "compact retry after truncated output".into();
+                    }
+                    Err(_) if truncated => return Err(AiError::Truncated),
                     Err(e) if repairs == 0 => {
+                        if usage.total() >= spec.token_budget {
+                            return Err(AiError::Budget(spec.token_budget));
+                        }
                         repairs += 1;
                         turns.push(Turn {
                             role: Role::Assistant,

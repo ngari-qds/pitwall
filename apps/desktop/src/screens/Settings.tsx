@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AccountDoodle, regenerateDoodle } from '../components/AccountDoodle';
 import { Button, Card, KeyValue, NativeSelect, PageHeader, Tabs, ToggleRow, cn } from '@pitwall/ui';
 import { Bell, BookOpenCheck, Bot, Cpu, DownloadCloud, Gauge, HardDrive, KeyRound, Monitor, Moon, Palette, Sun, Tag, type LucideIcon } from 'lucide-react';
 import toast from '../lib/toast';
@@ -143,6 +144,10 @@ export function Settings({ session }: { session: ActiveSession }) {
                 <h3 className="font-display text-lg font-bold uppercase tracking-wide text-hi">Background</h3>
                 <p className="mt-0.5 text-[11px] text-lo">Behind every page and the sign-in card, in the colours of the theme above</p>
                 <BackdropPicker />
+                <div className="mt-3 flex items-center justify-between gap-2 border-t border-border pt-3">
+                  <div className="flex items-center gap-2 text-sm"><AccountDoodle account={session.userId} />Account doodle</div>
+                  <Button size="sm" variant="outline" onClick={() => regenerateDoodle(session.userId)}>Regenerate</Button>
+                </div>
               </Card></div>
             </>
           ) : null}

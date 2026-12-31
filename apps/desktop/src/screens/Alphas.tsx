@@ -1,5 +1,8 @@
 import { UnsubmittedScreen } from './alphas/UnsubmittedScreen';
 import { RepairChecks } from './alphas/RepairChecks';
+import { RepairInbox } from './alphas/RepairInbox';
+import { invoke } from '@tauri-apps/api/core';
+import { useDestination } from '../lib/useDestination';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import toast from '../lib/toast';
 import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, NativeSelect, PageHeader, Panel, Skeleton, Tabs, cn } from '@pitwall/ui';
@@ -8,7 +11,7 @@ import { SubmitReview } from './race/SubmitReview';
 import { Writeup } from './alphas/Writeup';
 import { AlphaActions, copyText } from '../components/AlphaActions';
 import { RobustnessPanel } from './race/RobustnessPanel';
-import { api, errorMessage, type AlphaFilter, type AlphaSet, type AlphaOrder, type AlphaRow, type CorrelationScope, type Correlated, type FamilyIntegrity, type HomeSummary, type Series, type TagCount } from '../ipc';
+import { api, errorMessage, inTauri, type AlphaFilter, type AlphaSet, type AlphaOrder, type AlphaRow, type CorrelationScope, type Correlated, type FamilyIntegrity, type HomeSummary, type Series, type TagCount } from '../ipc';
 import { Checks, COLORS, IsSummary, OsRerun, Properties, Swatch, YearlyStats } from './alphas/AlphaFacts';
 import { ExperimentDrawer } from '../components/ExperimentHistory';
 import { Compare } from './alphas/Compare';
@@ -16,7 +19,7 @@ import { BulkEdit } from './alphas/BulkEdit';
 import { Shortlists } from './alphas/Shortlists';
 import { Drawer } from '../components/Drawer';
 import { useRemembered } from '../lib/useRemembered';
-import { take } from '../lib/intent';
+import { openWorkspace, take } from '../lib/intent';
 import { PnlChart } from '../components/PnlChart';
 import { Explain } from '../components/Explain';
 import { fmtAgo, fmtInt } from '../lib/format';
@@ -327,6 +330,7 @@ function AlphaDetail({ alphaId, row, refresh, onClose, onSelect, onPnlSynced, on
           </Card>
         </div> : null}
         {tab === 'research' ? <div className="grid min-w-0 items-start gap-2 md:grid-cols-2">
+          <Card flat className="p-3"><Button size="sm" variant="outline" onClick={() => openWorkspace('compare', alphaId)}>Evidence &amp; Robustness</Button></Card>
           {!reviewing ? (
             <Panel id="alphas.yearly" flat title="By year (BRAIN)" summary="BRAIN's own Sharpe, fitness, turnover, returns and drawdown for each year" defaultOpen={false}>
               <YearlyStats alphaId={alphaId} />
@@ -380,6 +384,9 @@ interface SavedView {
 
 /** The local warehouse: every alpha you own, filtered without touching BRAIN. */
 export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench }: { accountId: string; syncedUntil: string | null | undefined; pnl: HomeSummary['pnl'] | undefined; onSynced: () => void; onOpenWorkbench?: () => void }) {
+  const [destination, setDestination] = useDestination('alphas');
+  const [repairAlpha, setRepairAlpha] = useState<string | null>(null);
+  useEffect(() => { if (destination?.alphaId) setRepairAlpha(destination.alphaId); }, [destination]);
   const [filter, setFilter] = useRemembered<AlphaFilter>('alphas.filter', { order: 'newest', limit: 500 });
   const [views, setViews] = useRemembered<SavedView[]>('alphas.views', []);
   const [viewName, setViewName] = useState('');
@@ -424,11 +431,11 @@ export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench 
   useEffect(() => {
     const open = () => {
       const id = take<string>('alphas.open');
-      if (id) setSelected(id);
+      if (id) { setDestination(null); setRepairAlpha(null); setSelected(id); }
     };
     window.addEventListener('pw:alphas-open', open);
     return () => window.removeEventListener('pw:alphas-open', open);
-  }, []);
+  }, [setDestination]);
   const [syncingPnl, setSyncingPnl] = useState(false);
   const [detailVersion, setDetailVersion] = useState(0);
   // The table draws only the rows in view (and a few around them).
@@ -525,6 +532,7 @@ export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench 
 
   // Read again each time Alphas shows (fetches and submissions change the list elsewhere).
   const screenActive = useScreenActive();
+  const [failedById, setFailedById] = useState<Map<string, number>>(() => new Map());
   useEffect(() => {
     if (!screenActive) return;
     const id = setTimeout(load, 120);
@@ -535,6 +543,16 @@ export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench 
   const total = rows?.length ?? 0;
   const first = Math.max(0, Math.floor(scrollTop / rowH) - OVERSCAN);
   const last = Math.min(total, Math.ceil((scrollTop + viewH) / rowH) + OVERSCAN);
+  const badgePage = Math.floor(first / 150) * 150;
+  useEffect(() => {
+    if (!rows?.length || !screenActive || destination?.id === 'repair' || !inTauri) return;
+    let live = true;
+    const alphaIds = rows.slice(badgePage, badgePage + 300).map((row) => row.alphaId);
+    void invoke<[string, number][]>('research_failed_checks', { alphaIds }).then((counts) => {
+      if (live) setFailedById(new Map(counts));
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [rows, badgePage, detailVersion, screenActive, destination?.id]);
   useEffect(() => {
     if (!rows || loadingMore.current || last < rows.length - 50) return;
     if (matching === null || rows.length >= Math.min(matching, MAX_ROWS)) return;
@@ -609,6 +627,13 @@ export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench 
   }
 
   const coverage = pnl && pnl.alphas ? ` · ${fmtInt(pnl.withSeries)} of ${fmtInt(pnl.alphas)} with daily PnL` : '';
+  if (destination?.id === 'repair') return <div className="flex h-full min-h-0 flex-col gap-3">
+    <PageHeader title="Alpha Repair" actions={<Button size="sm" variant="outline" onClick={() => { setRepairAlpha(null); setDestination(null); }}>Alpha warehouse</Button>} />
+    <div className="min-h-0 flex-1 overflow-y-auto"><RepairInbox onOpen={setRepairAlpha} /></div>
+    {repairAlpha ? <RepairChecks key={repairAlpha} alphaId={repairAlpha} close={() => setRepairAlpha(null)}
+      onWorkbench={onOpenWorkbench ? (expression, settings) => { sendToWorkbench({ expression, settings }); setRepairAlpha(null); onOpenWorkbench(); } : undefined}
+      onFields={onOpenWorkbench ? () => { sendToDecorrelate(repairAlpha); setRepairAlpha(null); onOpenWorkbench(); } : undefined} /> : null}
+  </div>;
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       <PageHeader
@@ -617,6 +642,7 @@ export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench 
         actions={
           <>
             <Button variant="outline" onClick={() => setScreenUnsubmitted(true)}>Screen unsubmitted</Button>
+            <Button variant="outline" onClick={() => setDestination({ id: 'repair' })}>Alpha Repair</Button>
             <Button variant="outline" onClick={() => setShortlists(true)}><Bookmark className="h-4 w-4" aria-hidden="true" /> Shortlists</Button>
             <Button
               variant="ghost"
@@ -849,6 +875,7 @@ export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench 
                     <span className="inline-flex max-w-full items-center gap-1.5">
                       <Swatch color={a.color} />
                       <span className="truncate">{a.alphaId}</span>
+                      {failedById.has(a.alphaId) ? <button type="button" onClick={(e) => { e.stopPropagation(); openWorkspace('repair', a.alphaId); }} className="shrink-0 rounded-sm px-1 text-[10px] text-danger-ink hover:bg-s2" title="Open failed checks">{failedById.get(a.alphaId)} failed</button> : null}
                       <button
                         type="button"
                         className="ah-focus-ring shrink-0 text-lo opacity-0 hover:text-hi focus:opacity-100 group-hover:opacity-100"

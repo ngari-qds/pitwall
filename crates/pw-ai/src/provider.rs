@@ -27,7 +27,7 @@ pub enum AiError {
     Truncated,
     #[error("the answer did not pass validation: {0}")]
     Invalid(String),
-    #[error("the token budget of {0} was used")]
+    #[error("the run used its {0}-token allowance before returning a complete answer. Try a narrower request or check the AI Crew limits")]
     Budget(u64),
     #[error("not allowed: {0}")]
     NotAllowed(String),

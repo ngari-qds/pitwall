@@ -51,7 +51,7 @@ pub struct Listing {
 }
 
 /// One instrument to look up.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Lookup {
     pub isin: String,
     pub mic: String,
@@ -74,7 +74,7 @@ pub async fn verify(base: &str, key: Option<&str>, items: &[Lookup]) -> Result<V
     } else {
         (10, Duration::from_millis(2_500))
     };
-    let mut out: HashMap<String, Listing> = HashMap::new();
+    let mut out: HashMap<&Lookup, Listing> = HashMap::new();
     let mut first = true;
     // On the named exchange first.
     let mut misses: Vec<&Lookup> = Vec::new();
@@ -95,7 +95,7 @@ pub async fn verify(base: &str, key: Option<&str>, items: &[Lookup]) -> Result<V
                             let names = describe(d);
                             let ticker_ok = d.iter().any(|x| same_ticker(x, &l.ticker));
                             out.insert(
-                                l.isin.clone(),
+                                l,
                                 Listing {
                                     isin: l.isin.clone(),
                                     status: if ticker_ok { ListingStatus::Listed } else { ListingStatus::TickerMismatch },
@@ -109,14 +109,14 @@ pub async fn verify(base: &str, key: Option<&str>, items: &[Lookup]) -> Result<V
                         }
                         Found::None => misses.push(l),
                         Found::Error(e) => {
-                            out.insert(l.isin.clone(), unchecked(&l.isin, &e));
+                            out.insert(l, unchecked(&l.isin, &e));
                         }
                     }
                 }
             }
             Err(e) => {
                 for l in chunk {
-                    out.insert(l.isin.clone(), unchecked(&l.isin, &e));
+                    out.insert(l, unchecked(&l.isin, &e));
                 }
             }
         }
@@ -144,12 +144,12 @@ pub async fn verify(base: &str, key: Option<&str>, items: &[Lookup]) -> Result<V
                         },
                         Found::Error(e) => unchecked(&l.isin, &e),
                     };
-                    out.insert(l.isin.clone(), listing);
+                    out.insert(*l, listing);
                 }
             }
             Err(e) => {
                 for l in chunk {
-                    out.insert(l.isin.clone(), unchecked(&l.isin, &e));
+                    out.insert(*l, unchecked(&l.isin, &e));
                 }
             }
         }
@@ -157,7 +157,7 @@ pub async fn verify(base: &str, key: Option<&str>, items: &[Lookup]) -> Result<V
     Ok(items
         .iter()
         .map(|l| {
-            out.remove(&l.isin)
+            out.get(l).cloned()
                 .unwrap_or_else(|| unchecked(&l.isin, "no answer"))
         })
         .collect())
@@ -215,8 +215,8 @@ fn describe(data: &[Value]) -> String {
 /// Tickers alike apart from letter case and the separators exchanges use (`BRK/B`, `BRK.B`).
 fn same_ticker(listing: &Value, ticker: &str) -> bool {
     let norm = |t: &str| {
-        t.chars()
-            .filter(char::is_ascii_alphanumeric)
+        t.trim().chars()
+            .map(|ch| if matches!(ch, '/' | '.' | '-' | ' ') { '.' } else { ch })
             .collect::<String>()
             .to_ascii_uppercase()
     };
@@ -282,6 +282,7 @@ mod tests {
     fn tickers_match_apart_from_separators() {
         assert!(same_ticker(&json!({"ticker": "BRK/B"}), "brk.b"));
         assert!(!same_ticker(&json!({"ticker": "AAPL"}), "MSFT"));
+        assert!(!same_ticker(&json!({"ticker": "BRK/B"}), "BRKB"));
         assert!(!same_ticker(&json!({}), "AAPL"));
     }
 }

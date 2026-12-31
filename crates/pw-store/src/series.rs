@@ -151,6 +151,16 @@ impl Store {
         row.map(|(d, v)| decode_blobs(&d, &v)).transpose()
     }
 
+    /// Returns a series and its recorded provenance from the same snapshot.
+    pub fn series_with_source(&self, alpha_id: &str, name: &str) -> Result<Option<(Series, String)>> {
+        let row: Option<(Vec<u8>, Vec<u8>, String)> = self.read().query_row(
+            "SELECT days, data, source FROM alpha_series WHERE alpha_id = ?1 AND name = ?2",
+            params![alpha_id, name],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()?;
+        row.map(|(days, values, source)| Ok((decode_blobs(&days, &values)?, source))).transpose()
+    }
+
     /// Series of several alphas at once (those that have one), in the order given.
     pub fn series_many(&self, alpha_ids: &[String], name: &str) -> Result<Vec<(String, Series)>> {
         let conn = self.read();

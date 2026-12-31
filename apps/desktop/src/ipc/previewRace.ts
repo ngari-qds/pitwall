@@ -31,7 +31,7 @@ let sendHoldUntil = 0;
 
 /** Every Workbench trial, newest first, for the preview ledger. */
 export const previewTrials = () => trials;
-const jobs: JobView[] = [];
+const jobs: (JobView & { kind: 'REGULAR' | 'SUPER'; region: string })[] = [];
 const reviews = new Map<string, ReviewRecord>();
 const listeners = new Set<(n: Notice) => void>();
 let osNotifications = true;
@@ -41,15 +41,19 @@ let concurrencyLimit = 4;
 let concurrencyRest = { superLimit: 3, agnosticLimit: 2, lanes: 1, agentsTune: false, batchSize: 10, noticeSharpe: 1.58 };
 
 const concurrencyNow = (): Concurrency => {
-  const inFlight = jobs.filter((j) => j.state === 'sent' || j.state === 'sending').length;
+  const running = jobs.filter((j) => j.state === 'sent' || j.state === 'sending');
   return {
+    accountLimit: 8,
     limit: concurrencyLimit,
     effective: concurrencyLimit,
     superLimit: Math.min(concurrencyRest.superLimit, concurrencyLimit),
+    globalSuperLimit: 1,
+    regionalSuperWithGlobalLimit: 1,
     agnosticLimit: Math.min(concurrencyRest.agnosticLimit, concurrencyLimit),
-    inFlight,
-    superInFlight: jobs.filter((j) => (j.state === 'sent' || j.state === 'sending') && j.batch.startsWith('SUPER')).length,
-    agnosticInFlight: 0,
+    inFlight: running.length,
+    superInFlight: running.filter((j) => j.kind === 'SUPER').length,
+    globalSuperInFlight: running.filter((j) => j.kind === 'SUPER' && j.region === 'GLB').length,
+    agnosticInFlight: running.filter((j) => j.kind === 'REGULAR' && j.region === 'ALL').length,
     lanes: concurrencyRest.lanes,
     agentsTune: concurrencyRest.agentsTune,
     observedUntil: null,
@@ -315,7 +319,7 @@ export function previewRace(gate: () => void, check: (source: string) => FxRepor
         if (!b || b.n >= concurrencyRest.batchSize) {
           b = { id: id('JOB'), n: 0, settings: req.settings };
           batches.set(key, b);
-          jobs.unshift({ id: b.id, state: 'queued', simulations: 0, manual: true, priority: 100, attempts: 0, notBefore: 0, lastError: null, createdAt: Date.now(), batch: `${req.settings.instrumentType} · ${req.settings.region} · ${req.settings.delay} · FASTEXPR` });
+          jobs.unshift({ id: b.id, state: 'queued', simulations: 0, manual: true, priority: 100, attempts: 0, notBefore: 0, lastError: null, createdAt: Date.now(), batch: `${req.settings.instrumentType} · ${req.settings.region} · ${req.settings.delay} · FASTEXPR`, kind: req.kind ?? 'REGULAR', region: req.settings.region });
         }
         b.n += 1;
         const job = jobs.find((j) => j.id === b.id);

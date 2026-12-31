@@ -1383,7 +1383,9 @@ mod tests {
                     if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") { break end + 4; }
                 };
                 let head = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
-                assert!(head.contains("x-api-key: test-anthropic-token"));
+                if !head.starts_with("post /v3/mapping") {
+                    assert!(head.contains("x-api-key: test-anthropic-token"));
+                }
                 let length = head.lines().find_map(|line| line.strip_prefix("content-length:")?.trim().parse::<usize>().ok()).unwrap_or(0);
                 while bytes.len() < end + length {
                     let mut chunk = [0_u8; 8192];
@@ -1391,13 +1393,25 @@ mod tests {
                     assert!(count > 0);
                     bytes.extend_from_slice(&chunk[..count]);
                 }
-                let body = if head.starts_with("get /v1/models") {
+                let body = if head.starts_with("post /v3/mapping") {
+                    let request: serde_json::Value = serde_json::from_slice(&bytes[end..end + length]).unwrap();
+                    assert_eq!(request[0]["idValue"], "DE0007164600");
+                    assert_eq!(request[0]["micCode"], "XETR");
+                    assert_eq!(request[1]["idValue"], "US0378331005");
+                    serde_json::json!([
+                        {"data":[{"name":"SAP SE","ticker":"SAP","exchCode":"GY"}]},
+                        {"data":[{"name":"Apple Inc","ticker":"AAPL","exchCode":"US"}]}
+                    ])
+                } else if head.starts_with("get /v1/models") {
                     serde_json::json!({"data": [{"id": "claude-sonnet-5", "display_name": "Claude Sonnet 5", "capabilities": {"server_tools": {"web_search": {"supported": true}}}}], "has_more": false})
                 } else {
                     assert!(head.starts_with("post /v1/messages"));
                     let request = serde_json::from_slice(&bytes[end..end + length]).unwrap();
                     writes.lock().unwrap().push(request);
-                    let output = serde_json::json!({"positions": [{"company_name":"SAP SE", "ticker":"SAP", "isin":"DE0007164600", "mic":"XETR", "confidence_score":0.6, "investment_horizon":30, "return_prediction":0.04}]});
+                    let output = serde_json::json!({"positions": [
+                        {"company_name":"SAP SE", "ticker":"SAP", "isin":"DE0007164600", "mic":"XETR", "confidence_score":0.6, "investment_horizon":30, "return_prediction":0.04},
+                        {"company_name":"Apple Inc", "ticker":"WRONG", "isin":"US0378331005", "mic":"XNAS", "confidence_score":0.4, "investment_horizon":30, "return_prediction":0.02}
+                    ]});
                     serde_json::json!({"model":"claude-sonnet-5", "stop_reason":"end_turn", "usage":{"input_tokens":150,"output_tokens":75,"server_tool_use":{"web_search_requests":2}}, "content":[{"type":"text", "text":output.to_string()}]})
                 }.to_string();
                 let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
@@ -1405,7 +1419,7 @@ mod tests {
             }
         });
         let settings = pw_auto::AiSettings {
-            providers: vec![pw_ai::ProviderConfig { id: "anthropic".into(), preset: "anthropic".into(), base_url: Some(base_url), ..Default::default() }],
+            providers: vec![pw_ai::ProviderConfig { id: "anthropic".into(), preset: "anthropic".into(), base_url: Some(base_url.clone()), ..Default::default() }],
             ..Default::default()
         };
         core.ai_save(&settings).await.unwrap();
@@ -1415,11 +1429,14 @@ mod tests {
         assert!(overview.execution_models.iter().any(|model| model.provider == "anthropic" && model.model == "claude-sonnet-5" && model.can_search));
         let draft = core.spc_save(pw_store::spc_prompts::SpcPromptDraft { name: "Supplier margin fixture".into(),
             prompt_text: "Search for verified supplier margin disclosures. Return company_name, ticker, isin, mic, confidence_score, investment_horizon, return_prediction as JSON.".into(), ..Default::default() }).await.unwrap();
-        let result = core.spc_run(draft.prompt.id, true, Some(("anthropic".into(), "claude-sonnet-5".into()))).await.unwrap();
+        let result = core.spc_run_using(draft.prompt.id, true, Some(("anthropic".into(), "claude-sonnet-5".into())), &base_url).await.unwrap();
         assert_eq!(result.last_run.unwrap().searches, 2);
         let check = result.check.unwrap();
         assert!(check.problems.is_empty());
         assert_eq!(check.positions[0].ticker, "SAP");
+        assert_eq!(check.positions.len(), 1);
+        assert_eq!(result.instruments[0].listing.as_deref(), Some("listed"));
+        assert!(check.warnings.iter().any(|warning| warning.contains("WRONG")));
         assert_eq!(seen.lock().unwrap().last().unwrap()["tools"][0]["name"], "web_search");
         server.abort();
     }

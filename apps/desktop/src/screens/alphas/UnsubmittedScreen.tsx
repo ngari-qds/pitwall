@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { openWorkspace } from '../../lib/intent';
 import { Button, Card, Field, Input, NativeSelect } from '@pitwall/ui';
 import { Drawer } from '../../components/Drawer';
 import { api, errorMessage, type AlphaFilter, type UnsubmittedScreenResult } from '../../ipc';
@@ -91,6 +92,7 @@ export function UnsubmittedScreen({ scope, close, openAlpha }: {
         <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
           <span className="font-semibold">{alpha.name || alpha.alphaId} · {alpha.region} D{alpha.delay}</span>
           <Button size="sm" variant="outline" onClick={() => openAlpha(alpha.alphaId)}>Open alpha</Button>
+          {passingChecks < totalChecks ? <Button size="sm" variant="ghost" onClick={() => { close(); openWorkspace('repair', alpha.alphaId); }}>Repair</Button> : null}
         </div>
         <p className="truncate font-data text-xs text-lo" title={alpha.code ?? undefined}>{alpha.code}</p>
         <p className="text-xs text-md">Sharpe {alpha.is?.sharpe?.toFixed(2)} · Fitness {alpha.is?.fitness?.toFixed(2)} · Turnover {((alpha.is?.turnover ?? 0) * 100).toFixed(1)}%</p>

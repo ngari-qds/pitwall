@@ -289,6 +289,59 @@ fn queued_job(s: &Store) -> (String, String) {
 }
 
 #[test]
+fn dispatch_reserves_scope_specific_slots_within_the_shared_account_cap() {
+    let (_d, _p, store) = store();
+    store.set_concurrency_limit(8).unwrap();
+    let enqueue = |kind: &str, region: &str, key: &str, priority| {
+        let expression = store.intern_expression(&expr(key, "fam")).unwrap();
+        let trial = store.record_trial(&trial(None, &expression, key)).unwrap();
+        store.enqueue(&format!("{kind}|EQUITY|{region}|1|FASTEXPR"), &[trial], &json!({}), priority).unwrap()
+    };
+    let take = || store.claim_next_for_dispatch(now_ms()).unwrap().map(|job| job.id);
+    let finish = |job: &str| {
+        store.mark_sent(job, "https://api.example/simulations/S1", now_ms()).unwrap();
+        store.finish_job(job).unwrap();
+    };
+
+    let global = enqueue("Super", "GLB", "global", 100);
+    let second_global = enqueue("Super", "GLB", "global2", 99);
+    let usa = enqueue("Super", "USA", "super-usa", 98);
+    let eur = enqueue("Super", "EUR", "super-eur", 97);
+    let asi = enqueue("Super", "ASI", "super-asi", 96);
+    assert_eq!(take(), Some(global.clone()));
+    assert_eq!(take(), Some(usa.clone()));
+    assert_eq!(take(), None, "one GLB can coexist with only one regional SuperAlpha");
+    assert_eq!(store.concurrency().unwrap().global_super_in_flight, 1);
+
+    finish(&global);
+    assert_eq!(take(), Some(second_global.clone()));
+    // With the next GLB finished, regional SuperAlphas can use three slots.
+    finish(&second_global);
+    assert_eq!(take(), Some(eur.clone()));
+    let waiting_global = enqueue("Super", "GLB", "global3", 100);
+    assert_eq!(take(), Some(asi));
+    assert_eq!(take(), None, "GLB waits while at least two regional SuperAlphas run");
+    assert_eq!(store.concurrency().unwrap().super_in_flight, 3);
+
+    for index in 0..2 {
+        let job = enqueue("Regular", "ALL", &format!("all{index}"), 50);
+        assert_eq!(take(), Some(job));
+    }
+    let waiting_all = enqueue("Regular", "ALL", "all2", 50);
+    for index in 0..3 {
+        let job = enqueue("Regular", "USA", &format!("usa{index}"), 10);
+        assert_eq!(take(), Some(job));
+    }
+    let waiting_regular = enqueue("Regular", "USA", "usa3", 10);
+    assert_eq!(take(), None);
+    let usage = store.concurrency().unwrap();
+    assert_eq!((usage.in_flight, usage.super_in_flight, usage.agnostic_in_flight), (8, 3, 2));
+    for job in [waiting_all, waiting_global, waiting_regular] {
+        assert_eq!(store.job(&job).unwrap().state, "queued");
+    }
+}
+
+#[test]
 fn a_job_goes_through_its_lifecycle() {
     let (_d, _p, s) = store();
     let (job, t) = queued_job(&s);
@@ -494,6 +547,25 @@ fn hashes(c: &str, f: &str) -> Option<CodeHashes> {
         canonical_hash: c.into(),
         family_hash: f.into(),
     })
+}
+
+#[test]
+fn repair_inbox_hides_trust_failures_but_counts_the_saved_checks_on_visible_rows() {
+    let (_dir, _path, store) = store();
+    for (id, checks) in [
+        ("repairable", json!([{"name": "LOW_SHARPE", "result": "FAIL"}, {"name": "CHECKING", "result": "PENDING"}])),
+        ("untrusted", json!([{"name": "LOW_SHARPE", "result": "FAIL"}, {"name": "NOT_TRUSTED", "result": "FAIL"}])),
+        ("pass", json!([{"name": "LOW_SHARPE", "result": "PASS"}])),
+    ] {
+        store.upsert_alpha(&alpha(id, "rank(close)", 1.0, "2026-01-04T00:00:00Z"), None).unwrap();
+        let checks: Vec<pw_brain::Check> = serde_json::from_value(checks).unwrap();
+        store.put_checks(id, &checks).unwrap();
+    }
+    let default = store.repair_inbox(false).unwrap();
+    assert_eq!(default.len(), 1);
+    assert_eq!((&*default[0].0, default[0].1), ("repairable", 1));
+    assert_eq!(store.repair_inbox(true).unwrap().len(), 2);
+    assert_eq!(store.failed_check_counts(&["pass".into(), "untrusted".into()]).unwrap(), [("untrusted".into(), 2)]);
 }
 
 #[test]

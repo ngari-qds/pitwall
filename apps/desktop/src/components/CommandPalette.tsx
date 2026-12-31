@@ -5,7 +5,7 @@ import toast from '../lib/toast';
 import { api, errorMessage, type AlphaRow, type FieldHit, type HypothesisCard } from '../ipc';
 import { runBestDirection } from '../lib/bestDirection';
 import { openInResearch } from '../lib/hypothesis';
-import { openAlpha, openField, openSettings } from '../lib/intent';
+import { openAlpha, openField, openSettings, openWorkspace, WORKSPACE_SHORTCUTS } from '../lib/intent';
 import { looksLikeAlphaId, score } from '../lib/palette';
 import { THEMES, applyTheme } from '../lib/theme';
 import { BACKDROPS, applyBackdrop } from '../lib/backdrop';
@@ -74,6 +74,8 @@ export function CommandPalette({ open, onClose, onNavigate }: { open: boolean; o
     };
     const base: Item[] = [
       ...SCREENS.map((s) => ({ id: `go:${s.id}`, group: 'Go to' as const, label: s.label, hint: `Ctrl+${s.key}`, icon: s.icon, words: s.group, run: go(s.id) })),
+      ...Object.entries(WORKSPACE_SHORTCUTS).map(([id, shortcut]): Item => ({ id: `go:${id}`, group: 'Go to', label: shortcut.label, icon: ArrowRight, run: () => openWorkspace(id as keyof typeof WORKSPACE_SHORTCUTS) })),
+      { id: 'go:system-health', group: 'Go to', label: 'System Health', icon: ArrowRight, words: 'Problems slow runner API', run: () => window.dispatchEvent(new Event('pw:problems')) },
       ...SETTINGS.map(([id, label, words]) => ({ id: `set:${id}`, group: 'Go to' as const, label: `Settings · ${label}`, icon: ArrowRight, words, run: () => openSettings(id) })),
       { id: 'do:best', group: 'Do', label: 'Best direction now', hint: 'plan and start the best mission', icon: Rocket, words: 'autopilot mission research recommend start one click', run: () => void runBestDirection() },
       { id: 'do:digest', group: 'Do', label: 'Send the daily digest now', hint: 'what ran, ready to submit, quota', icon: Zap, words: 'summary report notification today', run: () => void api.digestNow().catch((e) => toast.error(errorMessage(e))) },

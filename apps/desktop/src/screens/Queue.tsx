@@ -3,7 +3,7 @@ import { Badge, Button, Callout, Card, ErrorState, Input, NativeSelect, PageHead
 import { Bot, PlugZap, ListOrdered, RotateCcw, Square, Trash2, X } from 'lucide-react';
 import { api, errorMessage, type QueueOverview, type SimSource, type SimulationProcess, type Task, type TaskAction } from '../ipc';
 import { fmtInt } from '../lib/format';
-import { openAlpha, take } from '../lib/intent';
+import { openAlpha, openWorkspace, take } from '../lib/intent';
 import { ConcurrencyChip } from '../components/Concurrency';
 import { BudgetChip } from '../components/BudgetPanel';
 import { PopOutButton } from '../components/FloatingView';
@@ -242,7 +242,7 @@ export function Queue() {
     </div>
     {result ? <Drawer open title={result.title} subtitle="Job results"  onClose={() => setResult(null)}>
       <QueueJobResults key={result.id} target={result} process={data.processes.find((p) => p.id === result.id)}
-        task={tasks.find((t) => t.id === result.id)} onAlpha={(id) => { setResult(null); openAlpha(id); }} />
+        task={tasks.find((t) => t.id === result.id)} onAlpha={(id) => { setResult(null); openAlpha(id); }} onRepair={(id) => { setResult(null); openWorkspace('repair', id); }} />
     </Drawer> : null}
     <Drawer open={view !== null} title={view === 'ai' ? 'AI activity' : view === 'api' ? 'BRAIN API activity' : 'BRAIN requests'} onClose={() => { setView(null); setSelectedJob(null); }}>
       {view === 'requests' ? <JobsList data={data} confirmAbandon={selectedJob} setConfirmAbandon={setSelectedJob}

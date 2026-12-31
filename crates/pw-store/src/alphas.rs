@@ -153,6 +153,10 @@ pub struct AlphaFilter {
     pub color: Option<String>,
     /// Substring of the alpha's name.
     pub name_contains: Option<String>,
+    /// Literal substring of the ID, name or regular expression.
+    pub search: Option<String>,
+    /// Restrict the list to saved Fast Expression equity runs with regular code.
+    pub fast_equity_only: bool,
     /// Only these alphas.
     pub ids: Option<Vec<String>>,
     pub order: AlphaOrder,
@@ -669,6 +673,34 @@ impl Store {
         Ok(rows)
     }
 
+    /// Recent locally saved failures, with the exact BRAIN check timestamps.
+    pub fn repair_inbox(&self, include_untrusted: bool) -> Result<Vec<(String, u32, i64)>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare(
+            "SELECT alpha_id, count(*), max(fetched_at) FROM alpha_check AS c
+             WHERE upper(c.result) IN ('FAIL','WARNING','WARN') AND EXISTS (
+                 SELECT 1 FROM alpha a WHERE a.alpha_id = c.alpha_id
+                 AND (a.status = 'UNSUBMITTED' OR abs(json_extract(a.raw_json, '$.is.sharpe')) >= 1.58)
+                 AND (a.region <> 'CHN' OR (json_extract(a.raw_json, '$.is.returns') > 0 AND json_extract(a.raw_json, '$.is.sharpe') > 0)))
+             AND (?1 OR NOT EXISTS (SELECT 1 FROM alpha_check AS trust WHERE trust.alpha_id = c.alpha_id
+                 AND upper(trust.name) LIKE '%NOT%TRUSTED%' AND upper(coalesce(trust.result, '')) NOT IN ('PASS','IGNORE','WAIVED')))
+             GROUP BY alpha_id ORDER BY max(fetched_at) DESC, alpha_id LIMIT 250",
+        )?;
+        let rows = stmt.query_map([include_untrusted], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn failed_check_counts(&self, ids: &[String]) -> Result<Vec<(String, u32)>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare("SELECT count(*) FROM alpha_check WHERE alpha_id = ?1 AND upper(result) = 'FAIL'")?;
+        let mut counts = Vec::new();
+        for id in ids {
+            let count = stmt.query_row([id], |row| row.get::<_, u32>(0))?;
+            if count > 0 { counts.push((id.clone(), count)); }
+        }
+        Ok(counts)
+    }
+
     /// Mirrors properties BRAIN accepted for an alpha: the columns and the stored BRAIN record.
     pub fn apply_alpha_properties(&self, alpha_id: &str, p: &AlphaProperties) -> Result<()> {
         let raw: String = self
@@ -799,6 +831,11 @@ fn alpha_conditions(f: &AlphaFilter) -> Result<(String, Vec<SqlValue>)> {
             AND NOT EXISTS (SELECT 1 FROM alpha_check c WHERE c.alpha_id = a.alpha_id
                 AND (c.result IS NULL OR c.result NOT IN ('PASS', 'NOT_APPLICABLE')))");
     }
+    if f.fast_equity_only {
+        sql.push_str(" AND a.type = 'REGULAR' AND NULLIF(trim(a.code), '') IS NOT NULL
+            AND json_extract(a.settings_json, '$.instrumentType') = 'EQUITY'
+            AND json_extract(a.settings_json, '$.language') = 'FASTEXPR'");
+    }
     let mut args: Vec<SqlValue> = Vec::new();
     let mut push = |clause: &str, v: SqlValue| {
         args.push(v);
@@ -870,6 +907,13 @@ fn alpha_conditions(f: &AlphaFilter) -> Result<(String, Vec<SqlValue>)> {
         let escaped = v.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
         push(
             " AND a.name LIKE ? ESCAPE '\\'",
+            SqlValue::Text(format!("%{escaped}%")),
+        );
+    }
+    if let Some(v) = &f.search {
+        let escaped = v.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        push(
+            " AND (a.alpha_id LIKE ? ESCAPE '\\' OR a.name LIKE ? ESCAPE '\\' OR a.code LIKE ? ESCAPE '\\')",
             SqlValue::Text(format!("%{escaped}%")),
         );
     }

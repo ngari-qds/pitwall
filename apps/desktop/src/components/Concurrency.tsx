@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Input, NativeSelect, ToggleRow, cn } from '@pitwall/ui';
 import { Gauge, X } from 'lucide-react';
 import toast from '../lib/toast';
@@ -8,25 +8,28 @@ import { useScreenActive } from '../lib/screenActive';
 /** Tells every open concurrency view that the settings changed. */
 const CHANGED = 'pw:concurrency';
 
-export function useConcurrency() {
+export function useConcurrency(enabled = true) {
   const screenActive = useScreenActive();
   const [c, setC] = useState<Concurrency | null>(null);
-  const load = useCallback(() => {
-    api
-      .concurrencyGet()
-      .then(setC)
-      .catch(() => setC(null));
-  }, []);
   useEffect(() => {
+    if (!enabled) {
+      setC(null);
+      return;
+    }
     if (!screenActive) return;
+    let current = true;
+    const load = () => {
+      api.concurrencyGet().then((next) => { if (current) setC(next); }, () => { if (current) setC(null); });
+    };
     load();
     const id = setInterval(load, 5000);
     window.addEventListener(CHANGED, load);
     return () => {
+      current = false;
       clearInterval(id);
       window.removeEventListener(CHANGED, load);
     };
-  }, [load, screenActive]);
+  }, [enabled, screenActive]);
   const save = async (next: ConcurrencySettings) => {
     try {
       setC(await api.concurrencySet(next));
@@ -35,7 +38,7 @@ export function useConcurrency() {
       toast.error(errorMessage(e));
     }
   };
-  return { c, save };
+  return { c: enabled ? c : null, save };
 }
 
 const settingsOf = (c: Concurrency): ConcurrencySettings => ({ limit: c.limit, superLimit: c.superLimit, agnosticLimit: c.agnosticLimit, lanes: c.lanes, agentsTune: c.agentsTune, batchSize: c.batchSize, noticeSharpe: c.noticeSharpe });
@@ -86,7 +89,7 @@ export function ConcurrencyEditor({ compact = false }: { compact?: boolean }) {
           }}
         />
       </label>
-      {row('SuperAlphas at once', 'BRAIN runs at most 3; they never multi-simulate.', c.superLimit, Math.min(3, c.limit), (n) => set({ superLimit: n }))}
+      {row('SuperAlphas at once', 'Up to 3 without GLB. One GLB SuperAlpha can run alongside one SuperAlpha from another region.', c.superLimit, Math.min(3, c.limit), (n) => set({ superLimit: n }))}
       {row('Region-agnostic alphas at once', 'Region ALL: BRAIN runs at most 2.', c.agnosticLimit, Math.min(2, c.limit), (n) => set({ agnosticLimit: n }))}
       {row('Campaigns simulating at once', 'With 1, campaigns take turns: the next starts when one has nothing left with BRAIN.', c.lanes, 4, (n) => set({ lanes: n }))}
       <ToggleRow label="Let the agents tune it (never above these)" checked={c.agentsTune} onChange={(e) => set({ agentsTune: e.target.checked })} />

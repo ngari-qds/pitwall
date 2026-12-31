@@ -4,15 +4,12 @@ import { api, errorMessage, inTauri } from '../ipc';
 import toast from '../lib/toast';
 import { THEMES, applyTheme, loadTheme, type ThemeChoice } from '../lib/theme';
 import { useEffect, useState } from 'react';
-import { useConcurrency } from './Concurrency';
+import { BrainSlots, useBrainSlots } from './BrainSlots';
 import { ProblemButton } from './IssueCenter';
 
 function SlotCounter() {
-  const { c } = useConcurrency();
-  const label = c ? `${c.inFlight} BRAIN slots in use, ${c.effective} available` : 'BRAIN slots loading';
-  return <div className="flex shrink-0 items-center gap-0.5 border-l border-white/10 px-3" role="img" aria-label={label} title={label}>
-    {Array.from({ length: 8 }, (_, i) => <span key={i} aria-hidden="true" className={`h-2.5 w-4 border ${i < (c?.inFlight ?? 0) ? 'border-success bg-success' : i < (c?.effective ?? 8) ? 'border-white/25' : 'border-white/10 bg-white/5'}`} />)}
-  </div>;
+  const c = useBrainSlots();
+  return c ? <BrainSlots concurrency={c} compact /> : <span className="px-3 text-[11px] text-white/70" title="Loading BRAIN slots">BRAIN —</span>;
 }
 
 export function WindowBar({ collapsed, onToggle }: { collapsed: boolean; onToggle?: () => void }) {

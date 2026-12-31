@@ -8,6 +8,8 @@ pub mod agentruns;
 pub mod agents;
 pub mod alphas;
 mod awake;
+mod china_lab;
+mod system_health;
 pub mod care;
 pub mod core;
 pub mod data;
@@ -363,6 +365,118 @@ async fn alpha_pnl(
     alpha_id: String,
 ) -> CmdResult<Option<pw_store::series::Series>> {
     core.alpha_pnl(&alpha_id).await
+}
+
+#[tauri::command]
+async fn research_daily_pnl(
+    core: State<'_, Arc<Core>>,
+    alpha_ids: Vec<String>,
+) -> CmdResult<Vec<Option<pw_store::series::Series>>> {
+    if alpha_ids.len() > 12 {
+        return Err(CommandError::new("invalid", "Use up to 12 alpha series per comparison."));
+    }
+    let (_, store) = core.gate().await?;
+    tokio::task::spawn_blocking(move || {
+        alpha_ids.iter().map(|id| {
+            Ok(store.series_with_source(id, pw_sync::pnl::PNL)?
+                .and_then(|(series, source)| (source == "daily-pnl").then_some(series)))
+        }).collect()
+    }).await.map_err(|error| CommandError::new("internal", error.to_string()))?
+}
+
+#[tauri::command]
+async fn research_repair_inbox(
+    core: State<'_, Arc<Core>>,
+    include_untrusted: bool,
+) -> CmdResult<Vec<(String, u32, i64)>> {
+    let (_, store) = core.gate().await?;
+    tokio::task::spawn_blocking(move || Ok(store.repair_inbox(include_untrusted)?))
+        .await.map_err(|error| CommandError::new("internal", error.to_string()))?
+}
+
+#[tauri::command]
+async fn research_failed_checks(
+    core: State<'_, Arc<Core>>,
+    alpha_ids: Vec<String>,
+) -> CmdResult<Vec<(String, u32)>> {
+    if alpha_ids.len() > 300 {
+        return Err(CommandError::new("invalid", "Use up to 300 visible alpha IDs."));
+    }
+    let (_, store) = core.gate().await?;
+    tokio::task::spawn_blocking(move || Ok(store.failed_check_counts(&alpha_ids)?))
+        .await.map_err(|error| CommandError::new("internal", error.to_string()))?
+}
+
+#[derive(serde::Serialize)]
+struct ResearchDependencies {
+    templates: Vec<String>,
+    campaigns: Vec<(String, String)>,
+}
+
+#[tauri::command]
+async fn research_dependencies(
+    core: State<'_, Arc<Core>>,
+    field: String,
+    scope: pw_store::catalog::ScopeKey,
+) -> CmdResult<ResearchDependencies> {
+    if field.len() > 256 || field.is_empty() || !field.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err(CommandError::new("invalid", "Use an exact catalog field ID."));
+    }
+    let (_, store) = core.gate().await?;
+    tokio::task::spawn_blocking(move || {
+        let dataset = store.fields_in_scope(&scope)?.into_iter().find(|(id, _, _)| id == &field).and_then(|(_, _, dataset)| dataset);
+        let templates = store.archetypes()?.into_iter().filter(|a| a.enabled && a.deleted_at.is_none() && a.template
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|token| token == field)).map(|a| a.name).collect();
+        let missions: std::collections::HashMap<_, _> = store.missions(false)?.into_iter().map(|mission| {
+            let title = mission.plan.get("title").and_then(serde_json::Value::as_str).map(str::to_owned).unwrap_or(mission.intent);
+            (mission.id, title)
+        }).collect();
+        let mut campaigns = Vec::new();
+        for campaign in store.campaigns(None, false)? {
+            let Ok(spec) = serde_json::from_value::<pw_auto::spec::CampaignSpec>(store.campaign_spec(&campaign.id)?.spec) else { continue };
+            if spec.scope.region != scope.region || spec.scope.delay != scope.delay || spec.scope.instrument_type != scope.instrument_type || spec.scope.universe != scope.universe { continue; }
+            let selected = spec.fields.contains(&field) || (spec.fields.is_empty() && dataset.as_ref().is_some_and(|d| spec.datasets.contains(d)));
+            if selected {
+                let mission = campaign.mission_id.as_ref().and_then(|id| missions.get(id)).cloned().unwrap_or_default();
+                campaigns.push((mission, campaign.name));
+            }
+        }
+        Ok(ResearchDependencies { templates, campaigns })
+    }).await.map_err(|error| CommandError::new("internal", error.to_string()))?
+}
+
+#[derive(serde::Serialize)]
+struct ResearchAlphaStructure {
+    settings: Option<pw_brain::Settings>,
+    fields: Vec<String>,
+    datasets: Vec<String>,
+}
+
+#[tauri::command]
+async fn research_alpha_structure(
+    core: State<'_, Arc<Core>>,
+    alpha_ids: Vec<String>,
+) -> CmdResult<Vec<ResearchAlphaStructure>> {
+    if alpha_ids.len() > 2 {
+        return Err(CommandError::new("invalid", "Choose up to two alphas to compare."));
+    }
+    let (_, store) = core.gate().await?;
+    tokio::task::spawn_blocking(move || alpha_ids.iter().map(|id| {
+        let alpha = store.alpha(id)?;
+        let code = alpha.regular.as_ref().and_then(|regular| regular.code.as_deref());
+        let fields: Vec<String> = code.and_then(|source| pw_fx::check(source, &pw_fx::NoCatalog, &Default::default()).analysis)
+            .map(|analysis| analysis.fields.into_iter().filter(|f| f.kind != pw_fx::FieldKind::Group).map(|f| f.name).collect()).unwrap_or_default();
+        let datasets = store.fields_described(&fields)?.into_iter().filter_map(|field| field.dataset_id).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        Ok(ResearchAlphaStructure { settings: alpha.settings, fields, datasets })
+    }).collect()).await.map_err(|error| CommandError::new("internal", error.to_string()))?
+}
+
+#[tauri::command]
+async fn system_resources(core: State<'_, Arc<Core>>) -> CmdResult<system_health::Resources> {
+    core.gate().await?;
+    let home = core.home().to_path_buf();
+    tokio::task::spawn_blocking(move || system_health::read(&home))
+        .await.map_err(|error| CommandError::new("internal", error.to_string()))
 }
 
 #[tauri::command]
@@ -911,6 +1025,41 @@ async fn spc_run(core: State<'_, Arc<Core>>, id: String, search: bool, selected:
 async fn spc_studio(core: State<'_, Arc<Core>>, action: String, input: serde_json::Value) -> CmdResult<serde_json::Value> {
     require_feature("spc-research")?;
     core.spc_studio(&action, input).await
+}
+
+#[tauri::command]
+async fn china_lab_access(core: State<'_, Arc<Core>>) -> CmdResult<bool> {
+    Ok(core.china_lab_store().await.is_ok())
+}
+
+#[tauri::command]
+async fn china_lab_browse(core: State<'_, Arc<Core>>, request: china_lab::BrowseRequest) -> CmdResult<china_lab::BrowsePage> {
+    core.china_lab_browse(request).await
+}
+
+#[tauri::command]
+async fn china_lab_inspect(core: State<'_, Arc<Core>>, request: china_lab::Request) -> CmdResult<china_lab::Report> {
+    core.china_lab_inspect(request).await
+}
+
+#[tauri::command]
+async fn china_lab_queue(core: State<'_, Arc<Core>>, baseline: String, methods: Vec<String>) -> CmdResult<Vec<pw_auto::race::Queued>> {
+    core.china_lab_queue(baseline, methods).await
+}
+
+#[tauri::command]
+async fn china_lab_trials(core: State<'_, Arc<Core>>, baseline: String) -> CmdResult<Vec<pw_store::race::ManualTrial>> {
+    core.china_lab_trials(baseline).await
+}
+
+#[tauri::command]
+async fn china_lab_fetch_pnl(core: State<'_, Arc<Core>>, ids: Vec<String>) -> CmdResult<pw_sync::pnl::PnlSyncReport> {
+    core.china_lab_fetch_pnl(ids).await
+}
+
+#[tauri::command]
+async fn china_lab_checks(core: State<'_, Arc<Core>>, alpha_id: String) -> CmdResult<Vec<pw_store::alphas::CheckRow>> {
+    core.china_lab_checks(alpha_id).await
 }
 
 #[tauri::command]
@@ -2702,6 +2851,19 @@ pub fn run() {
             alphas_export,
             sync_pnl,
             alpha_pnl,
+            research_daily_pnl,
+            research_repair_inbox,
+            research_failed_checks,
+            research_dependencies,
+            research_alpha_structure,
+            system_resources,
+            china_lab_access,
+            china_lab_browse,
+            china_lab_inspect,
+            china_lab_queue,
+            china_lab_trials,
+            china_lab_fetch_pnl,
+            china_lab_checks,
             alpha_recordset,
             alpha_correlations,
             research_overview,

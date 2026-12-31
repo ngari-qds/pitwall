@@ -497,6 +497,12 @@ on); confidence_score from -1 to 1 (positive long, negative short); investment_h
 company's own catalyst; return_prediction the positive move expected over that horizon.
 For this local test, put the rows in the structured response's positions field. The submitted prompt runs on BRAIN with a bare array. If evidence is insufficient, return the verified survivors.";
 
+pub const SPC_REPLAY_LIMITS: &str = "Execution budget for this independent test: make no more than six web searches. \
+Use targeted queries for primary sources, combine related lookups, and avoid broad searches or repeat queries. \
+Once you have enough evidence, or when search capacity runs low, stop researching and immediately return the complete \
+JSON object with the positions you have verified. Do not use memory to fill evidence gaps. Keep the eligibility criteria, \
+listing checks, horizon, return and confidence rules from the saved prompt. Never add an unverified position.";
+
 /// Classifying companies by sector, for outputs that do not say.
 pub const SPC_SECTORS: &str = "ROLE: Engineer, classifying listed companies by GICS sector. For every company in \
 `companies` (its ISIN, ticker and name) give its GICS sector, one of the eleven: Information Technology, Health Care, \

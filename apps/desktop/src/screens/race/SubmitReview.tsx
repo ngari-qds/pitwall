@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Button, Callout, Card, Checkbox, Input, Panel, SectionHeading, cn } from '@pitwall/ui';
 import { CheckCircle2, CircleDashed, Download, FlaskConical, PenLine, Send, XCircle } from 'lucide-react';
 import { api, errorMessage, type BrainCompetition, type ChecklistItem, type Instrument, type Review, type ReviewStep } from '../../ipc';
+import { openWorkspace } from '../../lib/intent';
 import { fmtTime } from '../mission/shared';
 import { RobustnessPanel } from './RobustnessPanel';
 
@@ -272,6 +273,7 @@ function ReviewChecklist({ alphaId, competition, onClose, onSubmitted }: SubmitR
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {review.status ? <Badge variant={review.status === 'ACTIVE' ? 'success' : 'neutral'}>{review.status}</Badge> : null}
         <Badge variant={open ? 'danger' : 'success'}>{open ? `${open} open` : 'all clear'}</Badge>
+        {open ? <Button size="sm" variant="outline" onClick={() => { onClose?.(); openWorkspace('repair', alphaId); }}>Alpha Repair</Button> : null}
         {r.submittedAt ? <span className="text-xs text-md">Submitted {fmtTime(r.submittedAt)} · {r.submitResult}</span> : null}
         {batch ? <Button size="sm" variant="outline" onClick={() => { stop.current = true; }}>Pause after current read</Button> : <Button size="sm" variant="outline" disabled={busy !== null || !missingBrain} onClick={fetchAll}><Download className="h-4 w-4" aria-hidden="true" /> Fetch {missingBrain} remaining BRAIN checks</Button>}
       </div>

@@ -4,7 +4,7 @@
 //! list of feature ids (for example `PITWALL_LOCK=ladder`). A locked feature's screen is compiled
 //! out of the web view, its IPC command refuses, and its CLI subcommand is absent — it is not
 //! present in that build, not merely disabled. The list is baked in at compile time; the empty
-//! default (an ordinary build) locks nothing.
+//! default locks the China lab unless the private owner ID is configured.
 //!
 //! This module is the single source of truth the desktop commands and the CLI read. The web view
 //! reads the same list through the `features` IPC command and a Vite compile-time define, so a
@@ -18,6 +18,7 @@ pub struct Feature {
 
 /// Every feature that can be locked out of a build. Add a row to make a feature lockable.
 pub const LOCKABLE: &[Feature] = &[
+    Feature { id: "china-lab", label: "China Alpha Factor Lab" },
     Feature { id: "spc-research", label: "SPC Research Studio" },
     Feature {
         id: "ladder",
@@ -49,7 +50,12 @@ fn locked_in(list: Option<&str>, id: &str) -> bool {
 /// Whether `id` is locked out of this build (absent from the web view and the CLI; its IPC
 /// command refuses).
 pub fn is_locked(id: &str) -> bool {
-    locked_in(LOCKED, id)
+    locked_in(LOCKED, id) || (id.eq_ignore_ascii_case("china-lab") && china_lab_private_lock())
+}
+
+fn china_lab_private_lock() -> bool {
+    option_env!("PITWALL_CHINA_LAB_OWNER").is_none_or(|owner| owner.trim().is_empty())
+        || locked_in(LOCKED, "owner")
 }
 
 /// Whether `id` is present in this build.
@@ -59,11 +65,15 @@ pub fn is_enabled(id: &str) -> bool {
 
 /// Every locked feature id in this build, lowercased, in the order `PITWALL_LOCK` gives them.
 pub fn locked() -> Vec<String> {
-    LOCKED
+    let mut locked: Vec<_> = LOCKED
         .into_iter()
         .flat_map(ids)
         .map(str::to_ascii_lowercase)
-        .collect()
+        .collect();
+    if china_lab_private_lock() && !locked_in(LOCKED, "china-lab") {
+        locked.push("china-lab".into());
+    }
+    locked
 }
 
 #[cfg(test)]
@@ -81,10 +91,10 @@ mod tests {
     }
 
     #[test]
-    fn an_ordinary_build_locks_nothing() {
-        // The test build sets no PITWALL_LOCK, so every feature is present.
+    fn an_ordinary_build_locks_the_private_lab() {
         assert!(is_enabled("ladder"));
         assert!(!is_locked("ladder"));
-        assert!(locked().is_empty());
+        assert!(is_locked("CHINA-LAB"));
+        assert_eq!(locked(), ["china-lab"]);
     }
 }

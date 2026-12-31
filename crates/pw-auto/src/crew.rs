@@ -169,9 +169,9 @@ pub trait Crew: Send + Sync {
         Err("the reviewer pass needs an AI provider (Settings → AI & crew)".into())
     }
     async fn spc_run(&self, prompt: &str, search: bool) -> Result<SpcRun, String> {
-        self.spc_run_on(prompt, search, None).await
+        self.spc_run_on(prompt, search, None, false).await
     }
-    async fn spc_run_on(&self, _prompt: &str, _search: bool, _selected: Option<(&str, &str)>) -> Result<SpcRun, String> {
+    async fn spc_run_on(&self, _prompt: &str, _search: bool, _selected: Option<(&str, &str)>, _replay: bool) -> Result<SpcRun, String> {
         Err("no AI provider is connected (Settings → AI & crew)".into())
     }
     fn spc_models(&self) -> Vec<SpcModel> {
@@ -506,8 +506,8 @@ impl Crew for CrewSlot {
     async fn spc_review(&self, facts: &serde_json::Value) -> Result<serde_json::Value, String> {
         self.get().spc_review(facts).await
     }
-    async fn spc_run_on(&self, prompt: &str, search: bool, selected: Option<(&str, &str)>) -> Result<SpcRun, String> {
-        self.get().spc_run_on(prompt, search, selected).await
+    async fn spc_run_on(&self, prompt: &str, search: bool, selected: Option<(&str, &str)>, replay: bool) -> Result<SpcRun, String> {
+        self.get().spc_run_on(prompt, search, selected, replay).await
     }
     fn spc_models(&self) -> Vec<SpcModel> {
         self.get().spc_models()

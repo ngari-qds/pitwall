@@ -143,13 +143,13 @@ pub fn control_task(store: &Store, id: &str, action: &str, priority: Option<i64>
         ("pause", Some(c)) => pause_campaign_in(store, &c, "you"),
         ("cancel", Some(c)) => stop_campaign_in(store, &c, "cancelled from the task list"),
         ("resume" | "retry", Some(c)) => {
-            store.hold_campaign_jobs(&c, false)?;
             if action == "resume" {
                 store.resume_task(id)?;
             } else {
                 store.retry_task(id)?;
             }
             store.set_campaign_status(&c, RunStatus::Running, None)?;
+            store.hold_campaign_jobs(&c, false)?;
             Ok(())
         }
         ("pause", None) => Ok(store.pause_task(id)?),
@@ -436,11 +436,11 @@ impl Engine {
     }
 
     pub fn resume_mission(&self, mission_id: &str) -> Result<()> {
+        self.store.reconcile_mission_pause(mission_id)?;
         let mission = self.store.mission(mission_id)?;
         if mission.deleted_at.is_some() || mission.status != RunStatus::Paused {
             return Err(EngineError::Invalid("Only a paused mission can be resumed.".into()));
         }
-        self.store.set_mission_status(mission_id, RunStatus::Running, None)?;
         for c in self.store.campaigns(Some(mission_id), false)? {
             if c.status == RunStatus::Paused {
                 self.resume_campaign(&c.id)?;
@@ -591,6 +591,10 @@ impl Engine {
     /// Start-up recovery: interrupted tasks and orphaned simulations.
     pub fn recover(&self) -> Result<usize> {
         let tasks = self.store.recover_tasks()?;
+        for campaign in self.store.pending_campaign_pauses()? {
+            pause_campaign_in(&self.store, &campaign, "system")?;
+        }
+        self.store.reconcile_mission_pauses()?;
         let jobs = driver::recover(&self.store)?;
         Ok(tasks.len() + jobs)
     }

@@ -9,6 +9,21 @@ function put(key: string, value: unknown) {
   }
 }
 
+export const WORKSPACE_SHORTCUTS = {
+  repair: { screen: 'alphas', label: 'Alpha Repair' },
+  compare: { screen: 'research', label: 'Experiment Compare' },
+  health: { screen: 'data', label: 'Data Health' },
+  families: { screen: 'portfolio', label: 'Signal Families' },
+  competitions: { screen: 'portfolio', label: 'Competitions' },
+} as const;
+
+export function openWorkspace(id: keyof typeof WORKSPACE_SHORTCUTS, alphaId?: string) {
+  const { screen } = WORKSPACE_SHORTCUTS[id];
+  put(`${screen}.destination`, { id, alphaId });
+  window.dispatchEvent(new CustomEvent('pw:navigate', { detail: screen }));
+  window.dispatchEvent(new CustomEvent(`pw:${screen}-destination`));
+}
+
 /** Reads and forgets a one-off target left for a screen. */
 export function take<T>(key: string): T | null {
   try {
