@@ -13,6 +13,7 @@ import { useScreenActive } from '../lib/screenActive';
 import { ApiLog } from '../components/ApiLog';
 import { QueueJobResults, titleCaseJob } from './queue/JobResults';
 import { JobRow } from './data/Jobs';
+import { SimulationJobActions, simulationJobStatus } from '../components/SimulationJobActions';
 
 const JOB_TONE: Record<string, 'success' | 'danger' | 'gold' | 'accent' | 'neutral'> = {
   queued: 'gold', sending: 'accent', sent: 'accent', orphaned: 'danger', done: 'success', failed: 'danger', cancelled: 'neutral',
@@ -113,12 +114,6 @@ export function Queue() {
     finally { setQuestion(null); setBusy(false); }
   }
 
-  function toggle(process: SimulationProcess) {
-    const { campaignId, experimentId, processPaused } = process;
-    if (campaignId) void act(() => api.campaignAction(campaignId, processPaused ? 'resume' : 'pause'));
-    else if (experimentId) void act(() => api.queuePauseProcess(experimentId, !processPaused));
-  }
-
   if (!data) return error ? <ErrorState title="Could not load Queue" body={error} onRetry={load} /> : <Skeleton className="h-72" />;
   const health = data.api.reduce((sum, item) => ({
     calls: sum.calls + item.calls, errors: sum.errors + item.errors, limited: sum.limited + item.rateLimited,
@@ -164,32 +159,20 @@ export function Queue() {
   }
 
   function renderCard({ key, title, process, task, scope, active: working }: typeof cards[number]) {
-    const controllable = working && !process?.processStopped;
     return task ? (
           <Card flat key={key} className="min-w-0 p-2"><div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-lo"><span className="truncate" title={scope}>{scope}</span>{!working ? selectable(key, title) : null}</div><JobRow task={task} onResults={() => setResult({ id: key, title, task: true })} busy={busy} onAction={(id, action: TaskAction) => void act(() => api.taskAction(id, action))} /></Card>
         ) : process ? <Card flat key={key} className="min-w-0 p-2">
           <div className="flex items-center gap-2">
             {!working ? selectable(key, title) : null}
             <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-hi" title={title}>{title}</h3>
-            <Badge variant={process.failed ? 'danger' : process.processPaused && working ? 'gold' : working ? 'accent' : 'neutral'}>{process.processStopped ? 'Stopped' : process.processPaused && working ? 'Paused' : process.running ? 'Running' : process.waiting ? 'Waiting' : process.failed ? 'Failed' : process.done ? 'Finished' : 'Cancelled'}</Badge>
+            <Badge variant={process.failed ? 'danger' : process.processPaused && working ? 'gold' : working ? 'accent' : 'neutral'}>{simulationJobStatus(process)}</Badge>
             {!working ? <Button size="icon" className="h-7 w-7" variant="ghost" disabled={busy} title="Delete job" aria-label={`Delete ${title}`} onClick={() => void act(() => api.queueDismissProcess(key), 'Job deleted. Research records are kept.')}><Trash2 className="h-3.5 w-3.5" /></Button> : null}
           </div>
           {process.scope ? <p className="truncate text-[11px] text-lo">{process.scope}{process.updatedAt ? ` · ${fmtTime(process.updatedAt)}` : ''}</p> : null}
           <p className="mt-1 text-xs text-lo">{process.waiting} waiting · {process.running} with BRAIN · {process.done} finished{process.failed ? ` · ${process.failed} failed` : ''}{process.cancelled ? ` · ${process.cancelled} cancelled` : ''}</p>
           <div className="mt-2 flex flex-wrap gap-1">
             <Button size="sm" variant="outline" onClick={() => setResult({ id: key, title, task: false })}>Results</Button>
-            {controllable && (process.campaignId || (process.experimentId && process.waiting > 0)) ? <Button size="sm" variant="outline" disabled={busy} onClick={() => toggle(process)}>{process.processPaused ? 'Resume' : 'Pause'}</Button> : null}
-            {controllable && (process.campaignId || process.experimentId) ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
-              if (question !== `stop:${key}`) { setQuestion(`stop:${key}`); return; }
-              if (process.campaignId) void act(() => api.campaignAction(process.campaignId!, 'stop'));
-              else if (process.experimentId) void act(() => api.queueStopProcess(process.experimentId!));
-            }}>{question === `stop:${key}` ? 'Confirm stop' : 'Stop'}</Button> : null}
-            {controllable && !process.campaignId && process.experimentId && process.waiting ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
-              if (question === `cancel:${key}`) void act(() => api.queueCancelProcessWaiting(process.experimentId!));
-              else setQuestion(`cancel:${key}`);
-            }}>{question === `cancel:${key}` ? 'Confirm cancel' : 'Cancel waiting'}</Button> : null}
-
-            {question?.endsWith(`:${key}`) ? <Button size="sm" variant="ghost" onClick={() => setQuestion(null)}>Keep</Button> : null}
+            <SimulationJobActions process={process} busy={busy} onAction={act} allowCancelWaiting />
           </div>
         </Card> : null;
   }

@@ -9,6 +9,7 @@ pub mod agents;
 pub mod alphas;
 mod awake;
 mod china_lab;
+mod community;
 mod system_health;
 pub mod care;
 pub mod core;
@@ -1087,6 +1088,7 @@ async fn research_models(core: State<'_, Arc<Core>>) -> CmdResult<Vec<pw_auto::c
 
 #[tauri::command]
 async fn community_drafts(core: State<'_, Arc<Core>>, edit: Option<pw_store::community::CommunityEdit>) -> CmdResult<Vec<pw_store::community::CommunityDraft>> {
+    core.owner_home()?;
     let (_, store) = core.gate().await?;
     crate::care::blocking(move || store.community_drafts(edit)).await
 }
@@ -2615,18 +2617,23 @@ pub fn run() {
             let mut rx = core.session().subscribe();
             let watching = core.clone();
             tauri::async_runtime::spawn(async move {
-                let mut was_active = false;
+                let mut previous_account = None;
                 while rx.changed().await.is_ok() {
                     let state = rx.borrow_and_update().clone();
-                    let active = matches!(state, SessionState::Active(_));
-                    // The session ended while in use: every task waits for sign-in at once.
-                    let held = if was_active && !active {
+                    let account = match &state {
+                        SessionState::Active(session) => Some(session.user_id.clone()),
+                        _ => None,
+                    };
+                    if previous_account.is_some() && previous_account != account {
                         pilot_browser::close_signed_browsers(&handle);
+                    }
+                    // The session ended while in use: every task waits for sign-in at once.
+                    let held = if previous_account.is_some() && account.is_none() {
                         watching.hold_tasks_for_sign_in().await
                     } else {
                         0
                     };
-                    was_active = active;
+                    previous_account = account;
                     let paused = if held > 0 {
                         format!(" {held} task(s) paused; they resume after you sign in.")
                     } else {
@@ -2844,6 +2851,8 @@ pub fn run() {
             read_public_page,
             research_models,
             community_drafts,
+            community::community_access,
+            community::community_generate,
             open_community,
             open_spc_chat,
             spc_verify,

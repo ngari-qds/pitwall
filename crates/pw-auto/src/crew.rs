@@ -158,6 +158,9 @@ pub trait Crew: Send + Sync {
     }
     /// Engineer: a new SPC prompt unlike those in `facts` (`name`, `thesis`, `region`, `sector`,
     /// `frequency`, `weight`, `promptText`).
+    async fn community_write(&self, _facts: &serde_json::Value) -> Result<serde_json::Value, String> {
+        Err("Enable an available text provider in Settings → AI & crew.".into())
+    }
     async fn spc_write(&self, _facts: &serde_json::Value) -> Result<serde_json::Value, String> {
         Err("no AI provider is connected (Settings → AI & crew)".into())
     }
@@ -507,6 +510,9 @@ impl Crew for CrewSlot {
     }
     async fn draft_python(&self, facts: &serde_json::Value) -> Result<Vec<(String, String, String)>, String> {
         self.get().draft_python(facts).await
+    }
+    async fn community_write(&self, facts: &serde_json::Value) -> Result<serde_json::Value, String> {
+        self.get().community_write(facts).await
     }
     async fn spc_write(&self, facts: &serde_json::Value) -> Result<serde_json::Value, String> {
         self.get().spc_write(facts).await

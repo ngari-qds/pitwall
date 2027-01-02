@@ -10,6 +10,7 @@ import { Dialog, FunnelBars, STRUCTURE_LABEL, StatusBadge } from './shared';
 import { useScreenActive } from '../../lib/screenActive';
 import { CampaignEditor, problems } from './PlanEditor';
 import { AlphaActions, metricsOf } from '../../components/AlphaActions';
+import { SimulationJobActions } from '../../components/SimulationJobActions';
 
 const STAGES: StageName[] = ['proposed', 'queued', 'simulating', 'simulated', 'screened', 'local', 'robust', 'shortlisted', 'described', 'parked', 'rejected'];
 
@@ -52,12 +53,11 @@ export function CampaignDrawer({ id, onClose, onDossier }: { id: string; onClose
     setAmending({ name: campaign.name, objective: campaign.objective, why: '', spec: structuredClone(detail.spec) });
     setReason('');
   }
-  async function pause() {
+  async function control(action: () => Promise<unknown>) {
     setBusy(true);
     try {
-      await api.campaignAction(id, 'pause');
+      await action();
       setDetail(await api.campaignDetail(id));
-      toast.success('Paused: amend it, then resume');
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
@@ -125,6 +125,14 @@ export function CampaignDrawer({ id, onClose, onDossier }: { id: string; onClose
     <Dialog title={detail?.card.campaign.name ?? 'Campaign'} onClose={onClose} wide>
       {detail ? (
         <div className="grid gap-5">
+          {campaign && (running || campaign.status === 'paused') ? <div className="flex flex-wrap items-center gap-2">
+            <SimulationJobActions
+              key={id}
+              process={{ id, source: 'campaign', campaignId: id, processPaused: campaign.status === 'paused', waiting: 1, running: 0, done: 0, failed: 0, cancelled: 0 }}
+              busy={busy}
+              onAction={control}
+            />
+          </div> : null}
           <div className="grid gap-5 lg:grid-cols-2">
             <KeyValue
               items={[
@@ -136,7 +144,7 @@ export function CampaignDrawer({ id, onClose, onDossier }: { id: string; onClose
                     <span className="flex flex-wrap items-center gap-2">
                       v{detail.card.campaign.specVersion}
                       {running ? (
-                        <Button size="sm" variant="outline" className="min-h-7 py-0" disabled={busy} onClick={pause} title="A running campaign is paused before it is amended">
+                        <Button size="sm" variant="outline" className="min-h-7 py-0" disabled={busy} onClick={() => void control(() => api.campaignAction(id, 'pause'))} title="A running campaign is paused before it is amended">
                           <Pause className="h-3.5 w-3.5" aria-hidden="true" /> Pause to amend
                         </Button>
                       ) : (

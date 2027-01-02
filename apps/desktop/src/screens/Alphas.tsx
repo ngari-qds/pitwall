@@ -1,3 +1,4 @@
+import { ScreenJobs } from '../components/ScreenJobs';
 import { UnsubmittedScreen } from './alphas/UnsubmittedScreen';
 import { invoke } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -592,21 +593,17 @@ export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench 
     }
   }
 
-  /** Daily PnL for up to 500 alphas that lack it, newest first. BRAIN paces this at a few requests a second. */
+  /** Use a durable task so the fetch can be paused or stopped from Alphas. */
   async function syncPnl() {
     setSyncingPnl(true);
     try {
-      const r = await api.syncPnl(500, []);
-      const left = r.alphas - r.withPnl;
-      const notes = [
-        r.notReady ? `${fmtInt(r.notReady)} still being computed by BRAIN` : null,
-        r.unavailable ? `${fmtInt(r.unavailable)} without PnL on BRAIN` : null,
-        r.failed ? `${fmtInt(r.failed)} failed` : null,
-        left > 0 ? `${fmtInt(left)} left: run again` : null,
-      ].filter(Boolean);
-      const text = `Stored daily PnL for ${fmtInt(r.stored)} of ${fmtInt(r.requested)} alpha${r.requested === 1 ? '' : 's'} in ${fmtInt(r.requests)} request${r.requests === 1 ? '' : 's'}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
-      if (r.rateLimited) toast.error(`${text}. BRAIN asked us to slow down; the next run resumes.`);
-      else toast.success(text);
+      const id = await api.syncQueue({ job: 'pnl', limit: 500, alphaIds: [], scope: {}, refresh: false });
+      toast('Daily PnL fetch queued. Open Jobs to manage it.');
+      for (let i = 0; i < 900; i++) {
+        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+        const job = (await api.tasks([])).find((task) => task.id === id);
+        if (!job || job.state === 'cancelled' || job.state === 'failed' || job.state === 'done') break;
+      }
       onSynced();
       setDetailVersion((v) => v + 1);
     } catch (e) {
@@ -624,7 +621,7 @@ export function Alphas({ accountId, syncedUntil, pnl, onSynced, onOpenWorkbench 
         subtitle={syncedUntil ? `Local warehouse · synced ${fmtAgo(Date.parse(syncedUntil))}${coverage}` : 'Local warehouse · not synced yet'}
         actions={
           <>
-            <Button variant="outline" onClick={() => setScreenUnsubmitted(true)}>Screen unsubmitted</Button>
+            <ScreenJobs screen="alphas" /><Button variant="outline" onClick={() => setScreenUnsubmitted(true)}>Screen unsubmitted</Button>
             <Button variant="outline" onClick={() => setShortlists(true)}><Bookmark className="h-4 w-4" aria-hidden="true" /> Shortlists</Button>
             <Button
               variant="ghost"

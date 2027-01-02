@@ -225,7 +225,7 @@ export function ResearchPilot({ screen }: { screen: Screen }) {
       </form> : null}
       <PilotAutonomy active={open} scopes={snapshot?.scopes ?? []} />
       <PilotWorkflows scopes={snapshot?.scopes ?? []} allowed={snapshot?.actions.map((a) => a.id) ?? []} selectedAlpha={snapshot?.evidence?.alphaId} />
-      <PilotSignedBrowser />
+      <PilotSignedBrowser onUseSource={() => setOpen(false)} />
       <PilotBrowser />
       {snapshot?.latestRun ? <Card flat className="grid gap-2 p-2.5">
         <div className="flex flex-wrap justify-between gap-2"><h3 className="text-sm font-semibold">Latest Pilot experiment</h3><Badge>{snapshot.latestRun.status}</Badge></div>

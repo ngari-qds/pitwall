@@ -2758,10 +2758,12 @@ export interface CommunityDraft {
   body: string;
   updatedAt: number;
   chart?: CommunityChart | null;
+  chartBrief?: string | null;
+  publishedAt?: number | null;
 }
 export type CommunityEdit =
-  | { type: 'save'; id: string | null; kind: CommunityKind; title: string; body: string; evidence?: string; chart?: CommunityChart | null }
-  | { type: 'delete'; id: string };
+  | { type: 'save'; id: string | null; kind: CommunityKind; title: string; body: string; evidence?: string; chart?: CommunityChart | null; chartBrief?: string | null }
+  | { type: 'delete' | 'markPublished'; id: string };
 
 export interface SpcOverview {
   prompts: SpcView[];

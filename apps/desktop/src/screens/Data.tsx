@@ -1,3 +1,4 @@
+import { ScreenJobs } from '../components/ScreenJobs';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDestination } from '../lib/useDestination';
 import { DataHealth } from './data/DataHealth';
@@ -11,7 +12,7 @@ import { FetchAlphas } from './data/FetchAlphas';
 import { FieldSearch } from './data/FieldSearch';
 import { ScopeGrid } from './data/ScopeGrid';
 import { useRemembered } from '../lib/useRemembered';
-import { openQueue, take } from '../lib/intent';
+import { take } from '../lib/intent';
 import { Datasets } from './data/Datasets';
 import { Operators } from './data/Operators';
 import { UntappedFields } from './data/UntappedFields';
@@ -110,17 +111,20 @@ export function Data({ onOpenWorkbench, accountId = 'preview' }: { onOpenWorkben
     }
   };
 
+  const [jobRequest, setJobRequest] = useState(0);
+  const showJobs = () => setJobRequest((n) => n + 1);
+
   /** Runs a sync, or shows the one already recorded for it. */
   const runJob = async (job: SyncJob) => {
     const existing = data ? openTask(data.jobs, job) : undefined;
     if (existing) {
-      openQueue('now');
+      showJobs();
       return;
     }
     setBusy(true);
     try {
       await api.syncQueue(job);
-      openQueue('now');
+      showJobs();
       setNotice(null);
       void load(true);
     } catch (e) {
@@ -140,7 +144,7 @@ export function Data({ onOpenWorkbench, accountId = 'preview' }: { onOpenWorkben
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
-      <PageHeader title="Data" subtitle="What this account may use, what is stored, and syncs that keep it current" />
+      <PageHeader title="Data" subtitle="What this account may use, what is stored, and syncs that keep it current" actions={<ScreenJobs screen="data" openRequest={jobRequest} />} />
       <ScreenGuide id="data" steps={['Sync everything: access, catalogs, your alphas with their PnL', 'Browse scopes, datasets and fields', 'Jobs run in the background and resume after a restart']} />
       <Tabs<Tab>
         className="shrink-0"
@@ -246,7 +250,7 @@ export function Data({ onOpenWorkbench, accountId = 'preview' }: { onOpenWorkben
             <div className="flex flex-wrap gap-2">
               {missingFields > 0 ? <Button size="sm" variant="outline" onClick={() => setTab('scopes')}>Find missing fields</Button> : null}
               {missingPnl > 0 ? <Button size="sm" variant="outline" disabled={busy} onClick={() => runJob({ job: 'pnl', limit: null, alphaIds: [], scope: {}, refresh: false })}>Fetch missing PnL</Button> : null}
-              {data.jobs.length > 0 ? <Button size="sm" variant="ghost" onClick={() => openQueue('now')}>Open sync jobs</Button> : null}
+              {data.jobs.length > 0 ? <Button size="sm" variant="ghost" onClick={showJobs}>Open sync jobs</Button> : null}
             </div>
           </Card>
           <ActionPanel data={data} busy={busy} onRun={runJob} onCustomize={() => setCustomize(true)} />

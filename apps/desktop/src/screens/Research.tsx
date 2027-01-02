@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Card, EmptyState, PageHeader, Skeleton, Tabs } from '@pitwall/ui';
 import { Activity, ClipboardList, Eye, FileText, Lock, ScrollText } from 'lucide-react';
 import toast from '../lib/toast';
-import { api, errorMessage, type HypothesisDraft, type HypothesisView, type LedgerOverview } from '../ipc';
+import { api, errorMessage, inTauri, type HypothesisDraft, type HypothesisView, type LedgerOverview } from '../ipc';
+import { invoke } from '@tauri-apps/api/core';
 import { KEYS, STATUS_TONE, UNFILED } from '../lib/hypothesis';
 import { useRemembered } from '../lib/useRemembered';
 import { fmtTime } from './mission/shared';
@@ -20,6 +21,7 @@ import { WebResearch } from './research/WebResearch';
 import { CommunityNotes } from './research/CommunityNotes';
 import { ExperimentEvidence } from '../components/ExperimentEvidence';
 import { useDestination } from '../lib/useDestination';
+import { take } from '../lib/intent';
 
 type Tab = 'plan' | 'trials' | 'integrity' | 'log';
 const NEW = '@new';
@@ -38,7 +40,9 @@ export function Research() {
   const [tab, setTab] = useRemembered<Tab>('research.tab', 'plan');
   const [busy, setBusy] = useState(false);
   const [webOpen, setWebOpen] = useState(false);
+  const [webSource, setWebSource] = useState<{ url: string } | null>(null);
   const [communityOpen, setCommunityOpen] = useState(false);
+  const [communityAccess, setCommunityAccess] = useState(false);
 
   const loadOverview = useCallback(() => {
     api
@@ -48,6 +52,23 @@ export function Research() {
   }, []);
   // Read again each time Research shows (simulations elsewhere add trials).
   const screenActive = useScreenActive();
+  useEffect(() => {
+    const open = (url: string | null) => {
+      if (!url) return;
+      setWebSource({ url });
+      setWebOpen(true);
+    };
+    const receive = (event: Event) => open(take<string>('research.source') ?? (event as CustomEvent<string>).detail);
+    window.addEventListener('pw:research-source', receive);
+    open(take<string>('research.source'));
+    return () => window.removeEventListener('pw:research-source', receive);
+  }, []);
+  useEffect(() => {
+    if (!screenActive || !inTauri) return;
+    let live = true;
+    void invoke<boolean>('community_access').then((allowed) => { if (live) setCommunityAccess(allowed); }, () => { if (live) setCommunityAccess(false); });
+    return () => { live = false; };
+  }, [screenActive]);
   useEffect(() => {
     if (screenActive) loadOverview();
   }, [loadOverview, screenActive]);
@@ -148,13 +169,13 @@ export function Research() {
         actions={<div className="flex flex-wrap gap-2">
           <Button size="sm" variant="outline" onClick={() => setDestination(destination ? null : { id: 'compare' })}>{destination ? 'Research ledger' : 'Experiment Compare'}</Button>
           <Button size="sm" variant="outline" onClick={() => setWebOpen(true)}>Web research</Button>
-          <Button size="sm" variant="outline" onClick={() => setCommunityOpen(true)}>Community drafts</Button>
+          {communityAccess ? <Button size="sm" variant="outline" onClick={() => setCommunityOpen(true)}>Community drafts</Button> : null}
         </div>} />
       <Drawer open={webOpen} title="Web research" onClose={() => setWebOpen(false)}>
-        <WebResearch />
+        <WebResearch source={webSource} />
       </Drawer>
-      <Drawer open={communityOpen} title="Community drafts" onClose={() => setCommunityOpen(false)}>
-        {communityOpen ? <CommunityNotes research={view} /> : null}
+      <Drawer open={communityOpen && communityAccess} title="Community drafts" onClose={() => setCommunityOpen(false)}>
+        {communityOpen && communityAccess ? <CommunityNotes research={view} /> : null}
       </Drawer>
       {destination?.id === 'compare' ? <div className="min-h-0 flex-1 overflow-auto"><ExperimentEvidence key={destination.alphaId ?? 'compare'} original={destination.alphaId} /></div> : <>
       <ScreenGuide id="research" steps={['Start a hypothesis with one measurable change and how you’ll judge it', 'Save and seal the plan before running tests. Choose dates you haven’t used for tuning.', 'Open Trials to review results or file existing runs. Record what worked and why in the decision log.']} />

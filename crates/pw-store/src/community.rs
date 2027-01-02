@@ -23,6 +23,10 @@ pub struct CommunityDraft {
     pub updated_at: i64,
     #[serde(default)]
     pub chart: Option<CommunityChart>,
+    #[serde(default)]
+    pub chart_brief: Option<String>,
+    #[serde(default)]
+    pub published_at: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -31,8 +35,11 @@ pub enum CommunityEdit {
     Save {
         id: Option<String>, kind: String, title: String, body: String,
         evidence: Option<String>, chart: Option<CommunityChart>,
+        #[serde(rename = "chartBrief")]
+        chart_brief: Option<String>,
     },
     Delete { id: String },
+    MarkPublished { id: String },
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -62,8 +69,18 @@ impl Store {
             let data: Option<String> = tx.query_row("SELECT value FROM meta WHERE key = ?1", [KEY], |row| row.get(0)).optional()?;
             let mut drafts: Vec<CommunityDraft> = data.map_or_else(|| Ok(Vec::new()), |data| from_json(&data))?;
             match edit {
-                CommunityEdit::Delete { id } => drafts.retain(|draft| draft.id != id),
-                CommunityEdit::Save { id, kind, title, body, evidence, chart } => {
+                CommunityEdit::MarkPublished { id } => {
+                    let draft = drafts.iter_mut().find(|draft| draft.id == id)
+                        .ok_or_else(|| StoreError::Invalid("This Community draft was deleted.".into()))?;
+                    draft.published_at.get_or_insert_with(now_ms);
+                }
+                CommunityEdit::Delete { id } => {
+                    if drafts.iter().any(|draft| draft.id == id && draft.published_at.is_some()) {
+                        return Err(StoreError::Invalid("Published posts are kept for duplicate checks.".into()));
+                    }
+                    drafts.retain(|draft| draft.id != id);
+                }
+                CommunityEdit::Save { id, kind, title, body, evidence, chart, chart_brief } => {
                     let title = title.trim();
                     let body = body.trim();
                     if title.is_empty() || title.chars().count() > 160 || body.is_empty() || body.chars().count() > 20_000
@@ -71,12 +88,17 @@ impl Store {
                         return Err(StoreError::Invalid("Choose a draft type and enter a title and body within their limits.".into()));
                     }
                     if let Some(id) = &id {
-                        if !drafts.iter().any(|draft| &draft.id == id) {
-                            return Err(StoreError::Invalid("This Community draft was deleted.".into()));
+                        let saved = drafts.iter().find(|draft| &draft.id == id)
+                            .ok_or_else(|| StoreError::Invalid("This Community draft was deleted.".into()))?;
+                        if saved.published_at.is_some() {
+                            return Err(StoreError::Invalid("Published posts are kept as originally recorded.".into()));
                         }
                         drafts.retain(|draft| &draft.id != id);
                     }
-                    if drafts.iter().any(|draft| repeated(&draft.body, body)) {
+                    if chart_brief.as_ref().is_some_and(|brief| brief.chars().count() > 3_000) {
+                        return Err(StoreError::Invalid("The chart brief must fit in 3,000 characters.".into()));
+                    }
+                    if drafts.iter().any(|draft| words(&draft.title) == words(title) || repeated(&draft.body, body)) {
                         return Err(StoreError::Invalid("A saved Community draft already covers this text. Open it or choose a different research question.".into()));
                     }
                     if let Some(evidence) = evidence {
@@ -86,7 +108,7 @@ impl Store {
                         let data: Option<String> = tx.query_row("SELECT value FROM meta WHERE key = ?1", [USED_EVIDENCE], |row| row.get(0)).optional()?;
                         let mut used: std::collections::BTreeSet<String> = data.map_or_else(|| Ok(Default::default()), |data| from_json(&data))?;
                         if !used.insert(evidence) {
-                            return Err(StoreError::Invalid("This comparison has already been drafted. Open the original draft or select different trials.".into()));
+                            return Err(StoreError::Invalid("This topic or comparison has already been drafted. Choose a new research question.".into()));
                         }
                         tx.execute(
                             "INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -95,7 +117,7 @@ impl Store {
                     }
                     drafts.insert(0, CommunityDraft {
                         id: id.unwrap_or_else(new_id), kind, title: title.into(), body: body.into(), updated_at: now_ms(),
-                        chart,
+                        chart, chart_brief, published_at: None,
                     });
                 }
             }
@@ -117,12 +139,31 @@ mod tests {
         let store = Store::open_in_memory()?;
         let draft = |body: &str, evidence: Option<&str>| CommunityEdit::Save {
             id: None, kind: "tip".into(), title: "Smoothing comparison".into(), body: body.into(),
-            evidence: evidence.map(str::to_owned), chart: None,
+            evidence: evidence.map(str::to_owned), chart: None, chart_brief: None,
         };
         let original = store.community_drafts(Some(draft("Smoothing reduced turnover.", Some("evidence-1"))))?;
         assert!(store.community_drafts(Some(draft("SMOOTHING reduced turnover!", None))).is_err());
         store.community_drafts(Some(CommunityEdit::Delete { id: original[0].id.clone() }))?;
         assert!(store.community_drafts(Some(draft("A different wording.", Some("evidence-1")))).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_knowledge_post_can_keep_a_chart_brief_without_alpha_data() -> Result<()> {
+        let store = Store::open_in_memory()?;
+        let make = |title: &str, body: &str| CommunityEdit::Save {
+            id: None, kind: "discussion".into(), title: title.into(), body: body.into(),
+            evidence: Some("topic:point in time validation".into()),
+            chart: None, chart_brief: Some("Diagram the observation and availability dates.".into()),
+        };
+        store.community_drafts(Some(make("Point-in-time validation", "Start with the availability date.")))?;
+        let saved = store.community_drafts(None)?;
+        assert!(saved[0].chart.is_none());
+        assert_eq!(saved[0].chart_brief.as_deref(), Some("Diagram the observation and availability dates."));
+        let id = saved[0].id.clone();
+        assert!(store.community_drafts(Some(CommunityEdit::MarkPublished { id: id.clone() }))?[0].published_at.is_some());
+        assert!(store.community_drafts(Some(CommunityEdit::Delete { id })).is_err());
+        assert!(store.community_drafts(Some(make("Publication lags", "Check the timestamps as seen by each simulated rebalance."))).is_err());
         Ok(())
     }
 }

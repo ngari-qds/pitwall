@@ -1,3 +1,4 @@
+import { ScreenJobs } from '../../components/ScreenJobs';
 import { useEffect, useMemo, useState } from 'react';
 import toast from '../../lib/toast';
 import { Badge, Button, Callout, Card, Input, NativeSelect, Tabs, cn } from '@pitwall/ui';
@@ -299,6 +300,7 @@ export function LadderBench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () 
           {rung ? <Badge variant="neutral">{rung.items.length} to simulate</Badge> : null}
           {rung && rung.skipped.length ? <Badge variant="neutral">{rung.skipped.length} left out</Badge> : null}
           <span className="ml-auto flex flex-wrap gap-2">
+            <ScreenJobs screen="ladder" label="Rung jobs" />
             <Button size="sm" loading={busy === 'simulate'} disabled={!rung || !chosen.size} onClick={simulate}>
               <Play className="h-3.5 w-3.5" aria-hidden="true" /> Simulate {chosen.size}
             </Button>

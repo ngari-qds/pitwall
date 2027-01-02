@@ -831,6 +831,11 @@ export const previewApi: Api = {
     const key = 'pw.preview.communityDrafts';
     const drafts = JSON.parse(localStorage.getItem(key) ?? '[]') as Awaited<ReturnType<Api['communityDrafts']>>;
     if (!edit) return drafts;
+    if (edit.type === 'markPublished') {
+      const next = drafts.map((draft) => draft.id === edit.id ? { ...draft, publishedAt: draft.publishedAt ?? Date.now() } : draft);
+      localStorage.setItem(key, JSON.stringify(next));
+      return next;
+    }
     const next = drafts.filter((draft) => draft.id !== edit.id);
     if (edit.type === 'save') next.unshift({ id: edit.id ?? crypto.randomUUID(), kind: edit.kind, title: edit.title, body: edit.body, updatedAt: Date.now() });
     localStorage.setItem(key, JSON.stringify(next));

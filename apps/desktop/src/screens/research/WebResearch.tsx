@@ -11,7 +11,7 @@ function sourceUrl(value: string) {
   }
 }
 
-export function WebResearch() {
+export function WebResearch({ source }: { source?: { url: string } | null } = {}) {
   const [models, setModels] = useState<ResearchModel[] | null>(null);
   const [selection, setSelection] = useState('');
   const [question, setQuestion] = useState('');
@@ -21,6 +21,11 @@ export function WebResearch() {
   const [answer, setAnswer] = useState<PublicResearch | null>(null);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (source && sourceUrl(source.url)) {
+      setLinks((previous) => [...new Set([...previous.split(/\s+/).filter(Boolean), source.url])].join('\n'));
+    }
+  }, [source]);
   useEffect(() => {
     let mounted = true;
     let generation = 0;

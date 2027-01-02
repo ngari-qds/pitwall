@@ -1,3 +1,4 @@
+import { ScreenJobs } from '../components/ScreenJobs';
 import { useCallback, useEffect, useState } from 'react';
 import { useDestination } from '../lib/useDestination';
 import { Badge, EmptyState, PageHeader, Select, Tabs } from '@pitwall/ui';
@@ -86,7 +87,7 @@ export function Portfolio() {
             {needsScope && scopes?.length ? (
               <Select<string> label="Region and delay" required value={scope?.label ?? ''} onChange={setScopeLabel} options={scopes.map((s) => ({ value: s.label, label: short(s.label), description: `${s.alphas} live` }))} className="h-9 w-44 py-1" />
             ) : null}
-            <PortfolioRefresh onDone={refreshed} />
+            <ScreenJobs screen="portfolio" /><PortfolioRefresh onDone={refreshed} />
           </div>
         )}
       />

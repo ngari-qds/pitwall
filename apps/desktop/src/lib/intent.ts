@@ -25,6 +25,12 @@ export function openWorkspace(id: keyof typeof WORKSPACE_SHORTCUTS, alphaId?: st
   window.dispatchEvent(new CustomEvent(`pw:${screen}-destination`));
 }
 
+export function openWebResearchSource(url: string) {
+  put('research.source', url);
+  window.dispatchEvent(new CustomEvent('pw:navigate', { detail: 'research' }));
+  window.dispatchEvent(new CustomEvent('pw:research-source', { detail: url }));
+}
+
 /** Reads and forgets a one-off target left for a screen. */
 export function take<T>(key: string): T | null {
   try {

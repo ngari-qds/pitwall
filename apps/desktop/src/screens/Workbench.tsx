@@ -1,3 +1,4 @@
+import { ScreenJobs } from '../components/ScreenJobs';
 import { useEffect, useState } from 'react';
 import { PageHeader, Tabs } from '@pitwall/ui';
 import { FileCode2, FunctionSquare, GitCompareArrows, Layers, LayoutTemplate, ListTree, MessageSquareQuote, Sparkles, Sprout } from 'lucide-react';
@@ -64,7 +65,7 @@ export function Workbench({ onOpenQueue, onOpenMissions }: { onOpenQueue?: () =>
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       {/* How many go to BRAIN at once: one setting for every bench, always at the top right. */}
-      <PageHeader title="Workbench" subtitle="Write · check · simulate · submit, with each alpha type's own settings, and templates you fill with the data you want" actions={<ConcurrencyChip />} />
+      <PageHeader title="Workbench" subtitle="Write · check · simulate · submit, with each alpha type's own settings, and templates you fill with the data you want" actions={<>{activeMode !== "ladder" && activeMode !== "spc" && activeMode !== "spc-research" && activeMode !== "harvest" ? <ScreenJobs key={activeMode} screen={activeMode} /> : null}<ConcurrencyChip /></>} />
       <ScreenGuide id="workbench" needs={['access', 'catalog']} steps={['Pick a bench: write an alpha, Invent ideas, climb the Operator Ladder, fill a template, a SuperAlpha or a Python alpha', 'Set the scope and the data', 'Simulate (also in other settings if you like); follow it in the Queue']} />
       <Tabs<WorkbenchMode>
         className="shrink-0"

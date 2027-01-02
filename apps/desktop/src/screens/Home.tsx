@@ -1,3 +1,4 @@
+import { ScreenJobs } from '../components/ScreenJobs';
 import { useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Callout, Card, ErrorState, PageHeader, SkeletonBox, cn } from '@pitwall/ui';
 import { ArrowRight, Rocket } from 'lucide-react';
@@ -37,7 +38,7 @@ export function Home({ session, summary, error, onRetry, onNavigate }: { session
         subtitle={today.format(now)}
         actions={
           <>
-            <Button variant="outline" onClick={() => onNavigate('missions')}>
+            <ScreenJobs screen="home" /><Button variant="outline" onClick={() => onNavigate('missions')}>
               <Rocket className="h-4 w-4" aria-hidden="true" /> Mission Control
             </Button>
             <Button variant="accent" onClick={() => onNavigate('workbench')}>

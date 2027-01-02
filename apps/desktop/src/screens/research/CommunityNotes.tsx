@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { Button, Callout, Card, Field, Input, NativeSelect, Textarea } from '@pitwall/ui';
 import { api, errorMessage, type CommunityChart, type CommunityDraft, type CommunityEdit, type CommunityKind, type HypothesisView } from '../../ipc';
 
@@ -13,7 +14,7 @@ const EMPTY = { id: '', kind: 'question' as CommunityKind, title: '', body: '', 
 const METRICS = ['Sharpe', 'Fitness', 'Turnover'] as const;
 const fmt = (value: number, index: number) => index === 2 ? `${(value * 100).toFixed(1)}%` : value.toFixed(2);
 
-function downloadChart(chart: CommunityChart) {
+function chartImage(chart: CommunityChart) {
   const canvas = document.createElement('canvas');
   canvas.width = 760;
   canvas.height = 340;
@@ -43,10 +44,7 @@ function downloadChart(chart: CommunityChart) {
       ctx.fillText(fmt(v, i), 630, y + 14 + row * 23);
     });
   });
-  const link = document.createElement('a');
-  link.href = canvas.toDataURL('image/png');
-  link.download = 'pitwall-community-comparison.png';
-  link.click();
+  return canvas.toDataURL('image/png');
 }
 
 export function CommunityNotes({ research }: { research?: HypothesisView | null }) {
@@ -60,6 +58,11 @@ export function CommunityNotes({ research }: { research?: HypothesisView | null 
   const [evidence, setEvidence] = useState<string>();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [topic, setTopic] = useState('');
+  const [notes, setNotes] = useState('');
+  const [urls, setUrls] = useState('');
+  const [useComparison, setUseComparison] = useState(false);
+  const [preview, setPreview] = useState('');
   const trials = (research?.trials ?? []).filter((trial) => trial.state === 'done' && trial.alphaId
     && trial.sharpe != null && trial.fitness != null && trial.turnover != null);
   const original = trials.find(({ id }) => id === originalId);
@@ -67,11 +70,39 @@ export function CommunityNotes({ research }: { research?: HypothesisView | null 
   const saved = drafts.find(({ id }) => id === draft.id);
   const canCopy = saved?.title === draft.title && saved.body === draft.body;
   useEffect(() => {
+    setPreview('');
+    if (draft.chart) {
+      try { setPreview(chartImage(draft.chart)); }
+      catch { /* The metric table remains available if the canvas is unavailable. */ }
+    }
+  }, [draft.chart]);
+  useEffect(() => {
     let active = true;
     api.communityDrafts().then((result) => { if (active) setDrafts(result); })
       .catch((error) => { if (active) setError(errorMessage(error)); });
     return () => { active = false; };
   }, []);
+
+  async function generate() {
+    if (busy || (useComparison && (!research || !original || !variant || original.id === variant.id))) return;
+    setBusy(true);
+    setError('');
+    try {
+      const next = await invoke<CommunityDraft[]>('community_generate', { request: {
+        kind: draft.kind, topic, notes, urls: urls.split(/\r?\n/).map((url) => url.trim()).filter(Boolean),
+        comparison: useComparison && research ? [research.hypothesis.id, [originalId, variantId]] : null,
+      } });
+      setDrafts(next);
+      setDraft(next[0]);
+      setEvidence(undefined);
+      setConfirmDelete(false);
+      setNotice('Draft saved for review. Check the claims and sources before sharing.');
+    } catch (error) {
+      setError(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function edit(op: CommunityEdit) {
     setBusy(true);
@@ -79,7 +110,7 @@ export function CommunityNotes({ research }: { research?: HypothesisView | null 
     try {
       const next = await api.communityDrafts(op);
       setDrafts(next);
-      setDraft(op.type === 'save' ? next[0] : EMPTY);
+      setDraft(op.type === 'save' ? next[0] : op.type === 'markPublished' ? next.find((entry) => entry.id === op.id) ?? EMPTY : EMPTY);
       setConfirmDelete(false);
       setEvidence(undefined);
     } catch (error) {
@@ -111,6 +142,15 @@ export function CommunityNotes({ research }: { research?: HypothesisView | null 
   return <div className="grid gap-3">
     {error ? <Callout tone="danger">{error}</Callout> : null}
     {notice ? <p role="status" className="text-xs text-md">{notice}</p> : null}
+    <Card flat className="grid gap-2 p-3">
+      <h3 className="font-semibold">Draft with AI</h3>
+      <Field label="Quant research topic"><Input value={topic} maxLength={160} onChange={(e) => setTopic(e.target.value)} placeholder="Example: How to detect leakage in a BRAIN backtest" /></Field>
+      <Field label="Notes for this post"><Textarea rows={3} maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Your angle, reproducible steps, or a question you want the post to explore" /></Field>
+      <Field label="Public sources (optional, one URL per line)"><Textarea rows={2} value={urls} onChange={(e) => setUrls(e.target.value)} /></Field>
+      <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={useComparison} disabled={!useComparison && trials.length < 2} onChange={(e) => setUseComparison(e.target.checked)} /> Include the comparison selected below</label>
+      <p className="text-xs text-md">The configured text provider receives the notes, excerpts from the supplied links, and any comparison you select.</p>
+      <Button size="sm" variant="accent" loading={busy} disabled={!topic.trim() || (useComparison && (!original || !variant || original.id === variant.id))} onClick={() => void generate()}>Generate and save draft</Button>
+    </Card>
     <Card flat className="grid min-w-0 gap-2 p-3">
       <h3 className="font-semibold">Turn a comparison into a tip</h3>
       {trials.length > 1 ? <>
@@ -133,32 +173,39 @@ export function CommunityNotes({ research }: { research?: HypothesisView | null 
         setConfirmDelete(false);
       }}>
         <option value="">New draft</option>
-        {drafts.map((entry) => <option key={entry.id} value={entry.id}>{entry.title}</option>)}
+        {drafts.map((entry) => <option key={entry.id} value={entry.id}>{entry.title}{entry.publishedAt ? ' · Published' : ''}</option>)}
       </NativeSelect>
     </Field>
     {draft.id ? <Button size="sm" className="justify-self-start" variant="ghost" onClick={() => { setDraft(EMPTY); setEvidence(undefined); setConfirmDelete(false); }}>New draft</Button> : null}
     <Field label="Post type">
-      <NativeSelect value={draft.kind} disabled={busy} onChange={(event) => setDraft({ ...draft, kind: event.target.value as CommunityKind })}>
+      <NativeSelect value={draft.kind} disabled={busy || Boolean(draft.publishedAt)} onChange={(event) => setDraft({ ...draft, kind: event.target.value as CommunityKind })}>
         {Object.keys(TEMPLATES).map((kind) => <option key={kind} value={kind}>{kind[0].toUpperCase() + kind.slice(1)}</option>)}
       </NativeSelect>
     </Field>
-    <Field label="Title"><Input value={draft.title} maxLength={160} disabled={busy} onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></Field>
-    <Field label="Post"><Textarea value={draft.body} maxLength={20_000} rows={10} disabled={busy} onChange={(event) => setDraft({ ...draft, body: event.target.value })} /></Field>
+    <Field label="Title"><Input value={draft.title} maxLength={160} disabled={busy || Boolean(draft.publishedAt)} onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></Field>
+    <Field label="Post"><Textarea value={draft.body} maxLength={20_000} rows={10} disabled={busy || Boolean(draft.publishedAt)} onChange={(event) => setDraft({ ...draft, body: event.target.value })} /></Field>
     {draft.chart ? <Card flat className="grid gap-2 p-2">
       <h3 className="text-sm font-semibold">Chart attachment</h3>
       <div className="grid grid-cols-3 gap-2 text-xs">{METRICS.map((name, i) => <div key={name}><p className="text-md">{name}</p><p>{fmt(draft.chart!.original[i], i)} → {fmt(draft.chart!.variant[i], i)}</p></div>)}</div>
-      <Button size="sm" variant="outline" className="justify-self-start" onClick={() => { try { downloadChart(draft.chart!); } catch (cause) { setError(errorMessage(cause)); } }}>Download comparison PNG</Button>
+      {preview ? <><img src={preview} alt="Baseline and variant in-sample Sharpe, fitness and turnover" className="w-full" />
+        <a className="text-sm underline" href={preview} download="pitwall-community-comparison.png">Download comparison PNG</a></> : null}
     </Card> : null}
+    {draft.chartBrief ? <details className="rounded border border-border p-2">
+      <summary className="cursor-pointer text-sm font-semibold">Chart design brief</summary>
+      <p className="my-2 whitespace-pre-wrap text-xs text-md">{draft.chartBrief}</p>
+      <Button size="sm" variant="outline" onClick={() => void navigator.clipboard.writeText(draft.chartBrief!).then(() => setNotice('Chart brief copied'), () => setError('Could not copy the chart brief'))}>Copy chart brief</Button>
+    </details> : null}
     <div className="flex flex-wrap gap-2">
       <Button size="sm" variant="outline" disabled={busy || !!draft.body.trim()} onClick={() => setDraft({ ...draft, body: TEMPLATES[draft.kind] })}>Insert outline</Button>
-      <Button size="sm" variant="accent" loading={busy} disabled={busy || !draft.title.trim() || !draft.body.trim()}
-        onClick={() => void edit({ type: 'save', id: draft.id || null, kind: draft.kind, title: draft.title, body: draft.body, evidence, chart: draft.chart })}>Save draft</Button>
+      <Button size="sm" variant="accent" loading={busy} disabled={busy || Boolean(draft.publishedAt) || !draft.title.trim() || !draft.body.trim()}
+        onClick={() => void edit({ type: 'save', id: draft.id || null, kind: draft.kind, title: draft.title, body: draft.body, evidence, chart: draft.chart, chartBrief: draft.chartBrief })}>Save draft</Button>
       <Button size="sm" variant="outline" disabled={!canCopy} title={canCopy ? undefined : 'Save to check for duplicate drafts before copying'} onClick={() => {
         navigator.clipboard.writeText(`${draft.title}\n\n${draft.body}`).then(() => setNotice('Draft copied'))
           .catch(() => setError('Could not copy the draft'));
       }}>Copy for Community</Button>
       <Button size="sm" variant="outline" onClick={() => void api.openCommunity().catch((error) => setError(errorMessage(error)))}>Open BRAIN Community</Button>
-      {draft.id ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
+      {draft.id && !draft.publishedAt ? <Button size="sm" variant="outline" disabled={busy || !canCopy} onClick={() => void edit({ type: 'markPublished', id: draft.id })}>Mark as published</Button> : null}
+      {draft.id && !draft.publishedAt ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
         if (confirmDelete) void edit({ type: 'delete', id: draft.id });
         else setConfirmDelete(true);
       }}>{confirmDelete ? 'Confirm delete draft' : 'Delete'}</Button> : null}
