@@ -5,7 +5,7 @@ import toast from '../lib/toast';
 import { api, errorMessage, type MissionAction, type MissionCard, type MissionDetail, type MissionPlan, type ResearchOverview } from '../ipc';
 import { fmtInt } from '../lib/format';
 import { useRemembered } from '../lib/useRemembered';
-import { openSettings } from '../lib/intent';
+import { openSettings, take } from '../lib/intent';
 import { Brief } from './mission/Brief';
 import { QuotaPlanner } from './mission/QuotaPlanner';
 import { CampaignDrawer, DossierDialog } from './mission/CampaignDrawer';
@@ -40,7 +40,12 @@ export function MissionControl() {
     return () => window.removeEventListener('pw:missions-tab', go);
   }, [setTab]);
   const [overview, setOverview] = useState<ResearchOverview | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(() => take('missions.open'));
+  useEffect(() => {
+    const open = () => { const id = take<string>('missions.open'); if (id) setSelected(id); };
+    window.addEventListener('pw:missions-open', open);
+    return () => window.removeEventListener('pw:missions-open', open);
+  }, []);
   const [detail, setDetail] = useState<MissionDetail | null>(null);
   const [busy, setBusy] = useState(false);
   const [campaign, setCampaign] = useState<string | null>(null);

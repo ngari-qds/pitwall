@@ -31,6 +31,9 @@ export function MissionView({
   onDecide: (id: number, approve: boolean) => Promise<void>;
 }) {
   const m = detail.mission;
+  const campaigns = detail.campaigns.map(({ campaign }) => campaign.status);
+  const settledStop = campaigns.includes('stopped') && !campaigns.some((status) => ['draft', 'running', 'paused'].includes(status));
+  const status = settledStop && (m.status === 'running' || m.status === 'paused') ? 'stopped' : m.status;
   const [tab, setTab] = useState<ViewTab>('campaigns');
   const used = detail.campaigns.reduce((s, c) => s + c.campaign.simsUsed, 0);
   const budget = detail.campaigns.reduce((s, c) => s + c.budget, 0);
@@ -41,18 +44,18 @@ export function MissionView({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <StatusBadge status={m.status} />
+              <StatusBadge status={status} />
               <span className="font-body text-[10px] font-semibold uppercase tracking-widest text-lo">planned by {m.planner}</span>
             </div>
             <h2 className="mt-2 font-display text-2xl uppercase tracking-wide text-hi">{detail.plan.title}</h2>
             {m.intent ? <p className="mt-1 text-xs text-lo">You asked: “{m.intent}”</p> : null}
           </div>
           <div className="flex flex-wrap gap-2">
-            {m.status === 'running' ? <Button variant="outline" disabled={busy} onClick={() => onAction('pause')}><Pause className="h-4 w-4" aria-hidden="true" /> Pause</Button> : null}
-            {m.status === 'paused' ? <Button variant="accent" disabled={busy} onClick={() => onAction('resume')}><Play className="h-4 w-4" aria-hidden="true" /> Resume</Button> : null}
-            {m.status === 'running' || m.status === 'paused' ? <Button variant="outline" disabled={busy} onClick={() => onAction('stop')} title="Cancels pending simulations. Simulations already with BRAIN can finish."><Square className="h-4 w-4" aria-hidden="true" /> Stop</Button> : null}
+            {status === 'running' ? <Button variant="outline" disabled={busy} onClick={() => onAction('pause')}><Pause className="h-4 w-4" aria-hidden="true" /> Pause</Button> : null}
+            {status === 'paused' ? <Button variant="accent" disabled={busy} onClick={() => onAction('resume')}><Play className="h-4 w-4" aria-hidden="true" /> Resume</Button> : null}
+            {status === 'running' || status === 'paused' ? <Button variant="outline" disabled={busy} onClick={() => onAction('stop')} title="Cancels pending simulations. Simulations already with BRAIN can finish."><Square className="h-4 w-4" aria-hidden="true" /> Stop</Button> : null}
             {/* One click: a mission still going is stopped first, then moved to the trash. */}
-            <Button variant="danger" disabled={busy} onClick={() => onAction('delete')} title={m.status === 'running' || m.status === 'paused' ? 'Stops the mission and moves it to Trash' : undefined}><Trash2 className="h-4 w-4" aria-hidden="true" /> Move to Trash</Button>
+            <Button variant="danger" disabled={busy} onClick={() => onAction('delete')} title={status === 'running' || status === 'paused' ? 'Stops the mission and moves it to Trash' : undefined}><Trash2 className="h-4 w-4" aria-hidden="true" /> Move to Trash</Button>
           </div>
         </div>
         <Progress className="mt-5" value={budget ? (used / budget) * 100 : 0} label={`${fmtInt(used)} of ${fmtInt(budget)} simulations`} />

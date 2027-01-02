@@ -76,6 +76,15 @@ pub fn scope_problem(source: &str, scope: pw_fx::Scope, report: &pw_fx::Report) 
                     | "author_turnover"
                     | "author_fitness"
                     | "author_returns_to_drawdown"
+                    | "author_distinct_count_regions"
+                    | "author_distinct_count_datasetcategory"
+                    | "author_distinct_count_dataset"
+                    | "author_distinct_count_datafield"
+                    | "author_distinct_count_operator"
+                    | "author_distinct_quarter_count_datasetcategory"
+                    | "author_distinct_quarter_count_dataset"
+                    | "author_distinct_quarter_count_datafield"
+                    | "author_distinct_quarter_count_operator"
             )
     };
     if let Some(field) = fields.iter().find(|field| match scope {
@@ -104,6 +113,19 @@ pub fn scope_problem(source: &str, scope: pw_fx::Scope, report: &pw_fx::Report) 
                         && !matches!(&class.value.kind, ExprKind::Str { value, .. } if matches!(value.as_str(), "ATOM" | "POWER_POOL"))
                     {
                         unsupported.get_or_insert_with(|| "BRAIN classifications require ATOM or POWER_POOL.".into());
+                    }
+                    if scope == pw_fx::Scope::Selection
+                        && let ExprKind::Binary { op, lhs, rhs } = &expr.kind
+                        && matches!(op, pw_fx::ast::BinOp::Eq | pw_fx::ast::BinOp::Ne | pw_fx::ast::BinOp::Lt | pw_fx::ast::BinOp::Le | pw_fx::ast::BinOp::Gt | pw_fx::ast::BinOp::Ge)
+                    {
+                        for (property, literal) in [(lhs, rhs), (rhs, lhs)] {
+                            if let (ExprKind::Ident(name), ExprKind::Str { value, .. }) = (&property.kind, &literal.kind)
+                                && let Some(attribute) = vocabulary.attributes.iter().find(|a| a.name == name)
+                                && (attribute.kind == "numeric" || (matches!(name.as_str(), "color" | "category") && !attribute.values.contains(&value.as_str())))
+                            {
+                                unsupported.get_or_insert_with(|| format!("`{value}` is not a valid value for BRAIN selection property `{name}`."));
+                            }
+                        }
                     }
                 });
             }

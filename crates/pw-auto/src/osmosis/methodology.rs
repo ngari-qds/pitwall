@@ -40,6 +40,7 @@ pub struct ScreenEvidence {
     pub concentration_rejected: usize,
     pub marginal_rejected: usize,
     pub provisional_selected: Vec<String>,
+    pub is_only: bool,
 }
 
 pub(super) fn pick(
@@ -55,6 +56,7 @@ pub(super) fn pick(
         screened: alphas.len(), eligible: 0, eligible_missing_pnl: 0, weak: 0, missing_metrics: 0,
         provisional_eligible: 0, correlation_rejected: 0, concentration_rejected: 0, marginal_rejected: 0,
         provisional_selected: Vec::new(),
+        is_only: false,
     };
     for alpha in alphas {
         let id = alpha.alpha_id.as_str();
@@ -70,9 +72,14 @@ pub(super) fn pick(
                 let windows: Vec<_> = input.pnl[end.saturating_sub(126)..end].chunks_exact(42)
                     .filter_map(Moments::of).map(|m| m.annual_sharpe()).collect();
                 if windows.len() == 3 && windows.iter().all(|s| s.is_finite() && *s > 0.0) {
-                    // Rank by the weakest chronological block, with conservative shrinkage.
+                    // Rank stability alongside reported IS quality. Unknown turnover gets no
+                    // low-turnover bonus and never substitutes for the chronological evidence.
                     let worst = windows.into_iter().fold(f64::INFINITY, f64::min);
-                    provisional.push((0.5 * worst, id, input));
+                    let sharpe = is_metric.sharpe.filter(|v| v.is_finite()).unwrap_or(0.0);
+                    let fitness = is_metric.fitness.filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 4.0);
+                    let turnover = is_metric.turnover.filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0);
+                    let score = (0.60 * worst + 0.25 * sharpe + 0.15 * fitness) / (1.0 + turnover);
+                    provisional.push((score, id, input));
                 }
             }
         }
@@ -105,6 +112,7 @@ pub(super) fn pick(
         Some((score, id, input))
     }).collect();
     ranked.sort_by(|(score_a, id_a, _), (score_b, id_b, _)| score_b.total_cmp(score_a).then_with(|| id_a.cmp(id_b)));
+    evidence.is_only = ranked.is_empty() && !provisional.is_empty();
     provisional.sort_by(|(score_a, id_a, _), (score_b, id_b, _)| score_b.total_cmp(score_a).then_with(|| id_a.cmp(id_b)));
     evidence.provisional_eligible = provisional.len();
     let provisional_ids: BTreeSet<_> = provisional.iter().map(|(_, id, _)| *id).collect();
@@ -131,7 +139,7 @@ pub(super) fn pick(
         let max_confirmed = (base.max_weight.min(1.0) * f64::from(constraints(base).total_points)).floor() as usize;
         let ready = selected.len() >= needed && confirmed_count * max_confirmed >= constraints(base).total_points as usize - provisional_count * floor as usize;
         if selected.len() >= (constraints(base).total_points / base.min_points.max(1)) as usize { break; }
-        if provisional && (confirmed_count == 0 || (provisional_count + 1) * floor as usize > PROVISIONAL_BUDGET as usize || floor != PROVISIONAL_POINTS) { continue; }
+        if provisional && !evidence.is_only && (confirmed_count == 0 || (provisional_count + 1) * floor as usize > PROVISIONAL_BUDGET as usize || floor != PROVISIONAL_POINTS) { continue; }
         if selected.iter().any(|other| !dated_pearson(&candidate.days, &candidate.pnl, &other.days, &other.pnl, Some(504))
             .is_some_and(|p| p.observations >= MIN_OVERLAP && p.rho.abs() <= CORRELATION_LIMIT)) {
             evidence.correlation_rejected += 1;
@@ -166,7 +174,11 @@ pub(super) fn pick(
     Ok((selected, vec![
         format!("Pitwall eligibility screen: {} of {} pass with observed metrics. {} lack required OS metrics, {} miss the Sharpe rules and {} of the passing alphas still need daily PnL for correlation.", evidence.eligible, evidence.screened, evidence.missing_metrics, evidence.weak, evidence.eligible_missing_pnl),
         format!("{selected_count} selected with a feasible floor of {needed}. Rejections: {} correlation or overlap, {} family or dataset concentration, {} marginal portfolio evidence. Pairwise |correlation| ≤ {CORRELATION_LIMIT:.2}.", evidence.correlation_rejected, evidence.concentration_rejected, evidence.marginal_rejected),
-        format!("{} of {} provisional IS candidates selected at {PROVISIONAL_POINTS} points each, up to {PROVISIONAL_BUDGET} per scope. Three positive 42-day IS blocks support stability screening.", evidence.provisional_selected.len(), evidence.provisional_eligible),
+        if evidence.is_only {
+            format!("IS-only proposal: {} of {} eligible candidates, equally weighted after correlation and concentration screening. Each passed three positive 42-day IS blocks. Review this lower-evidence book before applying.", evidence.provisional_selected.len(), evidence.provisional_eligible)
+        } else {
+            format!("{} of {} provisional IS candidates selected at {PROVISIONAL_POINTS} points each, up to {PROVISIONAL_BUDGET} per scope. Three positive 42-day IS blocks support stability screening.", evidence.provisional_selected.len(), evidence.provisional_eligible)
+        },
     ], evidence))
 }
 
@@ -201,6 +213,38 @@ mod tests {
     use pw_quant::osmosis::{Allocation, Diagnostics, Method};
 
     #[test]
+    fn diverse_is_only_scope_can_fill_all_points() {
+        let store = Store::open_in_memory().unwrap();
+        let mut eligible = Vec::new();
+        let mut inputs = Vec::new();
+        for i in 1..=12 {
+            let id = format!("IS{i}");
+            let alpha = serde_json::from_value(serde_json::json!({
+                "id": id, "type": "REGULAR", "status": "ACTIVE",
+                "settings": pw_brain::Settings::usa_default(),
+                "regular": {"code": format!("rank(field_{i})")},
+                "is": {"sharpe": 1.8, "fitness": 1.3, "turnover": 0.2}
+            })).unwrap();
+            store.upsert_alpha(&alpha, None).unwrap();
+            eligible.push(super::super::OsmosisAlpha {
+                alpha_id: id.clone(), os_start: None, sharpe: Some(1.8), turnover: Some(0.2),
+                investability_ratio: None, current_points: None, has_pnl: true, kind: "REGULAR".into(),
+            });
+            inputs.push(AlphaInput { id, days: (0..126).collect(),
+                pnl: (0..126).map(|day| 0.2 + (std::f64::consts::TAU * f64::from(day * i) / 42.0).sin()).collect(),
+                os_start: None, os_sharpe: None, is_sharpe: Some(1.8), turnover: Some(0.2), investability_ratio: None,
+            });
+        }
+        let rules = constraints(&Constraints::default());
+        let (selected, _, evidence) = pick(&store, &eligible, &inputs, &rules).unwrap();
+        assert!(evidence.is_only);
+        assert_eq!(selected.len(), 12);
+        let mut allocation = pw_quant::osmosis::allocate(&selected, &Method::EqualWeight, &rules).unwrap();
+        cap_provisional(&mut allocation, &evidence, &rules).unwrap();
+        assert_eq!(allocation.points.iter().map(|(_, points)| points).sum::<u32>(), 100_000);
+    }
+
+    #[test]
     fn provisional_points_do_not_receive_the_core_equal_weight() {
         let mut allocation = Allocation {
             method: Method::EqualWeight,
@@ -211,6 +255,7 @@ mod tests {
         let screen = ScreenEvidence {
             screened: 10, eligible: 8, eligible_missing_pnl: 0, weak: 0, missing_metrics: 2,
             provisional_selected: vec!["8".into(), "9".into()],
+            is_only: false,
             provisional_eligible: 2, correlation_rejected: 0, concentration_rejected: 0, marginal_rejected: 0,
         };
         cap_provisional(&mut allocation, &screen, &Constraints::default()).unwrap();
@@ -227,7 +272,7 @@ pub(super) fn cap_provisional(
     screen: &ScreenEvidence,
     rules: &Constraints,
 ) -> std::result::Result<(), String> {
-    if screen.provisional_selected.is_empty() { return Ok(()); }
+    if screen.is_only || screen.provisional_selected.is_empty() { return Ok(()); }
     let provisional = |id: &str| screen.provisional_selected.iter().any(|candidate| candidate == id);
     let n = allocation.points.iter().filter(|(id, _)| provisional(id)).count();
     let confirmed = allocation.points.len() - n;

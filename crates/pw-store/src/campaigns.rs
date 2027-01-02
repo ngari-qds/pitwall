@@ -393,6 +393,15 @@ fn candidate_finish((mut c, fields, settings, stage, metrics): RawCandidate) -> 
 /// Leave draft and terminal missions under their explicit lifecycle transitions.
 fn sync_mission_pause(conn: &rusqlite::Connection, id: Option<&str>, now: i64) -> Result<()> {
     conn.execute(
+        "UPDATE mission SET status = 'stopped', updated_at = ?2, finished_at = COALESCE(finished_at, ?2)
+         WHERE (?1 IS NULL OR id = ?1) AND deleted_at IS NULL AND status IN ('running', 'paused')
+           AND EXISTS (SELECT 1 FROM campaign c WHERE c.mission_id = mission.id
+                     AND c.deleted_at IS NULL AND c.status = 'stopped')
+           AND NOT EXISTS (SELECT 1 FROM campaign c WHERE c.mission_id = mission.id
+                     AND c.deleted_at IS NULL AND c.status IN ('draft', 'running', 'paused'))",
+        params![id, now],
+    )?;
+    conn.execute(
         "UPDATE mission SET status = CASE status WHEN 'running' THEN 'paused' ELSE 'running' END,
                 updated_at = ?2
          WHERE (?1 IS NULL OR id = ?1) AND deleted_at IS NULL AND (
@@ -1596,6 +1605,23 @@ mod tests {
         assert!(s.missions(true).unwrap().is_empty());
         assert!(matches!(s.mission(&m), Err(StoreError::NotFound(_))));
         assert!(matches!(s.campaign(&c), Err(StoreError::NotFound(_))));
+    }
+
+    #[test]
+    fn stopping_the_last_campaign_settles_the_parent_mission() {
+        let s = store();
+        let mission = s.create_mission("mixed stop", "asked", &json!({}), "rules").unwrap();
+        let a = s.create_campaign("a", "", "regular", Some(&mission), None, &json!({}), 1).unwrap();
+        let b = s.create_campaign("b", "", "regular", Some(&mission), None, &json!({}), 1).unwrap();
+        s.set_mission_status(&mission, RunStatus::Running, None).unwrap();
+        s.set_campaign_status(&a, RunStatus::Running, None).unwrap();
+        s.set_campaign_status(&b, RunStatus::Running, None).unwrap();
+        s.set_campaign_status(&a, RunStatus::Stopped, None).unwrap();
+        assert_eq!(s.mission(&mission).unwrap().status, RunStatus::Running);
+        s.set_campaign_status(&b, RunStatus::Completed, None).unwrap();
+        assert_eq!(s.mission(&mission).unwrap().status, RunStatus::Stopped);
+        s.set_mission_status(&mission, RunStatus::Completed, None).unwrap();
+        assert_eq!(s.mission(&mission).unwrap().status, RunStatus::Stopped);
     }
 
     #[test]

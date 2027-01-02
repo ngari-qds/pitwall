@@ -166,10 +166,10 @@ pub async fn run(
     let mut tool_calls = 0u32;
     let mut rounds = 0usize;
     let mut repairs = 0;
-    let mut compact = false;
+    let mut truncation_retries = 0u32;
     let mut answer_searches = 0u64;
     let mut last_preview = preview(input);
-    let call_limit = spec.max_tool_rounds.saturating_add(4);
+    let call_limit = spec.max_tool_rounds.saturating_add(5);
     loop {
         if calls as usize >= call_limit {
             return Err(AiError::Invalid("Model did not finish within the request limit".into()));
@@ -182,7 +182,14 @@ pub async fn run(
         // A provider continuation can bind signed thinking blocks to the original request.
         // Keep its system, effort and thinking settings stable when replaying native history.
         let native_history = turns.iter().any(|turn| turn.raw.is_some());
-        let concise = (compact || low_budget) && !native_history;
+        let concise = (truncation_retries > 0 || low_budget) && !native_history;
+        // Start small for latency. Give a truncated answer more room on the same model
+        // without exceeding the model limit or the remaining task budget.
+        let output_limit = if truncation_retries == 0 {
+            spec.max_tokens
+        } else {
+            spec.max_tokens.saturating_mul(1 << truncation_retries).min(32_768).max(spec.max_tokens)
+        };
         let request = ChatRequest {
             model: model.id.clone(),
             system: if concise {
@@ -193,7 +200,7 @@ pub async fn run(
             turns: turns.clone(),
             tools: spec.tools.clone(),
             output_schema: searching.is_none().then(|| spec.output_schema.clone()),
-            max_tokens: model.cap_output(spec.max_tokens).min(u32::try_from(remaining).unwrap_or(u32::MAX)),
+            max_tokens: model.cap_output(output_limit).min(u32::try_from(remaining).unwrap_or(u32::MAX)),
             effort: Some(if concise { Effort::Low } else { spec.effort }),
             thinking: spec.thinking && !concise,
             web_search: searching,
@@ -317,12 +324,15 @@ pub async fn run(
                             answer_searches,
                         });
                     }
-                    Err(_) if truncated && !compact && usage.total() < spec.token_budget => {
+                    Err(_) if truncated && truncation_retries < 2 && usage.total() < spec.token_budget => {
                         // Retry from the last complete turn. A cut-off tool call or JSON fragment
                         // cannot safely be appended to provider history.
-                        compact = true;
+                        truncation_retries += 1;
                         answer_searches = searches_before_response;
                         last_preview = "compact retry after truncated output".into();
+                    }
+                    Err(_) if truncated && usage.total() >= spec.token_budget => {
+                        return Err(AiError::Budget(spec.token_budget));
                     }
                     Err(_) if truncated => return Err(AiError::Truncated),
                     Err(e) if repairs == 0 => {

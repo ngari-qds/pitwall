@@ -45,6 +45,14 @@ export function brainSlotsTitle(c: Concurrency) {
 export function BrainSlots({ concurrency: c, compact = false }: { concurrency: Concurrency; compact?: boolean }) {
   const slots = breakdown(c);
   const label = brainSlotsTitle(c);
+  if (compact) return <div role="img" aria-label={label} className="flex shrink-0 gap-2 border-l border-white/10 px-3">
+    <span className="flex gap-0.5" aria-hidden="true">
+      {Array.from({ length: 8 }, (_, i) => <span key={i} className={cn('h-2.5 w-3 border border-emerald-400/45', i < Math.max(0, c.inFlight - c.superInFlight) && 'bg-emerald-400')} />)}
+    </span>
+    <span className="flex gap-0.5" aria-hidden="true">
+      {Array.from({ length: 3 }, (_, i) => <span key={i} className={cn('h-2.5 w-3 border border-violet-400/45', i < c.superInFlight && 'bg-violet-400')} />)}
+    </span>
+  </div>;
   return <div className={cn('min-w-0', compact ? 'flex shrink-0 items-center gap-2 border-l border-white/10 px-3 text-white/75' : 'grid gap-1.5 text-[11px] text-md')} title={label} aria-label={label} role="img">
     <div className="flex flex-wrap items-center gap-2" aria-hidden="true">
       <span className="whitespace-nowrap font-data text-[11px]">BRAIN {c.inFlight}/{c.effective} in use</span>

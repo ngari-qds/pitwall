@@ -125,3 +125,42 @@ async fn a_model_out_of_tool_rounds_answers_with_what_it_has() {
     .unwrap_err();
     assert!(err.to_string().contains("more than 3 tool rounds"), "{err}");
 }
+
+struct LengthLimited {
+    attempts: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl Provider for LengthLimited {
+    fn name(&self) -> &str { "length-limited" }
+    fn is_local(&self) -> bool { false }
+    async fn models(&self) -> Result<Vec<ModelInfo>, AiError> { Ok(Vec::new()) }
+    async fn chat(&self, request: &ChatRequest, model: &ModelInfo) -> Result<ChatResponse, AiError> {
+        let attempt = self.attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(request.turns.len(), 1, "partial JSON must stay out of history");
+        assert_eq!(request.max_tokens, [1000, 2000, 4000][attempt]);
+        if attempt > 0 {
+            assert!(!request.thinking);
+            assert!(request.system.contains("smallest complete JSON"));
+        }
+        let complete = attempt == 2;
+        Ok(ChatResponse {
+            parts: vec![Part::text(if complete { r#"{"answer":"complete"}"# } else { r#"{"answer":"partial"# })],
+            raw: None,
+            stop: if complete { Stop::EndTurn } else { Stop::MaxTokens },
+            usage: Usage::default(),
+            model: model.id.clone(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn truncated_roles_retry_with_more_output_on_the_same_model() {
+    let provider = LengthLimited { attempts: 0.into() };
+    let mut config = spec();
+    config.thinking = true;
+    let run = agent::run(&provider, &model(), &config, "why?", &Lookup, &NoLog).await.unwrap();
+    assert_eq!(run.calls, 3);
+    assert_eq!(run.model, "fake-1");
+    assert_eq!(run.output["answer"], "complete");
+}

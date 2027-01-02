@@ -4,28 +4,27 @@ import { Badge, Button, Callout, Card, Checkbox, Field, Input, NativeSelect } fr
 import { api, errorMessage, inTauri, type AlphaRow } from '../../ipc';
 
 export type RepairInboxRow = [alphaId: string, failed: number, checkedAt: number];
-export function useRepairInbox(include: boolean, refresh: number, active: boolean) {
+export function useRepairInbox(refresh: number) {
   const [rows, setRows] = useState<RepairInboxRow[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   useEffect(() => {
-    if (!active || !inTauri) return;
+    if (!inTauri) return;
     let live = true;
     setError('');
     setLoading(true);
-    void invoke<RepairInboxRow[]>('research_repair_inbox', { includeUntrusted: include })
+    void invoke<RepairInboxRow[]>('research_repair_inbox')
       .then((next) => { if (live) setRows(next); }, (cause) => { if (live) setError(errorMessage(cause)); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-  }, [include, refresh, active]);
+  }, [refresh]);
   return { rows, error, loading };
 }
 
 export function RepairInbox({ onOpen }: { onOpen: (id: string) => void }) {
   const [id, setId] = useState('');
-  const [include, setInclude] = useState(false);
   const [revision, refresh] = useState(0);
-  const { rows, error, loading } = useRepairInbox(include, revision, true);
+  const { rows, error, loading } = useRepairInbox(revision);
   const [metadata, setMetadata] = useState<AlphaRow[]>([]);
   const [region, setRegion] = useState('');
   const [universe, setUniverse] = useState('');
@@ -54,7 +53,7 @@ export function RepairInbox({ onOpen }: { onOpen: (id: string) => void }) {
   }
   return <div className="grid gap-2">
     <Card flat className="grid gap-2 p-3">
-      <h2 className="font-semibold">Alpha Repair</h2>
+      <h2 className="font-semibold">Candidates with saved BRAIN issues</h2>
       <form className="grid items-end gap-2 sm:grid-cols-[1fr_auto_auto]" onSubmit={(e) => { e.preventDefault(); if (id.trim()) onOpen(id.trim()); }}>
         <Field label="Alpha ID"><Input value={id} onChange={(e) => setId(e.target.value)} /></Field>
         <Button type="submit" variant="accent" disabled={!id.trim()}>Inspect checks</Button>
@@ -65,14 +64,22 @@ export function RepairInbox({ onOpen }: { onOpen: (id: string) => void }) {
         <Field label="Universe"><NativeSelect value={universe} onChange={(e) => setUniverse(e.target.value)}><option value="">All</option>{[...new Set(metadata.flatMap((a) => a.universe ? [a.universe] : []))].sort().map((value) => <option key={value}>{value}</option>)}</NativeSelect></Field>
         <Field label="Delay"><NativeSelect value={delay} onChange={(e) => setDelay(e.target.value)}><option value="">All</option><option value="0">D0</option><option value="1">D1</option></NativeSelect></Field>
       </div>
-      <div className="flex flex-wrap gap-2"><Checkbox label="Alternate scopes for diversity" checked={diverse} onChange={(e) => setDiverse(e.target.checked)} /><Checkbox label="Include flagged trust issues" checked={include} onChange={(e) => setInclude(e.target.checked)} /></div>
-      <p className="text-xs text-md">Cached unsubmitted or high-potential runs with BRAIN failures and warnings. Negative CHN runs go to China Factor Lab.</p>
+      <div className="flex flex-wrap gap-2"><Checkbox label="Alternate scopes for diversity" checked={diverse} onChange={(e) => setDiverse(e.target.checked)} /></div>
+      <p className="text-xs text-md">Minimum absolute Sharpe 1.25 for cached unsubmitted alphas and 1.58 for other local runs. CHN candidates require positive Sharpe and returns.</p>
     </Card>
     {error ? <Callout tone="danger">{error}</Callout> : null}
-    <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{visible.map(([alpha, failed, date]) => <Card key={alpha} flat className="flex items-center justify-between gap-2 p-2 text-xs">
+    <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{visible.map(([alpha, failed, date]) => {
+      const entry = byId.get(alpha);
+      const metrics = entry?.is;
+      return <Card key={alpha} flat className="grid min-w-0 gap-2 p-3 text-xs">
       <div className="grid min-w-0 gap-1"><strong>{alpha}</strong><span className="truncate text-md">{byId.get(alpha) ? `${byId.get(alpha)?.region} D${byId.get(alpha)?.delay} · ${byId.get(alpha)?.universe}` : new Date(date < 1e12 ? date * 1000 : date).toLocaleString()}</span></div>
-      <Badge variant="gold">{failed} issues</Badge><Button size="sm" variant="outline" onClick={() => onOpen(alpha)}>Repair</Button>
-    </Card>)}</div>
+      {metrics ? <div className="flex flex-wrap gap-x-3 gap-y-1 font-data text-md">
+        <span>Sharpe {metrics.sharpe?.toFixed(2) ?? '—'}</span>
+        <span>Fitness {metrics.fitness?.toFixed(2) ?? '—'}</span>
+        <span>Turnover {metrics.turnover == null ? '—' : `${(100 * metrics.turnover).toFixed(0)}%`}</span>
+      </div> : null}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2"><Badge variant="gold">{failed} {failed === 1 ? 'issue' : 'issues'}</Badge><Button size="sm" variant="outline" onClick={() => onOpen(alpha)}>View failed checks</Button></div>
+    </Card>; })}</div>
     {loading ? <p role="status" className="text-sm text-md">Reading saved BRAIN failures…</p> : null}
     {!rows.length && !error && !loading ? <p className="text-sm text-md">No saved failures in this view. Enter an alpha ID to inspect or refresh its checks.</p> : null}
   </div>;

@@ -30,7 +30,7 @@ export class ErrorBoundary extends Component<Props, State> {
     if (!this.state.error) return this.props.children;
     return (
       <Callout tone="danger" title={`${this.props.name} could not be shown`} role="alert">
-        <span className="grid gap-2">
+        <span className="grid gap-2" data-pilot-problem>
           <span className="text-sm">
             Something in it went wrong ({this.state.error.message || 'unknown error'}). Everything else keeps working, and nothing was lost.
           </span>

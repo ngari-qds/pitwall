@@ -15,6 +15,14 @@ if ((!process.env.PITWALL_CHINA_LAB_OWNER?.trim() || locked.includes('owner')) &
 // Each lockable feature's screen module(s), matched on the import specifier's tail, and the named
 // exports the stub must provide.
 const LOCKED_MODULES: Record<string, { module: string; exports: string[] }[]> = {
+  'research-pilot': [
+    { module: 'ResearchPilot', exports: ['ResearchPilot'] },
+    { module: 'PilotAutonomy', exports: ['PilotAutonomy'] },
+    { module: 'PilotBrowser', exports: ['PilotBrowser'] },
+    { module: 'PilotSignedBrowser', exports: ['PilotSignedBrowser'] },
+    { module: 'PilotWorkflows', exports: ['PilotWorkflows'] },
+    { module: 'ResearchPilotButton', exports: ['ResearchPilotButton'] },
+  ],
   'china-lab': [{ module: 'ChinaLab', exports: ['ChinaLab'] }],
   "spc-research": [{ module: "SpcResearch", exports: ["SpcResearch"] }],
   ladder: [

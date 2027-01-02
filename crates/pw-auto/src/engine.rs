@@ -66,6 +66,9 @@ pub type Result<T> = std::result::Result<T, EngineError>;
 /// simulations are held); what BRAIN is already running finishes and is recorded.
 pub fn pause_campaign_in(store: &Store, campaign_id: &str, actor: &str) -> Result<()> {
     let c = store.campaign(campaign_id)?;
+    if c.status != RunStatus::Running || c.deleted_at.is_some() {
+        return Err(EngineError::Invalid("Only a running campaign can be paused.".into()));
+    }
     if let Some(t) = &c.task_id
         && store
             .task(t)

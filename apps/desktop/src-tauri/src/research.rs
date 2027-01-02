@@ -505,7 +505,7 @@ impl Core {
             research.set_status(true, "running campaigns");
             let message = match engine.run_queued(&research.stop).await {
                 Ok(0) => waiting_reason(&store),
-                Ok(n) => format!("ran {n} campaign or autopilot step(s)"),
+                Ok(n) => format!("ran {n} research step(s)"),
                 Err(e) => format!("stopped: {e}"),
             };
             research.set_status(false, message);
@@ -561,6 +561,7 @@ impl Core {
 
     pub async fn mission_detail(&self, id: &str) -> CmdResult<MissionDetail> {
         let (_, store) = self.gate().await?;
+        store.reconcile_mission_pause(id)?;
         let mission = store.mission(id)?;
         let plan = MissionPlan::from_value(&mission.plan).map_err(|e| invalid(format!("plan: {e}")))?;
         let campaigns = store
@@ -633,10 +634,14 @@ impl Core {
                 spec.wave_size = assigned.min(5) as usize;
                 spec.stop.shortlist_target = 1;
                 spec.stop.max_waves_without_progress = 2;
-                spec.refine.max_per_survivor = 1;
+                // A quota experiment approves one exact market scope. Advised settings and
+                // robustness sweeps can silently substitute another universe.
+                spec.settings_plan = pw_auto::allocate::SettingsPlan::Same;
+                spec.sweep = Default::default();
+                spec.refine.enabled = false;
                 spec.wave_size as u32
             }).sum();
-            plan.title = format!("Experiment · {} D{}", scope.region, scope.delay);
+            plan.title = format!("Experiment · {} D{} · {}", scope.region, scope.delay, scope.universe);
             plan.summary = format!("{goal} · up to {cap} simulations, with at most {initial} in the opening waves");
             plan.rationale.push("Start with small waves of compiled candidates. Stop each campaign at one shortlist entry, two waves without progress, or its budget. Review the result before expanding the experiment.".into());
             if available.is_none() {
@@ -875,6 +880,8 @@ impl Core {
             limit: if compact { None } else { Some(500) },
             ..TaskFilter::default()
         })?;
+        // Keep historical checkpoints on disk when upgrading from the removed workspace.
+        tasks.retain(|task| task.kind != "global-research-crew");
         if compact {
             for task in &mut tasks {
                 task.params = serde_json::Value::Null;
@@ -890,14 +897,21 @@ impl Core {
 
     pub async fn task_view(&self, id: &str) -> CmdResult<TaskView> {
         let (_, store) = self.gate().await?;
+        let task = store.task(id)?;
+        if task.kind == "global-research-crew" {
+            return Err(CommandError::new("invalid", "This task type has been retired."));
+        }
         Ok(TaskView {
-            task: store.task(id)?,
+            task,
             log: store.task_log(id, 200)?,
         })
     }
 
     pub async fn task_action(&self, id: &str, action: &str, priority: Option<i64>) -> CmdResult<()> {
         let (_, store) = self.gate().await?;
+        if store.task(id)?.kind == "global-research-crew" {
+            return Err(CommandError::new("invalid", "This task type has been retired."));
+        }
         // Campaign tasks go through their campaign, so their queued simulations follow.
         pw_auto::engine::control_task(&store, id, action, priority).map_err(engine_error)
     }
@@ -1585,6 +1599,7 @@ mod tests {
         assert!(experiment.plan.campaigns.iter().all(|campaign| {
             let spec = &campaign.spec;
             !spec.use_ai && spec.budget.ai_tokens == 0 && spec.wave_size <= 5
+                && spec.settings_plan.is_same() && spec.sweep.is_empty() && !spec.refine.enabled
                 && spec.scope.region == usa.region && spec.scope.universe == usa.universe
                 && spec.scope.delay == usa.delay && spec.scope.instrument_type == usa.instrument_type
         }));

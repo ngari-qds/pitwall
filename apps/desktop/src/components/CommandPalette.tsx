@@ -73,8 +73,8 @@ export function CommandPalette({ open, onClose, onNavigate }: { open: boolean; o
       }
     };
     const base: Item[] = [
-      ...SCREENS.map((s) => ({ id: `go:${s.id}`, group: 'Go to' as const, label: s.label, hint: `Ctrl+${s.key}`, icon: s.icon, words: s.group, run: go(s.id) })),
-      ...Object.entries(WORKSPACE_SHORTCUTS).map(([id, shortcut]): Item => ({ id: `go:${id}`, group: 'Go to', label: shortcut.label, icon: ArrowRight, run: () => openWorkspace(id as keyof typeof WORKSPACE_SHORTCUTS) })),
+      ...SCREENS.map((s) => ({ id: `go:${s.id}`, group: 'Go to' as const, label: s.label, hint: s.key ? `Ctrl+${s.key}` : undefined, icon: s.icon, words: s.group, run: go(s.id) })),
+      ...Object.entries(WORKSPACE_SHORTCUTS).filter(([id]) => !SCREENS.some((screen) => screen.id === id)).map(([id, shortcut]): Item => ({ id: `go:${id}`, group: 'Go to', label: shortcut.label, icon: ArrowRight, run: () => openWorkspace(id as keyof typeof WORKSPACE_SHORTCUTS) })),
       { id: 'go:system-health', group: 'Go to', label: 'System Health', icon: ArrowRight, words: 'Problems slow runner API', run: () => window.dispatchEvent(new Event('pw:problems')) },
       ...SETTINGS.map(([id, label, words]) => ({ id: `set:${id}`, group: 'Go to' as const, label: `Settings · ${label}`, icon: ArrowRight, words, run: () => openSettings(id) })),
       { id: 'do:best', group: 'Do', label: 'Best direction now', hint: 'plan and start the best mission', icon: Rocket, words: 'autopilot mission research recommend start one click', run: () => void runBestDirection() },

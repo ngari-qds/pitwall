@@ -164,6 +164,7 @@ export function Queue() {
   }
 
   function renderCard({ key, title, process, task, scope, active: working }: typeof cards[number]) {
+    const controllable = working && !process?.processStopped;
     return task ? (
           <Card flat key={key} className="min-w-0 p-2"><div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-lo"><span className="truncate" title={scope}>{scope}</span>{!working ? selectable(key, title) : null}</div><JobRow task={task} onResults={() => setResult({ id: key, title, task: true })} busy={busy} onAction={(id, action: TaskAction) => void act(() => api.taskAction(id, action))} /></Card>
         ) : process ? <Card flat key={key} className="min-w-0 p-2">
@@ -177,13 +178,13 @@ export function Queue() {
           <p className="mt-1 text-xs text-lo">{process.waiting} waiting · {process.running} with BRAIN · {process.done} finished{process.failed ? ` · ${process.failed} failed` : ''}{process.cancelled ? ` · ${process.cancelled} cancelled` : ''}</p>
           <div className="mt-2 flex flex-wrap gap-1">
             <Button size="sm" variant="outline" onClick={() => setResult({ id: key, title, task: false })}>Results</Button>
-            {(process.campaignId && working) || (process.experimentId && process.waiting > 0) ? <Button size="sm" variant="outline" disabled={busy} onClick={() => toggle(process)}>{process.processPaused ? 'Resume' : 'Pause'}</Button> : null}
-            {(process.campaignId && working) || (process.experimentId && working && !process.processStopped) ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
+            {controllable && (process.campaignId || (process.experimentId && process.waiting > 0)) ? <Button size="sm" variant="outline" disabled={busy} onClick={() => toggle(process)}>{process.processPaused ? 'Resume' : 'Pause'}</Button> : null}
+            {controllable && (process.campaignId || process.experimentId) ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
               if (question !== `stop:${key}`) { setQuestion(`stop:${key}`); return; }
               if (process.campaignId) void act(() => api.campaignAction(process.campaignId!, 'stop'));
               else if (process.experimentId) void act(() => api.queueStopProcess(process.experimentId!));
             }}>{question === `stop:${key}` ? 'Confirm stop' : 'Stop'}</Button> : null}
-            {!process.campaignId && process.experimentId && process.waiting ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
+            {controllable && !process.campaignId && process.experimentId && process.waiting ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
               if (question === `cancel:${key}`) void act(() => api.queueCancelProcessWaiting(process.experimentId!));
               else setQuestion(`cancel:${key}`);
             }}>{question === `cancel:${key}` ? 'Confirm cancel' : 'Cancel waiting'}</Button> : null}

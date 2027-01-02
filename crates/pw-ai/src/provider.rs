@@ -23,7 +23,7 @@ pub enum AiError {
     Network(String),
     #[error("the model declined{}", .category.as_ref().map(|c| format!(" ({c})")).unwrap_or_default())]
     Refused { category: Option<String> },
-    #[error("the answer was cut off at the token limit")]
+    #[error("the model reached its output limit before it finished, even after automatic retries")]
     Truncated,
     #[error("the answer did not pass validation: {0}")]
     Invalid(String),

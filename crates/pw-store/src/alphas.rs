@@ -140,6 +140,8 @@ pub struct AlphaFilter {
     pub submitted_only: bool,
     pub submitted_from: Option<String>,
     pub submitted_through: Option<String>,
+    pub created_from: Option<String>,
+    pub created_before: Option<String>,
     pub family_hash: Option<String>,
     pub min_sharpe: Option<f64>,
     pub min_fitness: Option<f64>,
@@ -673,20 +675,64 @@ impl Store {
         Ok(rows)
     }
 
-    /// Recent locally saved failures, with the exact BRAIN check timestamps.
-    pub fn repair_inbox(&self, include_untrusted: bool) -> Result<Vec<(String, u32, i64)>> {
+    /// Shared eligibility for inbox listings and direct inspection by ID.
+    /// Keep the Sharpe, drawdown and recent-history boundaries aligned with the Ladder judge.
+    /// Check the saved submission history first, then inspect embedded BRAIN checks.
+    const REPAIR_ELIGIBLE: &str = "
+        coalesce(a.type, 'REGULAR') = 'REGULAR' AND a.date_submitted IS NULL
+        AND upper(coalesce(a.status, '')) NOT IN ('ACTIVE','DECOMMISSIONED','SUBMITTED')
+        AND abs(json_extract(a.raw_json, '$.is.sharpe')) >= CASE WHEN a.status = 'UNSUBMITTED' THEN 1.25 ELSE 1.58 END
+        AND abs(json_extract(a.raw_json, '$.is.sharpe')) < 5
+        AND NOT (abs(json_extract(a.raw_json, '$.is.sharpe')) >= 3
+            AND coalesce(abs(json_extract(a.raw_json, '$.is.drawdown')), 1) < 0.01)
+        AND NOT EXISTS (SELECT 1 FROM alpha_check AS trailing WHERE trailing.alpha_id = a.alpha_id
+            AND upper(trailing.name) = 'LOW_2Y_SHARPE' AND abs(trailing.value) < 0.01)
+        AND NOT EXISTS (SELECT 1 FROM json_each(a.raw_json, '$.is.checks') AS trailing
+            WHERE upper(json_extract(trailing.value, '$.name')) = 'LOW_2Y_SHARPE'
+            AND abs(json_extract(trailing.value, '$.value')) < 0.01
+            AND NOT EXISTS (SELECT 1 FROM alpha_check AS saved WHERE saved.alpha_id = a.alpha_id
+                AND upper(saved.name) = 'LOW_2Y_SHARPE' AND saved.value IS NOT NULL))
+        AND (a.region <> 'CHN' OR (json_extract(a.raw_json, '$.is.returns') > 0 AND json_extract(a.raw_json, '$.is.sharpe') > 0))
+        AND NOT EXISTS (SELECT 1 FROM alpha_check AS trust WHERE trust.alpha_id = a.alpha_id
+            AND upper(trust.name) LIKE '%NOT%TRUSTED%' AND upper(coalesce(trust.result, '')) NOT IN ('PASS','IGNORE','WAIVED'))
+        AND NOT EXISTS (SELECT 1 FROM json_each(a.raw_json, '$.is.checks') AS raw_check
+            WHERE upper(json_extract(raw_check.value, '$.name')) LIKE '%NOT%TRUSTED%'
+            AND upper(coalesce(json_extract(raw_check.value, '$.result'), '')) NOT IN ('PASS','IGNORE','WAIVED')
+            AND NOT EXISTS (SELECT 1 FROM alpha_check AS saved WHERE saved.alpha_id = a.alpha_id
+                AND upper(saved.name) = upper(json_extract(raw_check.value, '$.name'))))
+    ";
+
+    pub fn repair_eligible(&self, alpha_id: &str) -> Result<bool> {
+        let sql = format!("SELECT EXISTS (SELECT 1 FROM alpha AS a WHERE a.alpha_id = ?1 AND {})", Self::REPAIR_ELIGIBLE);
+        Ok(self.read().query_row(&sql, [alpha_id], |row| row.get(0))?)
+    }
+
+    /// Recent saved failures and warnings for potential candidates.
+    pub fn repair_inbox(&self) -> Result<Vec<(String, u32, i64)>> {
         let conn = self.read();
-        let mut stmt = conn.prepare(
-            "SELECT alpha_id, count(*), max(fetched_at) FROM alpha_check AS c
-             WHERE upper(c.result) IN ('FAIL','WARNING','WARN') AND EXISTS (
-                 SELECT 1 FROM alpha a WHERE a.alpha_id = c.alpha_id
-                 AND (a.status = 'UNSUBMITTED' OR abs(json_extract(a.raw_json, '$.is.sharpe')) >= 1.58)
-                 AND (a.region <> 'CHN' OR (json_extract(a.raw_json, '$.is.returns') > 0 AND json_extract(a.raw_json, '$.is.sharpe') > 0)))
-             AND (?1 OR NOT EXISTS (SELECT 1 FROM alpha_check AS trust WHERE trust.alpha_id = c.alpha_id
-                 AND upper(trust.name) LIKE '%NOT%TRUSTED%' AND upper(coalesce(trust.result, '')) NOT IN ('PASS','IGNORE','WAIVED')))
-             GROUP BY alpha_id ORDER BY max(fetched_at) DESC, alpha_id LIMIT 250",
-        )?;
-        let rows = stmt.query_map([include_untrusted], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        // Read each sign in index order. A row outside the first 250 of either sign
+        // cannot make the global top 250 by absolute Sharpe.
+        let ranked_side = |range: &str, direction: &str| format!(
+            "SELECT a.alpha_id, m.sharpe FROM alpha_metric AS m INDEXED BY alpha_metric_is_by_sharpe
+             CROSS JOIN alpha AS a ON a.alpha_id = m.alpha_id
+             WHERE m.period = 'is' AND m.sharpe IS NOT NULL AND {range}
+             AND {} AND EXISTS (SELECT 1 FROM alpha_check AS c WHERE c.alpha_id = a.alpha_id
+                 AND upper(c.result) IN ('FAIL','WARNING','WARN'))
+             ORDER BY m.sharpe {direction} LIMIT 250", Self::REPAIR_ELIGIBLE
+        );
+        let positive = ranked_side("m.sharpe >= 1.25 AND m.sharpe < 5", "DESC");
+        let negative = ranked_side("m.sharpe <= -1.25 AND m.sharpe > -5", "ASC");
+        let sql = format!(
+            "WITH positive AS ({positive}), negative AS ({negative}), candidates AS (
+                SELECT * FROM positive UNION ALL SELECT * FROM negative
+             )
+             SELECT p.alpha_id,
+                (SELECT count(*) FROM alpha_check AS c WHERE c.alpha_id = p.alpha_id AND upper(c.result) IN ('FAIL','WARNING','WARN')),
+                (SELECT max(fetched_at) FROM alpha_check AS c WHERE c.alpha_id = p.alpha_id AND upper(c.result) IN ('FAIL','WARNING','WARN')) AS latest
+             FROM candidates AS p ORDER BY abs(p.sharpe) DESC, latest DESC, p.alpha_id LIMIT 250"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -865,6 +911,12 @@ fn alpha_conditions(f: &AlphaFilter) -> Result<(String, Vec<SqlValue>)> {
     }
     if let Some(v) = &f.submitted_through {
         push(" AND substr(a.date_submitted, 1, 10) <= ?", SqlValue::Text(v.clone()));
+    }
+    if let Some(v) = &f.created_from {
+        push(" AND a.date_created >= ?", SqlValue::Text(v.clone()));
+    }
+    if let Some(v) = &f.created_before {
+        push(" AND a.date_created < ?", SqlValue::Text(v.clone()));
     }
     if let Some(v) = &f.family_hash {
         push(" AND a.family_hash = ?", SqlValue::Text(v.clone()));

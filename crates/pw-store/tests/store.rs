@@ -556,15 +556,21 @@ fn repair_inbox_hides_trust_failures_but_counts_the_saved_checks_on_visible_rows
         ("repairable", json!([{"name": "LOW_SHARPE", "result": "FAIL"}, {"name": "CHECKING", "result": "PENDING"}])),
         ("untrusted", json!([{"name": "LOW_SHARPE", "result": "FAIL"}, {"name": "NOT_TRUSTED", "result": "FAIL"}])),
         ("pass", json!([{"name": "LOW_SHARPE", "result": "PASS"}])),
+        ("weak", json!([{"name": "LOW_SHARPE", "result": "FAIL"}])),
+        ("outlier", json!([{"name": "LOW_TURNOVER", "result": "FAIL"}])),
+        ("flat", json!([{"name": "LOW_2Y_SHARPE", "result": "WARNING", "value": 0.0}])),
     ] {
-        store.upsert_alpha(&alpha(id, "rank(close)", 1.0, "2026-01-04T00:00:00Z"), None).unwrap();
+        store.upsert_alpha(&alpha(id, "rank(close)", match id { "weak" => 0.5, "outlier" => 20.0, _ => 1.6 }, "2026-01-04T00:00:00Z"), None).unwrap();
         let checks: Vec<pw_brain::Check> = serde_json::from_value(checks).unwrap();
         store.put_checks(id, &checks).unwrap();
     }
-    let default = store.repair_inbox(false).unwrap();
+    let default = store.repair_inbox().unwrap();
     assert_eq!(default.len(), 1);
     assert_eq!((&*default[0].0, default[0].1), ("repairable", 1));
-    assert_eq!(store.repair_inbox(true).unwrap().len(), 2);
+    assert!(!store.repair_eligible("untrusted").unwrap());
+    assert!(!store.repair_eligible("weak").unwrap());
+    assert!(!store.repair_eligible("outlier").unwrap());
+    assert!(!store.repair_eligible("flat").unwrap());
     assert_eq!(store.failed_check_counts(&["pass".into(), "untrusted".into()]).unwrap(), [("untrusted".into(), 2)]);
 }
 

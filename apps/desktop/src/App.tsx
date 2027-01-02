@@ -20,8 +20,11 @@ import { checkForUpdate, updatesSupported } from './lib/updater';
 import { setResearchMode } from './lib/researchMode';
 import { FloatingView } from './components/FloatingView';
 import { floatingWindowId } from './lib/floatingWindow';
+import { isEnabled } from './lib/features';
 
+const ResearchPilot = lazy(() => import('./components/ResearchPilot').then((module) => ({ default: module.ResearchPilot })));
 const Workbench = lazy(() => import('./screens/Workbench').then((module) => ({ default: module.Workbench })));
+const AlphaRepair = lazy(() => import('./screens/AlphaRepair').then((module) => ({ default: module.AlphaRepair })));
 const Alphas = lazy(() => import('./screens/Alphas').then((module) => ({ default: module.Alphas })));
 const Data = lazy(() => import('./screens/Data').then((module) => ({ default: module.Data })));
 const Settings = lazy(() => import('./screens/Settings').then((module) => ({ default: module.Settings })));
@@ -63,7 +66,7 @@ export function App() {
           ) : !license ? (
             <Gate session={{ state: 'restoring' }} />
           ) : licensed ? (
-            <Shell session={session} preview={info?.preview ?? false} collapsed={collapsed} />
+            <Shell key={session.userId} session={session} preview={info?.preview ?? false} collapsed={collapsed} />
           ) : (
             <LicenseGate status={license} onChange={setLicense} />
           )}
@@ -214,6 +217,7 @@ function Shell({ session, preview, collapsed }: { session: Extract<SessionState,
 
   return (
     <div className="flex h-full">
+      {isEnabled('research-pilot') ? <Suspense fallback={null}><ResearchPilot screen={screen} /></Suspense> : null}
       <AppBar screen={screen} onNavigate={setScreen} onSearch={() => setPalette(true)} session={session} quota={summary?.quota} preview={preview} collapsed={collapsed} />
       <CommandPalette open={palette} onClose={() => setPalette(false)} onNavigate={setScreen} />
       {(!roadmapSeen || roadmapRequested) && !palette ? <Suspense fallback={null}>
@@ -235,6 +239,7 @@ function Shell({ session, preview, collapsed }: { session: Extract<SessionState,
                 {id === 'workbench' ? <Workbench key={session.userId} onOpenQueue={() => setScreen('queue')} onOpenMissions={() => setScreen('missions')} /> : null}
                 {id === 'research' ? <Research /> : null}
                 {id === 'queue' ? <Queue /> : null}
+                {id === 'repair' ? <AlphaRepair key={session.userId} onOpenWorkbench={() => setScreen('workbench')} /> : null}
                 {id === 'alphas' ? <Alphas key={session.userId} accountId={session.userId} syncedUntil={summary?.alphasSyncedUntil} pnl={summary?.pnl} onSynced={refresh} onOpenWorkbench={() => setScreen('workbench')} /> : null}
                 {id === 'portfolio' ? <Portfolio /> : null}
                 {id === 'data' ? <Data key={session.userId} accountId={session.userId} onOpenWorkbench={() => setScreen('workbench')} /> : null}

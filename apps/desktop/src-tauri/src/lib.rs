@@ -22,6 +22,10 @@ pub mod owner;
 pub mod profiles;
 pub mod race;
 pub mod research;
+mod pilot;
+mod pilot_loop;
+mod pilot_browser;
+mod pilot_workflows;
 pub mod spc;
 pub mod strategy;
 pub mod superlab;
@@ -387,10 +391,9 @@ async fn research_daily_pnl(
 #[tauri::command]
 async fn research_repair_inbox(
     core: State<'_, Arc<Core>>,
-    include_untrusted: bool,
 ) -> CmdResult<Vec<(String, u32, i64)>> {
     let (_, store) = core.gate().await?;
-    tokio::task::spawn_blocking(move || Ok(store.repair_inbox(include_untrusted)?))
+    tokio::task::spawn_blocking(move || Ok(store.repair_inbox()?))
         .await.map_err(|error| CommandError::new("internal", error.to_string()))?
 }
 
@@ -2618,6 +2621,7 @@ pub fn run() {
                     let active = matches!(state, SessionState::Active(_));
                     // The session ended while in use: every task waits for sign-in at once.
                     let held = if was_active && !active {
+                        pilot_browser::close_signed_browsers(&handle);
                         watching.hold_tasks_for_sign_in().await
                     } else {
                         0
@@ -2678,6 +2682,9 @@ pub fn run() {
             // overnight carries on instead of stopping silently.
             // Mission Control's runner: works through queued campaigns while signed in.
             supervise(core.clone(), "campaign runner", |c| c.run_research());
+            if pw_auto::features::is_enabled("research-pilot") {
+                supervise(core.clone(), "research pilot", |c| c.run_pilot());
+            }
             // The Data screen's runner: sync jobs (access, catalog, alphas, PnL), alongside campaigns.
             supervise(core.clone(), "sync runner", |c| c.run_syncs());
             // Automatic backups as your policy sets them (weekly, two kept, by default).
@@ -2826,6 +2833,14 @@ pub fn run() {
             spc_run_history,
             spc_studio,
             public_research,
+            pilot::pilot_context,
+            pilot::pilot_ask,
+            pilot::pilot_execute,
+            pilot_loop::pilot_loop,
+            pilot_loop::pilot_read_page,
+            pilot_loop::pilot_model_check,
+            pilot_browser::pilot_signed_browser,
+            pilot_workflows::pilot_workflow,
             read_public_page,
             research_models,
             community_drafts,

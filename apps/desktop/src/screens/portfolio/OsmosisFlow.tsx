@@ -42,7 +42,7 @@ function AllocationComparison({ comparison, candidate }: { comparison: OsmosisCo
       ].map(([label, before, after]) => <tr key={label} className="border-t border-border"><td className="p-1.5">{label}</td><td className="p-1.5 text-right font-data">{before}</td><td className="p-1.5 text-right font-data">{after}</td></tr>)}</tbody>
     </table>
     {comparison.novemberScreen?.provisionalSelected?.length ? <p className="mt-2 text-xs text-gold-ink">
-      Provisional IS allocation · {fmtInt(comparison.novemberScreen.provisionalSelected.reduce((sum, id) => sum + (points.get(id) ?? 0), 0))} points
+      {comparison.novemberScreen.isOnly ? 'IS-only allocation proposal' : 'Provisional IS allocation'} · {fmtInt(comparison.novemberScreen.provisionalSelected.reduce((sum, id) => sum + (points.get(id) ?? 0), 0))} points
       {' · '}{comparison.novemberScreen.provisionalSelected.join(', ')}
     </p> : null}
     <p className="mt-1 text-xs text-lo">PnL measures use the trading dates shared within each portfolio. The dry run shows the point changes BRAIN would receive.</p>

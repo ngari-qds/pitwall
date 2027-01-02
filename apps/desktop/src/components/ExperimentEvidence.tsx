@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Badge, Button, Callout, Card, Checkbox, Field, Input } from '@pitwall/ui';
-import { api, errorMessage, inTauri, type Comparison, type Series } from '../ipc';
+import { Badge, Button, Callout, Card, Checkbox, Field, Input, NativeSelect } from '@pitwall/ui';
+import { api, errorMessage, inTauri, type AlphaRow, type Comparison, type Series } from '../ipc';
 import type { EvidenceRequest, runEvidence } from '../lib/researchEvidence.worker';
 import { DAY_MS, fmtDay } from '../lib/series';
 
@@ -38,6 +38,8 @@ export function ExperimentEvidence({ original = '', candidate = '', compact = fa
   const [fetching, setFetching] = useState(false);
   const [fetchNote, setFetchNote] = useState('');
   const [error, setError] = useState('');
+  const [choices, setChoices] = useState<AlphaRow[]>();
+  const [browsing, setBrowsing] = useState(false);
   const [data, setData] = useState<{ result: ReturnType<typeof runEvidence>; metadata: Comparison; missing: string[]; structure: Structure[]; bookScopeValid: boolean; comparableUnits: boolean }>();
   const worker = useRef<Worker | null>(null);
   const mounted = useRef(true);
@@ -110,6 +112,23 @@ export function ExperimentEvidence({ original = '', candidate = '', compact = fa
     <Card flat className="grid min-w-0 gap-2 p-3">
       <h3 className="font-semibold">Compare on the same dates</h3>
       <p className="text-xs text-md">See whether the candidate reduced dependence on the original and what changed in performance. Optional controls let you test a holdout, factor proxies, or a reference portfolio.</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="outline" loading={browsing} disabled={browsing} onClick={async () => {
+          setBrowsing(true);
+          try { setChoices(await api.alphas({ order: 'newest', limit: 50 })); }
+          catch (cause) { setError(errorMessage(cause)); }
+          finally { setBrowsing(false); }
+        }}>Browse recent saved runs</Button>
+        <span className="text-xs text-md">Choose a baseline and a variant. Fetch daily P&amp;L if either run has gaps.</span>
+      </div>
+      {choices ? <div className="grid gap-2 sm:grid-cols-2">
+        {([[base, setBase, 'Saved baseline'], [variant, setVariant, 'Saved variant']] as const).map(([value, select, label]) =>
+          <Field label={label} key={label}><NativeSelect value={choices.some((row) => row.alphaId === value) ? value : ''} onChange={(e) => { select(e.target.value); setUnits(false); }}>
+            <option value="">Choose a recent run</option>
+            {choices.map((row) => <option key={row.alphaId} value={row.alphaId}>{row.name || row.alphaId} · {row.region} D{row.delay} · {row.universe}</option>)}
+          </NativeSelect></Field>)}
+        {choices.length === 0 ? <p className="text-xs text-md">Sync Alphas or complete a simulation first.</p> : null}
+      </div> : null}
       <form className="grid min-w-0 items-end gap-2 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); if (!busy) void compare(); }}>
         <Field label="Original alpha ID"><Input required value={base} onChange={(e) => { setBase(e.target.value); setUnits(false); }} /></Field>
         <Field label="Candidate alpha ID"><Input value={variant} onChange={(e) => { setVariant(e.target.value); setUnits(false); }} /></Field>

@@ -344,6 +344,10 @@ fn inspect(store: &Store, request: Request) -> CmdResult<Report> {
                 ),
                 ("Compare with subindustry peers", "group_rank({x}, subindustry)"),
                 ("Winsorize outliers before ranking", "rank(winsorize({x}, std=3))"),
+                ("Compare fast and slow signal", "ts_mean({x}, 5) - ts_mean({x}, 20)"),
+                ("Require a sustained signal", "ts_median({x}, 10)"),
+                ("Rank within liquidity bands", "group_rank({x}, densify(bucket(rank(adv20), range=\"0,1,0.25\")))"),
+                ("Discount elevated prior volatility", "rank({x}) * (1 - rank(ts_delay(ts_std_dev(returns, 20), 1)))"),
                 (
                     "Prior session range conditioning",
                     "rank({x}) * (1 - rank(ts_delay((high - low) / close, 1)))",
@@ -601,6 +605,38 @@ impl Core {
         tokio::task::spawn_blocking(move || inspect(&store, request))
             .await
             .map_err(|error| invalid(error.to_string()))?
+    }
+
+    pub(crate) async fn china_pilot_study(&self, baseline: String) -> CmdResult<serde_json::Value> {
+        let store = self.china_lab_store().await?;
+        tokio::task::spawn_blocking(move || {
+            let mut report = inspect(&store, Request {
+                baseline: baseline.clone(), inverse: None, transfer: None, confirm_units: false,
+            })?;
+            if let Some(inverse) = report.saved_inverses.first().map(|run| run.id.clone()) {
+                report = inspect(&store, Request {
+                    baseline: baseline.clone(), inverse: Some(inverse), transfer: None, confirm_units: false,
+                })?;
+            }
+            let reliable = |stats: &Stats| pw_auto::judge::unreliable(stats).is_none();
+            let measured = report.baseline_stats.as_ref().zip(report.inverse_stats.as_ref());
+            let advice = match measured {
+                None => serde_json::json!({"reason":"Run the matched-sign pair first. No checked inverse result is cached."}),
+                Some((original, inverse)) if reliable(inverse) && inverse.sharpe.zip(original.sharpe).is_some_and(|(a,b)| a > 0.0 && a > b) =>
+                    serde_json::json!({"openBaseline":report.inverse,"reason":"The measured inverse had higher Sharpe. Use its actual expression as the baseline before applying controls."}),
+                Some((original, _)) if reliable(original) && original.sharpe.is_some_and(|s| s > 0.0) => {
+                    let priority = if original.turnover.is_some_and(|value| value > 0.30) {
+                        ["Decay 6 turnover stress", "Transfer to TOP2000U", "Risk-handled neutralization"]
+                    } else {
+                        ["Transfer to TOP2000U", "Risk-handled neutralization", "Decay 6 turnover stress"]
+                    };
+                    let method = priority.into_iter().find(|name| report.variants.iter().any(|arm| arm.method == *name));
+                    serde_json::json!({"method":method,"reason":"The measured original is the stronger usable baseline. Compare a single checked control under the available CHN settings."})
+                }
+                _ => serde_json::json!({"reason":"The pair has no reliable positive baseline. Review the saved checks before spending another simulation."}),
+            };
+            Ok(serde_json::json!({"report":report,"advice":advice}))
+        }).await.map_err(|error| invalid(error.to_string()))?
     }
 
     pub(crate) async fn china_lab_queue(

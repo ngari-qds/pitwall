@@ -1,6 +1,7 @@
 // Opening a place on another screen: the target is written where that screen reads it on mount,
 // then the screen is opened, and an event tells it in case it is already showing.
 
+
 function put(key: string, value: unknown) {
   try {
     window.localStorage.setItem(`pw.${key}`, JSON.stringify(value));
@@ -10,7 +11,7 @@ function put(key: string, value: unknown) {
 }
 
 export const WORKSPACE_SHORTCUTS = {
-  repair: { screen: 'alphas', label: 'Alpha Repair' },
+  repair: { screen: 'repair', label: 'Alpha Repair' },
   compare: { screen: 'research', label: 'Experiment Compare' },
   health: { screen: 'data', label: 'Data Health' },
   families: { screen: 'portfolio', label: 'Signal Families' },
@@ -74,10 +75,12 @@ export function openQueue(tab: string) {
 }
 
 /** Opens a tab of Mission Control: `missions`, `autopilot`, `review`, `room`, `tasks`, `knowledge`
- * or `crew`. */
-export function openMissions(tab: string) {
+ * or `repair`. */
+export function openMissions(tab: string, missionId?: string) {
   if (tab === 'tasks') { openQueue('now'); return; }
   put('missions.tab', tab);
+  if (missionId) put('missions.open', missionId);
   window.dispatchEvent(new CustomEvent('pw:navigate', { detail: 'missions' }));
   window.dispatchEvent(new CustomEvent('pw:missions-tab', { detail: tab }));
+  if (missionId) window.dispatchEvent(new Event('pw:missions-open'));
 }

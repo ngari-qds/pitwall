@@ -486,6 +486,44 @@ async fn a_category_with_one_dataset_and_vector_fields_still_fills_a_cross_datas
     assert!(by_hand.iter().all(|i| i.fields == vec!["mdl_vec_a".to_string()]));
 }
 
+#[test]
+fn a_field_only_template_exposes_each_vector_reducer_and_filtered_paths() {
+    let store = Store::open_in_memory().unwrap();
+    let scope = ScopeKey::new("EQUITY", "USA", 1, "TOP3000");
+    store.upsert_fields(&scope, &[FieldRow::from_brain(&json!({
+        "id":"news_vector", "description":"Numeric news scores", "dataset":{"id":"news1"}, "type":"VECTOR"
+    })).unwrap()]).unwrap();
+    let operators = [("vec_avg", "vec_avg(x)"), ("vec_sum", "vec_sum(x)"), ("vec_filter", "vec_filter(x, value=nan)")];
+    let rows = operators.map(|(name, definition)| pw_store::catalog::OperatorRow::from_brain(&json!({
+        "name": name, "definition": definition, "category": "Vector", "scope": ["REGULAR"]
+    })).unwrap());
+    store.sync_operators(&rows).unwrap();
+    let catalog = pw_auto::catalog::compiler_catalog(&store).unwrap().unwrap();
+    let template = templates::save(&store, &TemplateDraft { id: None, name: "Vector field".into(),
+        template: "{f1}".into(), rationale: "Compare vector reducers".into(), structure: None,
+        categories: Vec::new(), horizon: None, windows: Vec::new(),
+    }).unwrap();
+    let results = templates::fill(&store, &catalog, &FillRequest {
+        template_id: template.id, settings: usa(), fill: Fill::Manual {
+            values: BTreeMap::from([("f1".into(), vec!["news_vector".into()])]),
+        }, count: 1, seed: None,
+    }).unwrap();
+    for operator in ["vec_avg", "vec_sum"] {
+        assert!(results.iter().any(|row| row.preflight.simulatable && row.expression.starts_with(&format!("{operator}(news_vector"))), "{results:?}");
+        assert!(results.iter().any(|row| row.preflight.simulatable && row.expression.starts_with(&format!("{operator}(vec_filter("))), "{results:?}");
+    }
+    let explicit = templates::save(&store, &TemplateDraft { id: None, name: "Filter vector then sum".into(),
+        template: "vec_sum(vec_filter({f1}, value=nan))".into(), rationale: "Aggregate available scores".into(),
+        structure: None, categories: Vec::new(), horizon: None, windows: Vec::new(),
+    }).unwrap();
+    let results = templates::fill(&store, &catalog, &FillRequest {
+        template_id: explicit.id, settings: usa(), fill: Fill::Manual {
+            values: BTreeMap::from([("f1".into(), vec!["news_vector".into()])]),
+        }, count: 1, seed: None,
+    }).unwrap();
+    assert!(results.iter().any(|row| row.preflight.simulatable && row.expression.starts_with("vec_sum(vec_filter(news_vector")), "{results:?}");
+}
+
 #[tokio::test]
 async fn the_workbench_invents_ideas_with_logic_and_arithmetic() {
     let (_mock, _dir, session, store) = rig().await;

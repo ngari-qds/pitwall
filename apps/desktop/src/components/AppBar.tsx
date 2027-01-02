@@ -7,7 +7,7 @@ import { openSettings, openWorkspace, WORKSPACE_SHORTCUTS } from '../lib/intent'
 import { Logo } from './Logo';
 import { AccountDoodle } from './AccountDoodle';
 
-export type Screen = 'home' | 'missions' | 'workbench' | 'research' | 'queue' | 'alphas' | 'portfolio' | 'data' | 'settings';
+export type Screen = 'home' | 'missions' | 'workbench' | 'research' | 'queue' | 'alphas' | 'repair' | 'portfolio' | 'data' | 'settings';
 
 export const SCREENS: { id: Screen; label: string; key: string; icon: LucideIcon; group: string }[] = [
   { id: 'home', label: 'Pit Wall', key: '1', icon: Gauge, group: '' },
@@ -16,6 +16,7 @@ export const SCREENS: { id: Screen; label: string; key: string; icon: LucideIcon
   { id: 'research', label: 'Research', key: '4', icon: BookOpen, group: 'Research' },
   { id: 'queue', label: 'Queue', key: '5', icon: ListOrdered, group: 'Research' },
   { id: 'alphas', label: 'Alphas', key: '6', icon: Layers, group: 'Research' },
+  { id: 'repair', label: 'Alpha Repair', key: '', icon: Wrench, group: 'Research' },
   { id: 'portfolio', label: 'Portfolio', key: '7', icon: PieChart, group: 'Portfolio' },
   { id: 'data', label: 'Data', key: '8', icon: Database, group: 'Account' },
   { id: 'settings', label: 'Settings', key: '9', icon: SettingsIcon, group: 'Account' },
@@ -92,10 +93,7 @@ export function AppBar({ screen, onNavigate, onSearch, session, quota, preview, 
             <Icon className={cn('h-4 w-4 shrink-0', active ? 'text-accent' : 'text-md')} aria-hidden="true" />
             {!collapsed ? <span className="truncate">{label}</span> : null}
           </button>
-          {id === 'alphas' ? <button type="button" aria-label="Alpha Repair" title="Alpha Repair" onClick={() => openWorkspace('repair')}
-            className={cn('ah-focus-ring flex items-center gap-2.5 rounded-sm py-1.5 text-left text-xs text-md hover:bg-s2 hover:text-hi', collapsed ? 'justify-center' : 'px-3')}>
-            <Wrench className="h-4 w-4" aria-hidden="true" />{collapsed ? null : 'Alpha Repair'}
-          </button> : null}</div>;
+          </div>;
         })}
       </nav>
       <div className={cn('shrink-0 border-t border-border p-2', collapsed && 'px-1')}>

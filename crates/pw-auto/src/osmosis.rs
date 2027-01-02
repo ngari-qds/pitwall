@@ -698,7 +698,9 @@ pub fn compare(store: &Store, scope: &ScopeKey, options: &Options) -> Result<Com
             Ok(a) => MethodResult {
                 method: m.clone(),
                 label: if options.november_review {
-                    if november_screen.as_ref().is_some_and(|s| !s.provisional_selected.is_empty()) {
+                    if november_screen.as_ref().is_some_and(|s| s.is_only) {
+                        "Pitwall Allocation Review · IS-only diversified proposal".into()
+                    } else if november_screen.as_ref().is_some_and(|s| !s.provisional_selected.is_empty()) {
                         "Pitwall Allocation Review · equal core with capped provisional points".into()
                     } else { "Pitwall Allocation Review · equal points".into() }
                 } else { m.label() },

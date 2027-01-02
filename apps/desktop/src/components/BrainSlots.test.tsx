@@ -18,7 +18,14 @@ it('uses the same account and scope counts in both displays', () => {
 
   for (const compact of [false, true]) {
     const html = renderToStaticMarkup(<BrainSlots concurrency={mixed} compact={compact} />);
-    expect(html).toContain('BRAIN 4/5 in use');
+    if (compact) {
+      expect(html).not.toContain('BRAIN 4/5 in use');
+      expect(html).not.toContain('title=');
+      expect(html.match(/border-emerald-400/g)).toHaveLength(8);
+      expect(html.match(/border-violet-400/g)).toHaveLength(3);
+    } else {
+      expect(html).toContain('BRAIN 4/5 in use');
+    }
     expect(html).toContain('GLB 1/1');
     expect(html).not.toContain('<button');
   }

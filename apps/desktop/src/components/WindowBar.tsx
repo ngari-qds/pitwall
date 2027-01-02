@@ -6,10 +6,12 @@ import { THEMES, applyTheme, loadTheme, type ThemeChoice } from '../lib/theme';
 import { useEffect, useState } from 'react';
 import { BrainSlots, useBrainSlots } from './BrainSlots';
 import { ProblemButton } from './IssueCenter';
+import { isEnabled } from '../lib/features';
+import { ResearchPilotButton } from './ResearchPilotButton';
 
 function SlotCounter() {
   const c = useBrainSlots();
-  return c ? <BrainSlots concurrency={c} compact /> : <span className="px-3 text-[11px] text-white/70" title="Loading BRAIN slots">BRAIN —</span>;
+  return c ? <BrainSlots concurrency={c} compact /> : null;
 }
 
 export function WindowBar({ collapsed, onToggle }: { collapsed: boolean; onToggle?: () => void }) {
@@ -60,6 +62,7 @@ export function WindowBar({ collapsed, onToggle }: { collapsed: boolean; onToggl
     </div> : null}
     {onToggle && awake !== null ? <button type="button" title="Keep this computer awake" aria-label="Keep this computer awake" aria-pressed={awake}
       disabled={savingAwake} className={`${button} ${awake ? 'bg-white/10 text-accent' : ''}`} onClick={() => void toggleAwake()}><Coffee className="h-4 w-4" /></button> : null}
+    {onToggle && isEnabled('research-pilot') && inTauri ? <ResearchPilotButton className={button} /> : null}
     <div className="h-full flex-1" data-tauri-drag-region />
     <ProblemButton />
     {onToggle ? <SlotCounter /> : null}

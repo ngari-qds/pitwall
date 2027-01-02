@@ -1,5 +1,7 @@
 # Pitwall research workspace roadmap
 
+See the [Pitwall Research Pilot roadmap](RESEARCH-PILOT-ROADMAP.md) for the app-wide research agent.
+
 ## What is available today
 
 **Repair and comparison update.** Alpha Repair surfaces BRAIN failures and warnings on cached unsubmitted runs or runs above Pitwall’s potential threshold. Its scope filters and alternating scope order make it easier to review different regions, delays and universes. Test the inverse first for a negative non-CHN run. Use China Factor Lab for CHN sign tests. Refresh submission checks after verifying the saved direction. Queue selected controls, then open Compare performance to compare the original and repair on the same dates. Start with exposure, turnover and drawdown changes. Expand optional holdout and factor controls only when the question needs them. BRAIN remains the source of check status and thresholds. [WorldQuant Quantcepts, *How to Assess an Alpha*](https://www.youtube.com/watch?v=GwmJNyRA-0k)

@@ -157,7 +157,11 @@ export function Research() {
         {communityOpen ? <CommunityNotes research={view} /> : null}
       </Drawer>
       {destination?.id === 'compare' ? <div className="min-h-0 flex-1 overflow-auto"><ExperimentEvidence key={destination.alphaId ?? 'compare'} original={destination.alphaId} /></div> : <>
-      <ScreenGuide id="research" steps={['Write a hypothesis before simulating', 'Seal its plan and held-out period', 'Simulate under it, then decide with the integrity numbers']} />
+      <ScreenGuide id="research" steps={['Start a hypothesis with one measurable change and how you’ll judge it', 'Save and seal the plan before running tests. Choose dates you haven’t used for tuning.', 'Open Trials to review results or file existing runs. Record what worked and why in the decision log.']} />
+      <details className="shrink-0 rounded border border-border px-3 py-1.5 text-xs">
+        <summary className="cursor-pointer font-semibold">How to use the ledger</summary>
+        <p className="pt-1 text-md">Start a new hypothesis and record the baseline, your intended change and a pass criterion. Seal it before simulating. Existing simulations can be filed from Unfiled. Open Experiment Compare to test a selected variant on the same dates before recording your decision.</p>
+      </details>
       <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[18rem_minmax(0,1fr)] 2xl:grid-cols-[22rem_minmax(0,1fr)]">
         <Card className="flex min-h-0 flex-col p-4">
           {overview ? (

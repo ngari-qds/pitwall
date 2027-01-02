@@ -14,6 +14,12 @@ export const DRAFT_KEYS = {
   combo: 'workbench.super.combo',
 } as const;
 
+export function openBench(mode: WorkbenchMode) {
+  remember(DRAFT_KEYS.mode, mode);
+  window.dispatchEvent(new Event('pw:workbench-draft'));
+  window.dispatchEvent(new CustomEvent('pw:navigate', { detail: 'workbench' }));
+}
+
 let chinaLabTarget: string | undefined;
 
 export function openChinaLab(alphaId: string) {

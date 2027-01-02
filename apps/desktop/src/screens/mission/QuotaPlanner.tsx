@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { Button, Card, Field, Input, NativeSelect } from '@pitwall/ui';
 import { api, errorMessage, type MissionDetail, type ScopeStatus } from '../../ipc';
 
-export function QuotaPlanner({ onPlanned }: { onPlanned: (plan: MissionDetail) => void }) {
-  const [open, setOpen] = useState(false);
+export function QuotaPlanner({ onPlanned, expanded = false }: { onPlanned: (plan: MissionDetail) => void; expanded?: boolean }) {
+  const [open, setOpen] = useState(expanded);
   const [scopes, setScopes] = useState<ScopeStatus[] | null>(null);
   const [scope, setScope] = useState('');
   const [goal, setGoal] = useState('');

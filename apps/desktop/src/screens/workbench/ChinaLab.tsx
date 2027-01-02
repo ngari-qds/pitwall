@@ -340,6 +340,11 @@ export function ChinaLab() {
       {notice ? <p role="status" className="text-xs text-md">{notice}</p> : null}
     </Card>
     <div className="grid min-h-0 min-w-0 content-start gap-2 overflow-y-auto pb-2">
+    {page === 'study' && !report && !picker ? <Card flat className="grid min-w-0 gap-2 p-3">
+      <h3 className="font-semibold">Start with a saved CHN simulation</h3>
+      <p className="text-xs text-md">Pick a row to load its exact settings. Then queue a matched sign pair, a single settings control, or selected signal treatments. If the list is empty, sync CHN alphas in Alphas first.</p>
+      <SavedRunPicker onPick={(id) => { chooseBaseline(id); void inspect('study', id); }} />
+    </Card> : null}
     {page === 'study' ? <Card className="grid gap-2 p-3">
       <div><h3 className="font-semibold">Set up a matched study</h3><p className="text-xs text-md">Pick a saved baseline, then queue a sign pair or change one setting at a time. Use Evidence to see how both runs performed on shared trading dates.</p></div>
       <form className="grid items-end gap-2 md:grid-cols-2 xl:grid-cols-[1fr_1fr_1fr_auto]" onSubmit={(event) => { event.preventDefault(); if (!busy && baseline.trim()) void inspect(); }}>

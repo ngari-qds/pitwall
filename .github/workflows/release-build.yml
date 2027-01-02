@@ -69,7 +69,7 @@ jobs:
           if (configured.some((id) => !/^[a-z][a-z0-9-]*$/.test(id))) {
             throw new Error('PITWALL_LOCK must be a comma-separated list of feature IDs');
           }
-          const locked = [...new Set(['spc-research', 'china-lab', ...configured])].join(',');
+          const locked = [...new Set(['spc-research', 'china-lab', 'research-pilot', ...configured])].join(',');
           appendFileSync(process.env.GITHUB_ENV, `PITWALL_LOCK=${locked}\n`);
           JS
 

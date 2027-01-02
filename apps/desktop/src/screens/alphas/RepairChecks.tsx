@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { ChevronDown } from 'lucide-react';
 import { Badge, Button, Card, Callout, Checkbox } from '@pitwall/ui';
 import { Drawer } from '../../components/Drawer';
 import { api, errorMessage, inTauri, type CheckRow, type ManualRequest, type RepairPlan, type Series, type SimSettings } from '../../ipc';
@@ -58,9 +59,14 @@ export function RepairChecks({ alphaId, close, onWorkbench, onFields }: {
     let current = true;
     setPlan(null);
     setError('');
-    api.repairPlan(alphaId).then((next) => { if (current) setPlan(next); },
-      (cause) => { if (current) setError(errorMessage(cause)); });
-    void api.alphaChecks(alphaId).then((next) => { if (current) setChecks(next); }).catch(() => undefined);
+    setChecks([]);
+    void api.repairPlan(alphaId).then(async (next) => {
+      if (!current) return;
+      setPlan(next);
+      if (next.action === 'ineligible') return;
+      const saved = await api.alphaChecks(alphaId);
+      if (current) setChecks(saved);
+    }).catch((cause) => { if (current) setError(errorMessage(cause)); });
     return () => { current = false; };
   }, [alphaId, revision]);
   useEffect(() => {
@@ -87,8 +93,14 @@ export function RepairChecks({ alphaId, close, onWorkbench, onFields }: {
     } catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   }
+  if (!plan || plan.action === 'ineligible') return <Drawer open title="Repair submission checks" onClose={close}>
+    {error ? <Callout tone="danger">{error}</Callout> : plan
+      ? <Callout tone="gold">This alpha is outside the repair eligibility rules. Check the candidate criteria in Alpha Repair.</Callout>
+      : <p role="status" className="text-sm text-md">Checking repair eligibility…</p>}
+  </Drawer>;
+  const savedIssues = checks.filter((check) => /^(FAIL|WARN|WARNING)$/i.test(check.result ?? ''));
   return <Drawer open title="Repair submission checks" subtitle={alphaId} onClose={close}>
-    <div className="grid gap-2">
+    <div className="grid gap-2" data-pilot-alpha={alphaId}>
       {error ? <Callout tone="danger" title="Could not load checks">{error}</Callout> : null}
       {notice ? <Callout tone="accent">{notice}</Callout> : null}
       <div className="flex flex-wrap gap-2">
@@ -103,8 +115,19 @@ export function RepairChecks({ alphaId, close, onWorkbench, onFields }: {
       {plan?.action === 'negate' ? <Callout tone="gold">Test the sign first. Inspect the resulting inverse as a separate alpha before running submission checks.
         {plan.signControl ? <Button size="sm" variant="accent" disabled={busy} onClick={() => void simulate([{ ...plan.signControl!, label: `Repair sign control · ${alphaId}` }])}>Queue inverse only</Button> : null}
       </Callout> : null}
-      {plan?.action === 'ineligible' || plan?.action === 'unverified' ? <Callout tone="gold">Repair requires a cached unsubmitted alpha or a run with potential, and a verified direction before submission checks.</Callout> : null}
+      {plan.action === 'unverified' ? <Callout tone="gold">Repair requires a cached unsubmitted alpha or a run with potential, and a verified direction before submission checks.</Callout> : null}
       <p className="text-xs text-md">Compare performance checks whether a simulated repair improved the same dates as its original, and what it cost in turnover, drawdown or diversification.</p>
+      {savedIssues.length > 0 && <Card flat className="grid gap-1 p-2">
+        <h3 className="px-1 text-sm font-semibold">Failed checks and warnings</h3>
+        {savedIssues.map((check) => <details key={check.name} className="group rounded-sm border border-border p-2 text-xs">
+          <summary className="ah-focus-ring flex cursor-pointer list-none items-center justify-between gap-2 [&::-webkit-details-marker]:hidden">
+            <span className="flex min-w-0 items-center gap-2"><ChevronDown className="h-3.5 w-3.5 shrink-0 -rotate-90 group-open:rotate-0" aria-hidden="true" /><strong>{check.name.replaceAll('_', ' ')}</strong></span>
+            <Badge variant={check.result?.toUpperCase() === 'FAIL' ? 'danger' : 'gold'}>{check.result}</Badge>
+          </summary>
+          <p className="mt-2 border-t border-border pt-2 font-data">Measured {check.value?.toFixed(3) ?? 'Unavailable'} · BRAIN limit {check.limit?.toFixed(3) ?? 'Unavailable'}</p>
+          <p className="mt-1 text-md">{plan.failures.find((failure) => failure.check.name === check.name)?.diagnosis ?? 'Use the saved result to guide the next simulation.'}</p>
+        </details>)}
+      </Card>}
       <details className="rounded-sm border border-border p-2 text-xs"><summary className="cursor-pointer">Saved BRAIN checks ({checks.length})</summary>
         {checks.length ? checks.map((check) => {
           const timestamp = check.fetchedAt < 1e12 ? check.fetchedAt * 1000 : check.fetchedAt;
@@ -112,7 +135,6 @@ export function RepairChecks({ alphaId, close, onWorkbench, onFields }: {
           return <p key={check.name} className="border-t border-border py-1"><strong>{check.name}</strong> · {check.result ?? 'Missing'}{old ? ' · Stale' : ''} · {check.value ?? '—'} / {check.limit ?? '—'} · {new Date(timestamp).toLocaleString()}</p>;
         }) : <p>Missing saved checks.</p>}
       </details>
-      {!plan && !error ? <p role="status" className="text-sm text-md">Reading saved checks…</p> : null}
       {plan ? <>
         {plan.failures.some(({ check }) => /(?:2_?YEAR|TWO_YEAR|2Y).*SHARPE|SHARPE.*(?:2_?YEAR|TWO_YEAR|2Y)/i.test(check.name)) ? <TwoYearEvidence key={alphaId} alphaId={alphaId} /> : null}
         <Card flat className="grid gap-1 p-3 text-xs">
@@ -135,7 +157,7 @@ export function RepairChecks({ alphaId, close, onWorkbench, onFields }: {
           </div>
         </Card> : null}
         {plan.failures.length ? <p className="text-xs text-lo">Compare each variant against the original with the same settings, then rerun the failed check on BRAIN.</p>
-          : <p className="text-xs text-md">There are no saved failed checks. Refresh the submission checks to review new results.</p>}
+          : <p className="text-xs text-md">No repair variants are ready for this direction and check set.</p>}
         {plan.failures.map(({ check, diagnosis, variants, fieldResearch }) =>
           <Card key={check.name} flat className="grid min-w-0 gap-2 p-3">
             <div className="flex flex-wrap items-center justify-between gap-1">

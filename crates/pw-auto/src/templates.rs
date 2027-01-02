@@ -1043,10 +1043,53 @@ pub fn fill(store: &Store, catalog: &dyn Catalog, req: &FillRequest) -> Result<V
             drafts
         }
     };
+    let mut vector_variants = Vec::new();
+    let reducers = crate::ladder::vector_reducers(&pool);
+    let filter = pool.catalog.operators.contains_key("vec_filter") && !pool.catalog.withheld.contains_key("vec_filter");
+    let mut covered = BTreeSet::new();
+    for (expression, bindings) in &drafts {
+        if vector_variants.len() >= MAX_INSTANCES { break; }
+        let rendered = bindings_of(&template.template, expression).unwrap_or_else(|| bindings.clone());
+        let has_vector = slots.iter().filter(|slot| slot.kind == "field").any(|slot| {
+            bindings.get(&slot.name).is_some_and(|value| {
+                kinds.get(generator::field_of(value)).is_some_and(|kind| kind.eq_ignore_ascii_case("VECTOR"))
+            })
+        });
+        // An explicit vector operator in the template already decides how to consume the field.
+        // Offer that checked binding before trying implicit adapters for scalar slots.
+        if has_vector {
+            let direct = render(&template.template, bindings);
+            if direct != *expression && pw_fx::check(&direct, pool.catalog.as_ref(), &Default::default()).fit_to_draft() {
+                vector_variants.push((direct, bindings.clone()));
+            }
+        }
+        for slot in slots.iter().filter(|slot| slot.kind == "field") {
+            let Some(field) = bindings.get(&slot.name).map(|input| generator::field_of(input)) else { continue; };
+            if !kinds.get(field).is_some_and(|kind| kind.eq_ignore_ascii_case("VECTOR")) {
+                continue;
+            }
+            if !covered.insert((slot.name.clone(), field.to_owned(), rendered.clone())) { continue; }
+            for input in std::iter::once(field.to_owned())
+                .chain(filter.then(|| format!("vec_filter({field}, value=nan)"))) {
+                for reducer in &reducers {
+                    let Some((operand, _)) = pool.catalog.operators.get(reducer)
+                        .and_then(|op| crate::ladder::call(op, &input, 20, "sector").ok()) else { continue; };
+                    let mut operands = rendered.clone();
+                    operands.insert(slot.name.clone(), operand);
+                    let expression = render(&template.template, &operands);
+                    if pw_fx::check(&expression, pool.catalog.as_ref(), &Default::default()).fit_to_draft() {
+                        vector_variants.push((expression, bindings.clone()));
+                    }
+                    if vector_variants.len() >= MAX_INSTANCES { break; }
+                }
+            }
+        }
+    }
+    let vector_count = vector_variants.len();
     // Each instance moved to the nearest form that makes sense for its data; one with no near fix
     // is dropped when Pitwall chose its fields, kept (with the pre-flight's notes) when you did.
     let manual = matches!(req.fill, Fill::Manual { .. });
-    let mut drafts: Vec<(String, BTreeMap<String, String>)> = drafts
+    let mut drafts: Vec<(String, BTreeMap<String, String>)> = vector_variants.into_iter().chain(drafts)
         .into_iter()
         .filter_map(|(e, b)| match pool.sensible(&e) {
             Some(r) => Some((
@@ -1061,7 +1104,7 @@ pub fn fill(store: &Store, catalog: &dyn Catalog, req: &FillRequest) -> Result<V
     drafts.retain(|(expression, _)| unique.insert(
         pw_fx::canonical(expression).map_or_else(|| expression.clone(), |canonical| canonical.hash),
     ));
-    drafts.truncate(count);
+    drafts.truncate(count.max(vector_count).min(MAX_INSTANCES));
     if drafts.is_empty() {
         return Err(invalid(
             "no instance compiles with these choices, or every one pairs data with operators that do not suit it; pick other fields or another template",

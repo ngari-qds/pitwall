@@ -238,6 +238,14 @@ pub trait Crew: Send + Sync {
     async fn answer(&self, _facts: &serde_json::Value) -> Option<String> {
         None
     }
+    /// Advisory answer and a suggested action ID. The desktop validates the recommendation.
+    async fn pilot(&self, _facts: &serde_json::Value) -> Option<serde_json::Value> {
+        None
+    }
+    /// Pilot specialist. A role can recommend only a method that the Pilot knows how to run.
+    async fn pilot_specialist(&self, _role: &str, _facts: &serde_json::Value) -> Option<serde_json::Value> {
+        None
+    }
     /// Team Principal as an autopilot's coordinator: the next step from the facts given (`None`:
     /// the rules decide). The answer is checked against the autopilot's charter before it is used.
     async fn next_step(&self, _facts: &serde_json::Value) -> Option<serde_json::Value> {
@@ -564,6 +572,14 @@ impl Crew for CrewSlot {
     async fn explain_osmosis(&self, facts: &serde_json::Value) -> Option<String> {
         self.get().explain_osmosis(facts).await
     }
+    async fn pilot_specialist(&self, role: &str, facts: &serde_json::Value) -> Option<serde_json::Value> {
+        self.get().pilot_specialist(role, facts).await
+    }
+
+    async fn pilot(&self, facts: &serde_json::Value) -> Option<serde_json::Value> {
+        self.get().pilot(facts).await
+    }
+
     async fn answer(&self, facts: &serde_json::Value) -> Option<String> {
         self.get().answer(facts).await
     }

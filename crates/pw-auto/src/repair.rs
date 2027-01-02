@@ -128,16 +128,23 @@ pub struct RepairPlan {
 }
 
 pub fn plan(store: &Store, catalog: &dyn Catalog, alpha_id: &str) -> pw_store::Result<RepairPlan> {
+    if !store.repair_eligible(alpha_id)? {
+        return Ok(RepairPlan {
+            failures: Vec::new(),
+            inline_expression: None,
+            settings: None,
+            history: history(None, 6),
+            action: "ineligible",
+            sign_control: None,
+        });
+    }
     let alpha = store.alpha(alpha_id)?;
     let source = alpha.regular.as_ref().and_then(|code| code.code.as_deref());
     let sharpe = alpha.in_sample.as_ref().and_then(|s| s.sharpe);
     let returns = alpha.in_sample.as_ref().and_then(|s| s.returns);
     let negative = returns.is_some_and(|value| value < 0.0) || sharpe.is_some_and(|value| value < 0.0);
     let positive = returns.is_some_and(|value| value > 0.0) && sharpe.is_some_and(|value| value > 0.0);
-    let china = alpha.settings.as_ref().is_some_and(|s| s.region == "CHN");
-    let eligible = alpha.status.as_deref() == Some("UNSUBMITTED")
-        || sharpe.is_some_and(|value| value.abs() >= 1.58);
-    let action = if china && !positive { "china" } else if !eligible { "ineligible" } else if negative { "negate" } else if positive { "repair" } else { "unverified" };
+    let action = if negative { "negate" } else if positive { "repair" } else { "unverified" };
     let settings = alpha.settings.filter(|settings| settings.language.eq_ignore_ascii_case("FASTEXPR"));
     let sign_control = if action == "negate" {
         source.zip(settings.as_ref()).and_then(|(source, settings)| {

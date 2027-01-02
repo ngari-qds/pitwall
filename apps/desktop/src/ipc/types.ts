@@ -189,6 +189,8 @@ export interface AlphaFilter {
   nameContains?: string | null;
   submittedFrom?: string | null;
   submittedThrough?: string | null;
+  createdFrom?: string | null;
+  createdBefore?: string | null;
   ids?: string[] | null;
   order?: AlphaOrder;
   limit?: number | null;
@@ -1689,7 +1691,7 @@ export interface OsmosisMethodResult {
 }
 
 export interface OsmosisComparison {
-  novemberScreen?: { screened: number; eligible: number; eligibleMissingPnl: number; weak: number; missingMetrics: number; provisionalSelected?: string[] } | null;
+  novemberScreen?: { screened: number; eligible: number; eligibleMissingPnl: number; weak: number; missingMetrics: number; provisionalSelected?: string[]; isOnly?: boolean } | null;
   scope: CatalogScope;
   label: string;
   alphas: OsmosisAlpha[];
